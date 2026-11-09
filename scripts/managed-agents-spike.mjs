@@ -284,7 +284,7 @@ const CUSTOM_TOOLS = [
   ],
 ].map(([name, description, input_schema]) => ({ type: 'custom', name, description, input_schema }));
 
-const SYSTEM = `You are the game-building agent of the Babylon Toolkit App Builder. You build BabylonJS + Babylon Toolkit web games inside a Vite + React + TypeScript starter project.
+const SYSTEM = `You are the game-building agent of the Babylon Toolkit Game Builder. You build BabylonJS + Babylon Toolkit web games inside a Vite + React + TypeScript starter project.
 
 There are two filesystems:
 - The user's PROJECT, reachable ONLY through the project_* tools and check_game. Paths are relative to the project root (e.g. src/pages/Home.tsx).

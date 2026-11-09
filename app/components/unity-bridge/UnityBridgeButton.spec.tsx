@@ -150,8 +150,8 @@ describe('UnityBridgeButton', () => {
 
     expect(bridgeDialogStore.get()).toBe('bridge');
 
-    // D59 + D61: the command appears once the App Builder projects folder is filled; it points at its Unity folder.
-    fireEvent.change(await screen.findByLabelText('Your App Builder projects folder'), {
+    // D59 + D61: the command appears once the Game Builder projects folder is filled; it points at its Unity folder.
+    fireEvent.change(await screen.findByLabelText('Your Game Builder projects folder'), {
       target: { value: '/Users/me/Projects' },
     });
     expect(

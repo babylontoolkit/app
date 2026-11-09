@@ -78,7 +78,7 @@ export default function GitLabConnection({ connectionTest, onTestConnection }: G
         {/*
          * Upstream bolt.diy showed a "Tip: set VITE_GITLAB_ACCESS_TOKEN" hint here. Removed: those
          * VITE_* vars are an operator/self-host concern (and a platform secret must never be VITE_-
-         * prefixed anyway), not something the App Builder's web-facing user should be told to set.
+         * prefixed anyway), not something the Game Builder's web-facing user should be told to set.
          */}
         <form onSubmit={handleConnect}>
           <div className="grid grid-cols-1 gap-4">

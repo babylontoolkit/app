@@ -358,7 +358,7 @@ describe('runBridgeOperation', () => {
     expect(poll.jobs[0].allowScripts).toBe(false);
 
     const refusal =
-      'Scripts are off for this computer — the user can turn on Allow scripts in the Unity Bridge dialog (the cube icon in the App Builder).';
+      'Scripts are off for this computer — the user can turn on Allow scripts in the Unity Bridge dialog (the cube icon in the Game Builder).';
 
     deliverBridgeEvent(DEVICE, { jobId, type: 'refused', reason: refusal });
     expect(String(await pending)).toContain('turn on Allow scripts in the Unity Bridge dialog');

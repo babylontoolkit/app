@@ -236,7 +236,7 @@ export const BAKED_MARKET_PRICES: MarketPriceList = {
   },
 
   /**
-   * Media generation — the models the App Builder SURFACES (`generate_image` / `generate_video` /
+   * Media generation — the models the Game Builder SURFACES (`generate_image` / `generate_video` /
    * `generate_google_video`, SPEC §4.16). Deliberately curated, not the whole 372-row feed: a model
    * gets a row when we actually offer it, because an offered-but-unpriced model cannot run and a
    * priced-but-unoffered row is dead weight the admin panel has to explain.

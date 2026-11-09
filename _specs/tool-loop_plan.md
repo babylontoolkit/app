@@ -1,4 +1,4 @@
-# Tool Loop — Lovable-style agent for the App Builder
+# Tool Loop — Lovable-style agent for the Game Builder
 
 **Goal.** The agent builds a game the way Lovable (and Claude Code) does:
 - it writes files one tool call at a time, in a long loop;
@@ -12,7 +12,7 @@ The user watches it happen: short narration, a live activity list, a todo checkl
 **Source research:** `_specs/v2-harness_research.md`.
 
 **Owner decisions (2026-09-30):**
-- "make App Builder use tool loop like Lovable";
+- "make Game Builder use tool loop like Lovable";
 - "change the spec as you need";
 - "not reliable to create the whole game — front end, artwork and game code — in one turn";
 - "we need that Lovable AI feel".

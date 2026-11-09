@@ -6,7 +6,7 @@ Command: `/bt-execute --auto-pilot @_specs/tool-loop_plan.md ALL` (TIME MATTERS)
 
 ### Decisions
 - Branch `btk-sandbox` is not the default branch, so checkpoints commit there directly.
-- Agent Reference fetched once (router index); this plan is platform (App Builder) work, no sub-documents needed.
+- Agent Reference fetched once (router index); this plan is platform (Game Builder) work, no sub-documents needed.
 
 ### Tasks
 - Baseline (clean worktree at HEAD 84781244): `vitest --run` 390 files, 8398 passed / 2 skipped / 0 failed; `tsc --noEmit` clean. Bar = no new failures.

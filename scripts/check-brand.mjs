@@ -30,7 +30,7 @@ const SCAN_DIR = join(ROOT, 'app');
 const MARK = /(bolt\.diy|bolt\.new|stackblitz)/i;
 
 /** The working product name — must never be hardcoded outside the brand module. */
-const PRODUCT_NAME = 'Babylon Toolkit App Builder';
+const PRODUCT_NAME = 'Babylon Toolkit Game Builder';
 
 /** Files exempt from ALL checks: the brand module itself, and this gate. */
 const EXEMPT_FILES = new Set(['app/config/brand.ts']);

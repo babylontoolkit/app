@@ -1,6 +1,6 @@
 # DEPLOY.md — Deploying app.babylontoolkit.com to AWS
 
-Step-by-step runbook for deploying the Babylon Toolkit App Builder (bolt.diy fork) to AWS per spec/hosting.md: **Lightsail Container Service** for the Remix app, **S3 + CloudFront** for snapshots and the isolated play origin, **SSM Parameter Store** for secrets. Written for staging first; prod is the same steps with different names. Commands use AWS CLI v2 (`aws configure` with an admin profile for one-time setup; CI uses a scoped IAM user).
+Step-by-step runbook for deploying the Babylon Toolkit Game Builder (bolt.diy fork) to AWS per spec/hosting.md: **Lightsail Container Service** for the Remix app, **S3 + CloudFront** for snapshots and the isolated play origin, **SSM Parameter Store** for secrets. Written for staging first; prod is the same steps with different names. Commands use AWS CLI v2 (`aws configure` with an admin profile for one-time setup; CI uses a scoped IAM user).
 
 > Verify current AWS pricing/limits before committing budgets — numbers here are ballpark. Region examples use `us-west-2`; pick the region closest to your users and keep everything in it.
 

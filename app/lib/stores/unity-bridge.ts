@@ -35,7 +35,7 @@ export interface BridgeStatusView {
   device?: BridgeDeviceView;
 
   /**
-   * The production App Builder origin (`APP_URL`), or null when the server has none. The install command
+   * The production Game Builder origin (`APP_URL`), or null when the server has none. The install command
    * carries `--server <origin>` only when this page is NOT that origin — the helper defaults to production.
    */
   productionOrigin: string | null;

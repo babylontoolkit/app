@@ -1,6 +1,6 @@
 /**
  * The projects folder's layout (SPEC §4.5.4d, D61): the folder the user picks holds exactly two
- * subfolders the platform creates — `Apps/` (every App Builder web project, one `<slug>/` each) and
+ * subfolders the platform creates — `Apps/` (every Game Builder web project, one `<slug>/` each) and
  * `Unity/` (the Unity projects the Unity Bridge helper works in). Nothing else at the folder's top
  * level is created, read or touched, and there is NO fallback lookup there: a project folder is only
  * ever found or created inside `Apps/`.

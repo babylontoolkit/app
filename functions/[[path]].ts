@@ -16,7 +16,7 @@ export const onRequest: PagesFunction = async (context) => {
    * MEASURED live 2026-08-03 with the equivalent check living inside the share route's own loader: a
    * request to that host's `/` matched Remix's `_index` route — the app's landing page — and the share
    * loader was never invoked at all. Every probe answered a confident `200` with
-   * `<title>App Builder</title>`, which reads as working until you look at the body. **A route cannot
+   * `<title>Game Builder</title>`, which reads as working until you look at the body. **A route cannot
    * decide that it should have been a different route.**
    *
    * The PATH is rewritten and the Host is left alone: the visitor must STAY on the project's own

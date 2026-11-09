@@ -1,5 +1,5 @@
 /**
- * The Unity Bridge install command (SPEC §4.17, D55 + D59 + D61): the App Builder projects folder is required,
+ * The Unity Bridge install command (SPEC §4.17, D55 + D59 + D61): the Game Builder projects folder is required,
  * carried as `--projects "<folder>/Unity"` after `--pair <code>` and before any `--server`; a path the quoted flag cannot carry
  * is refused with a sentence, never turned into a broken command.
  */

@@ -64,7 +64,7 @@ export function GitHubConnection({ connectionTest, onTestConnection }: GitHubCon
         {/*
          * Upstream bolt.diy showed a "Tip: set VITE_GITHUB_ACCESS_TOKEN" hint here. Removed: those
          * VITE_* vars are an operator/self-host concern (and a platform secret must never be VITE_-
-         * prefixed anyway), not something the App Builder's web-facing user should be told to set.
+         * prefixed anyway), not something the Game Builder's web-facing user should be told to set.
          */}
         <form onSubmit={handleConnect} className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

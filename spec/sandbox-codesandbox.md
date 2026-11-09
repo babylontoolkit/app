@@ -190,7 +190,7 @@ CodeSandbox resumes with the filesystem intact and is a plain HTTPS API callable
 
 The LLM path is untouched: generations still go through our server agent proxy on the KIE key with the
 credit gate, context budget, doc-synced prompt and skills index. The sandbox runs the user's *project* and
-never calls a model. The App Builder itself stays on Lightsail — CodeSandbox is a vendor we call, exactly
+never calls a model. The Game Builder itself stays on Lightsail — CodeSandbox is a vendor we call, exactly
 like KIE, not a place anything of ours is hosted.
 
 One genuine improvement: §4.16 media bytes currently go KIE → browser → `createFile` → sandbox, which is

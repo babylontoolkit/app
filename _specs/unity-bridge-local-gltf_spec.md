@@ -31,7 +31,7 @@ proof: functional
 > **Where the helper lives — the Desktop Agent (owner, 2026-09-27).** The bridge is NOT a separate
 > package. It is a service of the **Babylon Toolkit Desktop Agent**, the existing `@babylonjs-toolkit/agent`
 > npm package (`/Users/mackey/Documents/Repos/Babylon/Repositories/UniversalSkills`, command `bt-agent`),
-> which the owner has repositioned from "installs skills" to the desktop agent the App Builder connects to
+> which the owner has repositioned from "installs skills" to the desktop agent the Game Builder connects to
 > for local Unity, Unity-exporter and Blender control. Owner, verbatim: *"this fits perfect into the primary
 > service the desktop agent provides for the app builder to control blender and the unity editor and the
 > exporter."* The bridge is the `bt-agent bridge` command. (An earlier draft of this spec named a separate
@@ -271,8 +271,8 @@ Two capabilities and a cleanup, all of which have to land together to be true:
 
 - **B16. Signed automation mode for the exporter licence (owner, 2026-09-27).** The exporter has an
   automation mode in which every licence check passes (`UnityTools.AutomatedEnabled`, used by nine checks in
-  `BabylonLicense.cs`). It must switch on ONLY with a grant the App Builder signed:
-  - The App Builder issues a short-lived **automation grant** to a paired Desktop Agent, only for an account
+  `BabylonLicense.cs`). It must switch on ONLY with a grant the Game Builder signed:
+  - The Game Builder issues a short-lived **automation grant** to a paired Desktop Agent, only for an account
     in good standing — an active subscription **or** credits > 0, the same rule as §4.18a — and only for a
     Unity project that device has advertised.
   - The grant names the user, the device, the Unity project (by its `productGUID`), when it was issued and
@@ -336,7 +336,7 @@ Two capabilities and a cleanup, all of which have to land together to be true:
   - `bt-agent doctor` also reports the bridge's state (paired or not, `unity` CLI and Blender found).
   - Installing the Desktop Agent (`bt-agent install`, the global-install `postinstall`) never starts,
     pairs or schedules the bridge — it runs only when the user runs `bt-agent bridge`.
-  - The App Builder's skills sync reads only `skills/<name>/` of that repo, so `lib/bridge/` never reaches
+  - The Game Builder's skills sync reads only `skills/<name>/` of that repo, so `lib/bridge/` never reaches
     the platform's skill store.
   - Published to npm by the owner (a new `@babylonjs-toolkit/agent` version). Publishing is an outward act
     and is not part of the build.
@@ -563,7 +563,7 @@ Two capabilities and a cleanup, all of which have to land together to be true:
   A script declaring a `.obj` output it never writes fails instead of reporting success.
 - Automation mode cannot be switched on by hand: `unity command eval 'UnityTools.EnableAutomation("x"); return UnityTools.AutomatedEnabled;'`
   returns `false`, and so does a real grant for a different project, an expired grant, or a grant with one
-  character of its payload changed. A grant from the App Builder for this project returns `true` until it
+  character of its payload changed. A grant from the Game Builder for this project returns `true` until it
   expires, and an account with no subscription and no credits is refused a grant.
 - With no bridge connected, asking the platform agent to "open Unity and bake the lighting" produces a
   reply saying Unity isn't connected and pointing at the Unity icon. It never pretends it ran a
@@ -676,7 +676,7 @@ Two capabilities and a cleanup, all of which have to land together to be true:
   natural next step for the "Desktop Agent service", but a process that lets a website run commands on the
   user's machine must be switched on explicitly, never by `install` or `postinstall`. Not in this build.
 
-- **Automation mode needs an App Builder-signed grant, verified with a public key (owner asked for "more
+- **Automation mode needs an Game Builder-signed grant, verified with a public key (owner asked for "more
   secure automation mode", 2026-09-27).** The first version was a public, parameterless
   `EnableAutomation()`: one `unity command eval` line gave any free user Pro. An asymmetric signature is the
   only design where reading the DLL gets an attacker nothing: the DLL carries only the public key, and the

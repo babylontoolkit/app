@@ -1,6 +1,6 @@
 # FRESH-START.md
 
-**A rebuild brief for the Babylon Toolkit App Builder, v2.**
+**A rebuild brief for the Babylon Toolkit Game Builder, v2.**
 
 This is not a spec. It is (a) what the current system got structurally wrong, (b) the architectural
 inversions that fix it, and (c) everything you need to carry across so the rebuild doesn't re-learn

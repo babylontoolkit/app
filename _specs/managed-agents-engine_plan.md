@@ -1,4 +1,4 @@
-# Managed Agents Engine — Anthropic's agent loop under the App Builder
+# Managed Agents Engine — Anthropic's agent loop under the Game Builder
 
 **Goal.** Replace the home-built agent loop with Anthropic's hosted one (Claude Managed Agents), so a user's build runs the way the same prompt runs in Claude Code: one durable session, Anthropic's own prompt caching and compaction, no gateway in between. Keep everything that is ours and works: the front end, sign-in, projects, the credit ledger, Stripe, share/gallery/remix, the Nodepod browser sandbox and its live preview.
 

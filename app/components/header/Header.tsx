@@ -130,7 +130,7 @@ export function Header() {
          * `productTitle` is the DISPLAY string for this lockup, deliberately distinct from
          * `productName` (browser title, receipts, prose) — the two are ALLOWED to disagree, which is
          * the whole reason the field exists. So the accessible name takes the same one the eye reads,
-         * not the other: an `aria-label` of "App Builder" over text reading "3D APP BUILDER" fails
+         * not the other: an `aria-label` of "Game Builder" over text reading "3D GAME BUILDER" fails
          * label-in-name (WCAG 2.5.3) and breaks voice control, where the user speaks the words they
          * can see. One element, one name.
          *

@@ -8,7 +8,7 @@
  *
  * There is NO project link (D54): the bridge drives whichever paired device is present (the most recently
  * seen one — `pickBridgeDevice`, the same rule the agent turn uses). `productionOrigin` is the origin of
- * `APP_URL` (null when unset): the helper defaults to the production App Builder, so the dialog's install
+ * `APP_URL` (null when unset): the helper defaults to the production Game Builder, so the dialog's install
  * command adds `--server <this origin>` only when the page is somewhere else (D55).
  *
  * There is no POST here: the dialog's Allow scripts checkbox (D58) posts to `/api/bridge/devices`

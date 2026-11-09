@@ -232,7 +232,7 @@ body.dock-animate {
 }
 
 /*
- * ── THE BRAND LOCKUP: mark │ APP BUILDER (2026-08-02) ────────────────────────────────────────────
+ * ── THE BRAND LOCKUP: mark │ GAME BUILDER (2026-08-02) ────────────────────────────────────────────
  *
  * The mark alone read as an unfinished corner of the chrome, so the product name now sits beside it
  * behind a hairline rule. Three things here are load-bearing rather than taste:
@@ -454,7 +454,7 @@ body.sidebar-docked {
    * The footprint `.header-brand-spacer` holds open in the header's flow, since the brand itself is
    * `position: fixed` and no longer occupies any.
    *
-   * This is the NARROW value — the mark on its own. The lockup's "│ APP BUILDER" appears at 640px and
+   * This is the NARROW value — the mark on its own. The lockup's "│ GAME BUILDER" appears at 640px and
    * widens it to 300px, in the media query further down.
    *
    * ⚠️ **It is a hand-measured number that must be >= the rendered brand, and nothing checks that.**
@@ -549,7 +549,7 @@ body.sidebar-docked {
  * and the chat title would slide under it, with nothing throwing.
  *
  * ⚠️ **This tracks `brand.productTitle`, so it moves when the STRING moves.** It was 300px against a
- * measured 277px ("App Builder"); retitling to "3D APP BUILDER" measured 301.7px and overflowed it
+ * measured 277px ("Game Builder"); retitling to "3D GAME BUILDER" measured 301.7px and overflowed it
  * the same day. Two ceilings when re-deriving:
  *
  *   - >= the rendered `.header-brand` width, or the chat title slides under the lockup.

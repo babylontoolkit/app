@@ -42,7 +42,7 @@ export interface BridgeDeviceAuth {
 }
 
 const NOT_PAIRED =
-  'This computer is not paired with this App Builder. Copy the install command from the Unity Bridge dialog again.';
+  'This computer is not paired with this Game Builder. Copy the install command from the Unity Bridge dialog again.';
 
 function presentedToken(request: Request): string | null {
   const authorization = request.headers.get('authorization');
@@ -79,7 +79,7 @@ export function isBridgeEnabled(context: unknown): boolean {
 }
 
 /**
- * The production App Builder origin — the origin of `APP_URL`, or null when it is unset or not an http(s)
+ * The production Game Builder origin — the origin of `APP_URL`, or null when it is unset or not an http(s)
  * URL (D55). The helper defaults to production, so the dialog's install command names a `--server` only
  * when the page is not on this origin.
  */

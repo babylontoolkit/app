@@ -1,7 +1,7 @@
 /**
  * Dev-tools for the agent — asking the RUNNING game questions (owner, 2026-08-09).
  *
- * *"As long as it gives me in App Builder some DEV TOOLS to fix bugs and drive the session and the same
+ * *"As long as it gives me in Game Builder some DEV TOOLS to fix bugs and drive the session and the same
  * types of things the AI would use chrome dev tools for."* And, on `bt-execute`'s self-verification:
  * *"can it take screenshots and verify its work… if not we need to make it do that."*
  *

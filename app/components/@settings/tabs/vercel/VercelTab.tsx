@@ -735,7 +735,7 @@ export default function VercelTab() {
         <div className="p-6 space-y-6">
           {!connection.user ? (
             <div className="space-y-4">
-              {/* VITE_* host env-var tip removed — operator/self-host config, not for the App Builder user. */}
+              {/* VITE_* host env-var tip removed — operator/self-host config, not for the Game Builder user. */}
               <div>
                 <label className="block text-sm text-bolt-elements-textSecondary mb-2">Personal Access Token</label>
                 <input

@@ -4,7 +4,7 @@ branch: project/feature/binary-media-viewer
 design_system: DESIGN.md
 spec_impact: yes
 
-> Authored 2026-08-14 from a live report: *"in the App Builder in code view when i click on a video or
+> Authored 2026-08-14 from a live report: *"in the Game Builder in code view when i click on a video or
 > image it says format not supported… Does bolt.diy not support display video and images in the
 > workspace?"*
 >
@@ -25,7 +25,7 @@ Replace it with `<img>` / `<video controls>` / `<audio controls>` pointed at the
 server's preview URL**, keeping the existing sentence as the honest fallback for things that cannot be
 shown (wasm, ttf, bin) and for when no dev server is running.
 
-No bytes are read, copied, or held by the App Builder.
+No bytes are read, copied, or held by the Game Builder.
 
 ## Ground truth (verified 2026-08-14)
 

@@ -919,7 +919,7 @@ export default function NetlifyConnection() {
                 <div className="i-ph:arrow-square-out w-4 h-4" />
               </a>
             </div>
-            {/* Debug block removed — it exposed host VITE_* env-var status to the App Builder user. */}
+            {/* Debug block removed — it exposed host VITE_* env-var status to the Game Builder user. */}
             <div className="flex gap-2 mt-4">
               <button
                 onClick={handleConnect}

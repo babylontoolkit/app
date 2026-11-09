@@ -131,7 +131,7 @@ export const SHARE_ROUTE_PREFIX = '/app';
  * MEASURED live 2026-08-03: with the host check living inside `app.$.tsx`'s loader, a request to
  * `arcade-racer-<id>.codewrx.app/` matched Remix's `_index` route — the app's own landing page — and
  * the share loader was never invoked at all. Every probe returned a confident `200` with
- * `<title>App Builder</title>`, so it read as working right up until you looked at the body. A route
+ * `<title>Game Builder</title>`, so it read as working right up until you looked at the body. A route
  * cannot decide it should have been a different route.
  *
  * Rewriting instead of redirecting is deliberate: the visitor must STAY on the project's own origin

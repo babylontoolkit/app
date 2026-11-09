@@ -55,7 +55,7 @@ export function ConnectionForm({
       <div className="p-6 space-y-6">
         {!isConnected ? (
           <div className="space-y-4">
-            {/* VITE_* host env-var tip removed — operator/self-host config, not for the App Builder user. */}
+            {/* VITE_* host env-var tip removed — operator/self-host config, not for the Game Builder user. */}
             <form onSubmit={onConnect} className="space-y-4">
               {tokenTypes && tokenTypes.length > 1 && onTokenTypeChange && (
                 <div>

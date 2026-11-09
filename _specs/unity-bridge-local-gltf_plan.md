@@ -94,9 +94,9 @@ Heavy Plan mode (decision-complete — every task cites `## Decisions` and `## D
   - `lib/paths.js` exports `stateDir(mode)` → `~/.babylon-toolkit`.
   - `lib/doctor.js` `doctor()` returns `{ ok, missing, checked }`.
   - `scripts/postinstall.js` runs only for a global install.
-  - The App Builder's skills sync (`app/lib/.server/skills/sync.ts:103`) reads only `skills/<name>/`, so a
+  - The Game Builder's skills sync (`app/lib/.server/skills/sync.ts:103`) reads only `skills/<name>/`, so a
     `lib/bridge/` folder never reaches the platform. The owner has repositioned this package as the
-    **Desktop Agent** the App Builder connects to, and the bridge is its service (D1).
+    **Desktop Agent** the Game Builder connects to, and the bridge is its service (D1).
 - **Removed bridge** (commit `4ab19ae6`):
   - `UnityConnection.tsx`, whose icon, dialog shell and composer-row placement are quoted in the Design
     Reference;
@@ -422,7 +422,7 @@ fork, exporter, Agent Reference, and the Desktop Agent), and each repository's w
   that never changes `doctor`'s `ok`, because a user who only wants skills must still get `INSTALL OK`.
   Binds: T23, T25.
 
-- **D47 — Automation mode switches on only with an App Builder-signed grant.** The owner's first version
+- **D47 — Automation mode switches on only with an Game Builder-signed grant.** The owner's first version
   (`UnityTools.EnableAutomation()`, public and parameterless, with nine licence checks returning Pro while
   `AutomatedEnabled`) let anyone enable Pro with one `unity command eval` line.
   - The nine bypass lines in `BabylonLicense.cs` stay exactly as they are.
@@ -491,7 +491,7 @@ fork, exporter, Agent Reference, and the Desktop Agent), and each repository's w
 
 - **D53 — Bridge operations are NOT billed per operation (owner, 2026-09-29; supersedes the per-operation billing in D10–D13, D16's "then quotes, debits", D11, T15's `bridge` ledger reason and T18's billing.ts).** "I do not want to charge credits for Unity CLI commands … charge like regular AI usage for the prompting and AI controlling Unity via the Unity CLI or Blender." The model turn that drives Unity/Blender is billed exactly like any generation (its tokens, including the extra tool rounds); running a command on the user's machine costs nothing extra. So: no `bridge` ledger reason, no refund-once index, no `BRIDGE_*_CREDITS`, no generations anchor per job, no credits on job rows/events/UI. Kept: tiers, consent (asked before dispatch), the scripts switch, jobs and their statuses, the relay. Migration 0025 is edited in place (never deployed — the pre-first-deploy rule). Binds: T15, T18, T19, T21, T22, T26.
 
-- **D54 — No project linking, no scene browsing; the AI opens or creates the Unity project (owner, 2026-09-29; supersedes D19's link conditions, D44, D52's helper scene list, `projects.bridge_link`, the Link/Unlink actions, and the per-link `allowScripts` of D15).** "I just want the App Builder to open or create a Unity project, edit a scene and export it … then we consume the scene via its dev server URL." Pairing a computer is the only setup.
+- **D54 — No project linking, no scene browsing; the AI opens or creates the Unity project (owner, 2026-09-29; supersedes D19's link conditions, D44, D52's helper scene list, `projects.bridge_link`, the Link/Unlink actions, and the per-link `allowScripts` of D15).** "I just want the Game Builder to open or create a Unity project, edit a scene and export it … then we consume the scene via its dev server URL." Pairing a computer is the only setup.
   - **Offered when:** the requesting user has a paired, non-revoked device that is present (the most recently seen one wins), `UNITY_BRIDGE_ENABLED` is not `"false"`, and the turn is an ordinary Build turn. No project link exists.
   - **Projects folder:** `bt-agent bridge --server <url> [--projects <folder>]`. Default: the folder it runs in; if that folder is itself a Unity project, its parent is the projects folder and that project starts as current. Discovery lists the Unity projects directly inside the projects folder.
   - **New op/tool:** `{ kind: 'unity.project', action: 'list' | 'open' | 'create', name?: string }` → tool `unity_project`. `create` runs `unity projects new <name> --path <projectsFolder>` then opens it; `open` runs `unity open <path>`. `name` is a plain folder name (`/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$/`, no `..`), resolved inside the projects folder only. Tier: allowed. Every other Unity op runs against the helper's CURRENT project (last opened/created). `BridgeDispatch.unityProjectKey` is replaced by the helper's current project; hello gains `projectsDir` (basename only) and `currentProject`.
@@ -506,28 +506,28 @@ fork, exporter, Agent Reference, and the Desktop Agent), and each repository's w
   - **Scripts:** allowed unless the helper runs with `--no-scripts` (owner assumption stated 2026-09-29; the per-device flag defaults to true / is no longer consulted — decide in code, keep `--no-scripts` authoritative).
   - **Unity captures** are shown to the user in a small "Unity capture" popup (like the Consent popup; opens when a capture job finishes, dismissable, never over a pending consent), since the Jobs panel is gone; the model's tool text says `(The user sees this capture in a popup, not in the chat.)`.
   - **Import to project** for publishing: via the agent (`import_local_scene`); the publish warning text points at asking the AI, not at a dialog.
-  - **Server URL (owner, 2026-09-29: "why do I have to specify the server url?"):** the helper gets a default server = the production App Builder origin (a constant in the Desktop Agent package — the app repo's no-hardcoded-URL rule governs the app, not this separate package; name it `DEFAULT_SERVER` in `lib/bridge/args.js`). `--server` / `BTK_BRIDGE_SERVER` override it for local dev or self-hosting. The dialog's command includes `--server <origin>` only when `window.location.origin` differs from the production origin the server reports (`GET /api/projects/:id/bridge` returns `productionOrigin` from `APP_URL`; unset → always include `--server`).
+  - **Server URL (owner, 2026-09-29: "why do I have to specify the server url?"):** the helper gets a default server = the production Game Builder origin (a constant in the Desktop Agent package — the app repo's no-hardcoded-URL rule governs the app, not this separate package; name it `DEFAULT_SERVER` in `lib/bridge/args.js`). `--server` / `BTK_BRIDGE_SERVER` override it for local dev or self-hosting. The dialog's command includes `--server <origin>` only when `window.location.origin` differs from the production origin the server reports (`GET /api/projects/:id/bridge` returns `productionOrigin` from `APP_URL`; unset → always include `--server`).
   - **Pairing is reversed for the service (owner, 2026-09-29: "if we use a service, how would we see the code?"):** the logged-in user creates the code in the dialog and the helper consumes it — no code is ever read from a terminal.
     - `POST /api/bridge/devices {action:'invite'}` (`requireVerifiedUser`, rate-limited 10 / 10 min) → `{ code: 'XXXX-XXXX', expiresAt }`: single-use, 10-minute TTL, stored as a pairing row already `approved` for that user with a hashed code (same table, `secret_hash` = hash of the code).
     - `POST /api/bridge/pair {action:'claim', code, deviceName, os}` (public, fingerprint-rate-limited like `start`) → `{ deviceId, token }` once; an unknown/used/expired code → 410. The device cap (5) is checked at claim time.
     - The dialog's not-running screen shows ONE command with the code built in: `npx @babylonjs-toolkit/agent bridge --install-service --pair <code>` (+ `--server <origin>` only off production); a fresh code is minted when the dialog opens and re-minted on expiry. The dialog polls the bridge status and switches to the status screen when the device appears online.
-    - `--pair <code>` works for a foreground run too. **It is the ONLY pairing flow (owner: "I like this mode better")**: the helper-prints-a-code flow is removed (helper `start`/`redeem` polling, the dialog's code box and `approve` action, and the pair route's `start`/`redeem` actions all go). A plain `bt-agent bridge` with no stored pairing for that server prints `Not paired with <server> — copy the install command from the Unity Bridge dialog in the App Builder.` and exits 1.
+    - `--pair <code>` works for a foreground run too. **It is the ONLY pairing flow (owner: "I like this mode better")**: the helper-prints-a-code flow is removed (helper `start`/`redeem` polling, the dialog's code box and `approve` action, and the pair route's `start`/`redeem` actions all go). A plain `bt-agent bridge` with no stored pairing for that server prints `Not paired with <server> — copy the install command from the Unity Bridge dialog in the Game Builder.` and exits 1.
     - An unpaired service (device removed) logs `This computer is not paired with <server> — copy the install command from the Unity Bridge dialog again.` and exits its loop for that server; it does not spin.
-  - **Several App Builders, one service (owner, 2026-09-29):** end users have one App Builder (production, the default). A developer may run several (localhost dev + production + staging): `--server` may be repeated; the helper pairs with each once (credentials stored per server in `bridge.json` as `servers: [{server, deviceId, token}]`) and runs one poll loop per server, sharing ONE job queue and ONE current project so two App Builders can never drive Unity concurrently. `status`/`logout` take `--server` to pick one (default: all).
-  - **Many Unity projects, one service:** the service is not tied to a Unity project or an App Builder project; it serves the projects folder(s). `--projects` may be repeated (projects are listed across all folders; a name must be unique across them or the tool asks for the folder). Running `--install-service` again rewrites the stored settings (`~/.babylon-toolkit/bridge.json`: server, projects folders, no-scripts) and restarts the service — no uninstall needed to change them. A supplied `--pair` code ALWAYS re-pairs: it is claimed even when a credential is stored, and on success replaces it (a rejected code keeps the stored credential and is reported), so the dialog's command pairs on its first run after a revoke.
+  - **Several Game Builders, one service (owner, 2026-09-29):** end users have one Game Builder (production, the default). A developer may run several (localhost dev + production + staging): `--server` may be repeated; the helper pairs with each once (credentials stored per server in `bridge.json` as `servers: [{server, deviceId, token}]`) and runs one poll loop per server, sharing ONE job queue and ONE current project so two Game Builders can never drive Unity concurrently. `status`/`logout` take `--server` to pick one (default: all).
+  - **Many Unity projects, one service:** the service is not tied to a Unity project or an Game Builder project; it serves the projects folder(s). `--projects` may be repeated (projects are listed across all folders; a name must be unique across them or the tool asks for the folder). Running `--install-service` again rewrites the stored settings (`~/.babylon-toolkit/bridge.json`: server, projects folders, no-scripts) and restarts the service — no uninstall needed to change them. A supplied `--pair` code ALWAYS re-pairs: it is claimed even when a credential is stored, and on success replaces it (a rejected code keeps the stored credential and is reported), so the dialog's command pairs on its first run after a revoke.
   Binds: T21–T25, T26.
 
 - **D56 — `unity_project create` runs the Agent Reference's full Babylon Toolkit scaffold (owner, 2026-09-29: "make sure to add the Babylon Toolkit and UnityGLTF packages as well as make sure it has the Unity CLI installed in that project… check the agent reference").** Source of truth: `references/unity-exporter-cli.md` §4 ("installing the Unity Pipeline means installing THREE packages, always") and §4B.4 (the scaffold steps). `create` = `projects new` (wait for exit) → `pipeline install` → launch the Editor (detached) + wait ready → `package_add https://github.com/babylontoolkit/unitygltf.git` + poll `package_status` → `package_add https://github.com/babylontoolkit/professionaledition.git` + poll → poll until `CanvasTools.CanvasToolsExporter` is compiled into the domain → `run_script` the bootstrap (`bt-bootstrap.cs`) → `npm install` in the project root when `package.json` exists → `run_script` the starter scene (`bt-newscene.cs` → `Assets/Scenes/Level01.unity` + LightingSettings) → verify. `git` must be on PATH (checked first). Progress lines per step; the whole create is a long operation (≤ 30 min). The licence step is skipped — bridge exports run under the automation grant (D47–D51). Fallback when `package_add` is absent: `Client.Add` via `eval` (§4.1). The two `.cs` scripts are embedded in the Desktop Agent, copied verbatim from AgentReference `references/scripts/` (not yet pushed), with a header naming the source to keep in sync. `open` of an existing project still only ensures the Pipeline package and reports when the Toolkit packages are missing. Binds: T24, T25, T26.
 
 - **D57 — the Unity Bridge never touches the user's Unity licence or Unity sign-in (owner, 2026-09-29: "TAKE OUT ANY THING DEALING WITH UNITY LICENSE AT ALL… NEVER DO THAT").** `unity license …` and `unity auth …` are REFUSED in both policy copies (no consent path, `--help` included), no test or live run may issue one, and no doc or tool text offers them. "Licence" in an owner request about the bridge means the **Babylon Toolkit licence file the Unity Exporter generates**, never Unity's. Binds: T12, T24, T25, T26.
 
-- **D58 — the per-computer Allow scripts switch comes back (owner, 2026-09-29: "we still need the Allow Scripts options as well").** Supersedes D55's "scripts are gated only by `--no-scripts`". `bridge_devices.allow_scripts boolean not null default false` (0025, edited in place — never deployed); a checkbox **Allow scripts** in the dialog's connected view ("Lets the AI run C# in Unity and Python in Blender on this computer."), posted as `POST /api/bridge/devices { action: 'allowScripts', deviceId, value }` (verified user, own device only, 404 otherwise); every dispatch carries `allowScripts: device.allowScripts`; the helper refuses a model-supplied script when the dispatch says false OR `--no-scripts` is set, with two different sentences (switch off → "Scripts are off for this computer — the user can turn on Allow scripts in the Unity Bridge dialog (the cube icon in the App Builder)."; `--no-scripts` → "Scripts are disabled on this computer (--no-scripts) — the Allow scripts switch has no effect; the user must re-run the install command from the Unity Bridge dialog without --no-scripts."). The Unity Bridge note tells the model the current state. The helper's OWN scaffold steps (`unity_project create`'s `eval_file` of the embedded bootstrap/new-scene scripts) are not model-supplied scripts and run whatever the switch says. Binds: T22, T24, T25, T26.
+- **D58 — the per-computer Allow scripts switch comes back (owner, 2026-09-29: "we still need the Allow Scripts options as well").** Supersedes D55's "scripts are gated only by `--no-scripts`". `bridge_devices.allow_scripts boolean not null default false` (0025, edited in place — never deployed); a checkbox **Allow scripts** in the dialog's connected view ("Lets the AI run C# in Unity and Python in Blender on this computer."), posted as `POST /api/bridge/devices { action: 'allowScripts', deviceId, value }` (verified user, own device only, 404 otherwise); every dispatch carries `allowScripts: device.allowScripts`; the helper refuses a model-supplied script when the dispatch says false OR `--no-scripts` is set, with two different sentences (switch off → "Scripts are off for this computer — the user can turn on Allow scripts in the Unity Bridge dialog (the cube icon in the Game Builder)."; `--no-scripts` → "Scripts are disabled on this computer (--no-scripts) — the Allow scripts switch has no effect; the user must re-run the install command from the Unity Bridge dialog without --no-scripts."). The Unity Bridge note tells the model the current state. The helper's OWN scaffold steps (`unity_project create`'s `eval_file` of the embedded bootstrap/new-scene scripts) are not model-supplied scripts and run whatever the switch says. Binds: T22, T24, T25, T26.
 
 - **D59 — the Unity projects folder is REQUIRED at install, never guessed from where the command runs (owner, 2026-09-29: "Maybe we must REQUIRE the selecting of a Local Unity Project folder like we have for app builder").** Dialog (not-online views): a required **Unity projects folder** path field (placeholder per OS; the last typed path remembered per browser in `localStorage`, try/catch); the command is shown only when it is filled and carries `--projects "<path>"` (quoted, a `"`, `$`, backtick or line break in the path refused). A browser folder picker cannot supply a full path, so this is a typed path. Helper: `--install-service` with no `--projects` and no stored projects folder REFUSES ("Choose your Unity projects folder: add --projects <folder> (the Unity Bridge dialog puts it in the command)."), a missing folder is created (`mkdir -p`) and reported, and a reinstall without `--projects` keeps the stored folders. A foreground `bt-agent bridge` (no `--install-service`) keeps the cwd default for development. Binds: T21, T23, T25, T26.
 
-- **D60 — exported scenes are NEVER copied into the web project (owner, 2026-09-29: "I dont want to add extra scene files to web app. 3D scene and assets could be hundreds even giga bytes... at dev time we serve directly from the Unity Exporter Dev Server. at production time upload to S3 buckets or ftp servers").** Supersedes D22's import and T5/T6's `import_local_scene` path. The `import_local_scene` agent tool, its `local-scene-call` relay and the client import (`app/lib/local-scenes/import.ts` + `plan.ts`) are DELETED (not hidden — dead code that copies GBs into a repo is how it comes back). The game loads the scene from the Unity Exporter dev server (`http://localhost:<port>/scenes/<file>`) while developing; before publishing, the user uploads the exported scene folder to their own hosting (S3 bucket, CDN, FTP) and the game's `sceneUrl` points at that URL. The publish `localhost-url` warning stays (a published game cannot reach localhost) and says exactly that. The turn note, tool descriptions, hard constraints and the App Builder playbook say "never copy scene files into the web project; ask the user for the hosted URL before publishing". KEEP: the local-scene explainer (`app/lib/local-scenes/explainer.ts`), `checkDevServer`, `url.ts`, the Nodepod SW port rule, the LNA allow. Binds: T22, T25, T26.
+- **D60 — exported scenes are NEVER copied into the web project (owner, 2026-09-29: "I dont want to add extra scene files to web app. 3D scene and assets could be hundreds even giga bytes... at dev time we serve directly from the Unity Exporter Dev Server. at production time upload to S3 buckets or ftp servers").** Supersedes D22's import and T5/T6's `import_local_scene` path. The `import_local_scene` agent tool, its `local-scene-call` relay and the client import (`app/lib/local-scenes/import.ts` + `plan.ts`) are DELETED (not hidden — dead code that copies GBs into a repo is how it comes back). The game loads the scene from the Unity Exporter dev server (`http://localhost:<port>/scenes/<file>`) while developing; before publishing, the user uploads the exported scene folder to their own hosting (S3 bucket, CDN, FTP) and the game's `sceneUrl` points at that URL. The publish `localhost-url` warning stays (a published game cannot reach localhost) and says exactly that. The turn note, tool descriptions, hard constraints and the Game Builder playbook say "never copy scene files into the web project; ask the user for the hosted URL before publishing". KEEP: the local-scene explainer (`app/lib/local-scenes/explainer.ts`), `checkDevServer`, `url.ts`, the Nodepod SW port rule, the LNA allow. Binds: T22, T25, T26.
 
-- **D61 — one projects folder, two subfolders: `Web/` and `Unity/` (owner, 2026-09-29: "in the main local projects folder we pick... we create Web App in a subfolder called `Web` and keep Unity projects in sub folder called `Unity`... make these exist under the main APP BUILDER LOCAL PROJECT FOLDER").** When the App Builder's projects folder is chosen (and whenever it is used), `Web/` and `Unity/` are created inside it if missing — nothing else there is touched. Every App Builder web project lives in `<folder>/Web/<slug>/` (found by its `.btk-project.json` marker as before); nothing is created at the folder's top level and there is NO fallback lookup there (owner: nothing was saved before this). The browser cannot learn the folder's absolute path, so the Unity Bridge dialog's D59 field becomes **"Your App Builder projects folder"** (the one picked in the App Builder; typed once, remembered per browser) and the command carries `--projects "<that path>/Unity"` (the helper creates `Unity/` if missing, D59). The Agent Reference and SPEC describe the layout. **Amended by the owner the same day: the web-apps subfolder is named `Apps/`, not `Web/`** ("I dont like the `Web` folder name lets make the apps go to a folder called `Apps`") — everywhere above, read `Apps/`. Binds: T21, T25, T26.
+- **D61 — one projects folder, two subfolders: `Web/` and `Unity/` (owner, 2026-09-29: "in the main local projects folder we pick... we create Web App in a subfolder called `Web` and keep Unity projects in sub folder called `Unity`... make these exist under the main GAME BUILDER LOCAL PROJECT FOLDER").** When the Game Builder's projects folder is chosen (and whenever it is used), `Web/` and `Unity/` are created inside it if missing — nothing else there is touched. Every Game Builder web project lives in `<folder>/Web/<slug>/` (found by its `.btk-project.json` marker as before); nothing is created at the folder's top level and there is NO fallback lookup there (owner: nothing was saved before this). The browser cannot learn the folder's absolute path, so the Unity Bridge dialog's D59 field becomes **"Your Game Builder projects folder"** (the one picked in the Game Builder; typed once, remembered per browser) and the command carries `--projects "<that path>/Unity"` (the helper creates `Unity/` if missing, D59). The Agent Reference and SPEC describe the layout. **Amended by the owner the same day: the web-apps subfolder is named `Apps/`, not `Web/`** ("I dont like the `Web` folder name lets make the apps go to a folder called `Apps`") — everywhere above, read `Apps/`. Binds: T21, T25, T26.
 
 ## Design Reference
 
@@ -1326,9 +1326,9 @@ export async function issueAutomationGrant(input: { userId: string; deviceId: st
 - `issueAutomationGrant`:
   1. `productGuid` must match `/^[0-9a-f]{32}$/i` → lower-cased; otherwise `BridgeRefusedError('productGuid must be 32 hex characters.', 400)`.
   2. `deviceHello(deviceId)?.unityProjects` must contain it → else
-     `BridgeRefusedError('This computer has not offered that Unity project to the App Builder.', 403)`.
+     `BridgeRefusedError('This computer has not offered that Unity project to the Game Builder.', 403)`.
   3. `(await checkAccessForUser(userId, context)).active` → else
-     `BridgeRefusedError('Unity automation needs an active subscription or credits on your App Builder account.', 403)`.
+     `BridgeRefusedError('Unity automation needs an active subscription or credits on your Game Builder account.', 403)`.
   4. `iat = nowSec`, `exp = iat + grantTtlSeconds(context)`; `signGrant`.
 
 **Route — `app/routes/api.bridge.grant.ts`** (POST only):
@@ -1365,7 +1365,7 @@ import them):
 (`public static bool AutomatedEnabled { get; private set; }` and
 `public static void EnableAutomation() { AutomatedEnabled = true; }`) with:
 ```csharp
-        // Automation mode (App Builder bridge). ONLY a grant signed by the App Builder's private key turns it on;
+        // Automation mode (Game Builder bridge). ONLY a grant signed by the Game Builder's private key turns it on;
         // the DLL holds the PUBLIC key, so nothing extractable from this binary can forge one (D47).
         private const string AUTOMATION_ISSUER = "babylon-toolkit-app-builder";
         private const string AUTOMATION_KEY_MODULUS = "<from scripts/bridge-grant-key.mjs generate>";
@@ -1375,7 +1375,7 @@ import them):
         public static DateTime AutomationExpiresUtc { get { return _automationExpiresUtc; } }
         public static void DisableAutomation() { _automationExpiresUtc = DateTime.MinValue; }
 
-        /// <summary>Enable automation with an App Builder grant. Returns "" on success, otherwise why it was refused.</summary>
+        /// <summary>Enable automation with an Game Builder grant. Returns "" on success, otherwise why it was refused.</summary>
         public static string EnableAutomation(string grant)
         {
             try
@@ -1429,9 +1429,9 @@ import them):
 
 **CLI — `bt_automation`** (in `BabylonToolkitCliCommands.cs`, beside `bt_status`):
 ```csharp
-    [CliCommand("bt_automation", "Enable App Builder automation mode with a signed grant, or report it",
+    [CliCommand("bt_automation", "Enable Game Builder automation mode with a signed grant, or report it",
                 MainThreadRequired = true)]
-    public static string Automation([CliArg("grant", "Signed grant from the App Builder (omit to report)")] string grant = null)
+    public static string Automation([CliArg("grant", "Signed grant from the Game Builder (omit to report)")] string grant = null)
     {
         if (!string.IsNullOrWhiteSpace(grant))
         {
@@ -2664,7 +2664,7 @@ async function ensureAutomation(project, { api, runUnity, now = Date.now, log })
 > T27 and T28 are numbered after T26 because they were added after the plan was first written, but they sit
 > here and run here — bt-execute works top to bottom through unchecked boxes.
 
-- [x] **T27** — App Builder side of automation mode: key tool, grant signing, grant route, entitlement
+- [x] **T27** — Game Builder side of automation mode: key tool, grant signing, grant route, entitlement
   - Depends on: T17
   - Files (app repo): `scripts/bridge-grant-key.mjs` (create), `app/lib/.server/bridge/grant.ts` (create) +
     `grant.spec.ts`, `app/routes/api.bridge.grant.ts` (create),
@@ -3282,7 +3282,7 @@ only, never commit.
   - Applies: D1, D2, D6, D7, D8, D41, D42, D45, D46
   - Steps:
     1. **`lib/bridge/protocol.js`** is a CommonJS port of `app/lib/bridge/protocol.ts`. Copy the constants
-       verbatim, then add `capText`. The file header says: "Port of the App Builder's `app/lib/bridge/protocol.ts`
+       verbatim, then add `capText`. The file header says: "Port of the Game Builder's `app/lib/bridge/protocol.ts`
        — keep the constants identical (D3)." It exports every `BRIDGE_*` constant and `capText(text, max)`.
     2. **`lib/bridge/args.js`**:
        `parseBridgeArgs(argv, env = process.env) → { command: 'run'|'logout'|'status'|'help', server?, unity: string[], blender?, noScripts: boolean, errors: string[] }`.
@@ -3291,7 +3291,7 @@ only, never commit.
          (`Unknown option: <arg>`).
        - `server = --server ?? env.BTK_BRIDGE_SERVER`, with a trailing `/` stripped.
        - A missing server is an error for `run` and `logout` only:
-         `--server is required (the Unity Bridge dialog in the App Builder shows the exact command)`.
+         `--server is required (the Unity Bridge dialog in the Game Builder shows the exact command)`.
        - The server must be `https://…`, or `http://localhost[:port]` / `http://127.0.0.1[:port]`. Anything
          else is the error `refusing a non-HTTPS server: <url>`.
     3. **`lib/bridge/config.js`**:
@@ -3315,7 +3315,7 @@ only, never commit.
     5. **`lib/bridge/pairing.js`**: `async pairDevice(api, { deviceName, os, sleep })`.
        1. POST `/api/bridge/pair {action:'start', deviceName, os}`.
        2. Print, boxed:
-          `Pair this computer: open your project in the App Builder, click the cube icon in the chat box, and enter code <code>. Expires in 10 minutes.`
+          `Pair this computer: open your project in the Game Builder, click the cube icon in the chat box, and enter code <code>. Expires in 10 minutes.`
        3. Poll `redeem` every 3 s. `approved` → return `{ deviceId, token }`; `expired` → throw
           `The pairing code expired. Run bt-agent bridge again.`
        - `deviceName` defaults to `os.hostname()`; `os` is `process.platform`.
@@ -3363,14 +3363,14 @@ only, never commit.
          }
          ```
        - In the `USAGE` text's Commands table, add
-         `  bridge       Connect this computer to the App Builder (Unity/Blender); see bt-agent bridge --help`,
-         and add `bt-agent bridge --server https://<your App Builder>` to Examples.
+         `  bridge       Connect this computer to the Game Builder (Unity/Blender); see bt-agent bridge --help`,
+         and add `bt-agent bridge --server https://<your Game Builder>` to Examples.
     10. **`lib/doctor.js`**:
         - add `bridge: { paired: Boolean(readBridgeConfig()), server: cfg?.server ?? null }` to the returned
           object, beside `checked`. It must NOT touch `ok` or `missing` (D46);
         - in `bin/bt-agent.js`'s `doctor` case, print one line after the existing output:
           `  bridge  paired with <server>` or `  bridge  not paired (bt-agent bridge --server <url>)`.
-    11. **`README.md`**: add a `## Unity Bridge (App Builder)` section:
+    11. **`README.md`**: add a `## Unity Bridge (Game Builder)` section:
         - `bt-agent bridge --server <url>` and pairing by code;
         - `--unity`, `--blender`, `--no-scripts`;
         - `status` / `logout`;
@@ -3378,7 +3378,7 @@ only, never commit.
         - "runs only while this command runs — install never starts it".
 
         Add the row
-        `| \`bt-agent bridge\` | Connect this computer to the App Builder so it can drive Unity and Blender |`
+        `| \`bt-agent bridge\` | Connect this computer to the Game Builder so it can drive Unity and Blender |`
         to the Commands table.
   - Tests:
     - `tests/bridge-args.test.js`:
@@ -3408,7 +3408,7 @@ only, never commit.
     - live, against `pnpm dev`: `node bin/bt-agent.js bridge --server http://localhost:5173` prints a code;
       approving it in the T21 dialog pairs it; the cube icon shows the device.
   - Do not: add a dependency to `package.json`; start, pair or schedule the bridge from `install`,
-    `update` or `scripts/postinstall.js`; hardcode an App Builder URL; commit.
+    `update` or `scripts/postinstall.js`; hardcode an Game Builder URL; commit.
   - Verify: `cd /Users/mackey/Documents/Repos/Babylon/Repositories/UniversalSkills && npm test` → all pass.
   - Verify level: live
 
@@ -3425,7 +3425,7 @@ only, never commit.
          `REFUSED_CLI`, `ALLOWED_CLI`, `CONSENT_CLI`, `PATH_PARAMS`;
        - functions: `classifyOperation(op)`, `isUnsafePath(v)`, `validateOperation(op)`.
 
-       Header: "Port of the App Builder's tiers.ts + validate.ts. THIS copy is the wall on the user's machine
+       Header: "Port of the Game Builder's tiers.ts + validate.ts. THIS copy is the wall on the user's machine
        (D3): it is enforced whatever the server sent. Change both copies and both test tables together."
     2. **`tests/bridge-policy.test.js`**: the SAME cases as T14's `tiers.spec.ts` and `validate.spec.ts`,
        written as a data table (`[input, expected]` rows copied verbatim) and looped with `test()`. Add one
@@ -3456,7 +3456,7 @@ only, never commit.
          2. `classifyOperation`:
             - `refused` → refuse;
             - `scripts` && (`!dispatch.allowScripts` || `noScripts`) → refuse with
-              `Scripts are switched off (Allow scripts in the App Builder, or --no-scripts on this machine).`;
+              `Scripts are switched off (Allow scripts in the Game Builder, or --no-scripts on this machine).`;
             - `consent` && `!dispatch.consentGranted` → refuse with `consent was not granted`;
          3. a `unity.command` whose name starts `bt_`, with `project.toolkitVersion` below `9.25.1` (numeric
             major.minor.patch compare) → the Error-policy sentence.
@@ -3543,7 +3543,7 @@ only, never commit.
   - Verify: `cd /Users/mackey/Documents/Repos/Babylon/Repositories/UniversalSkills && npm test` → all pass.
   - Verify level: live
 
-- [ ] **T25** — Blender runner, and the whole feature end to end ⏭️ DEFERRED (auto-pilot): every step PASSES live (Blender 5, unsaved guard 6, consent/licence 4, create 1b, export+load 2, grant 2b, scripts 3, doctor 10, cleanup 12; step 7's import is superseded by D60) EXCEPT step 9's reply ("open Unity and bake the lighting" with no helper → the not-connected answer) — the page now shows the App Builder's projects-folder gate, which the owner must answer by picking their real folder; then re-run that one turn
+- [ ] **T25** — Blender runner, and the whole feature end to end ⏭️ DEFERRED (auto-pilot): every step PASSES live (Blender 5, unsaved guard 6, consent/licence 4, create 1b, export+load 2, grant 2b, scripts 3, doctor 10, cleanup 12; step 7's import is superseded by D60) EXCEPT step 9's reply ("open Unity and bake the lighting" with no helper → the not-connected answer) — the page now shows the Game Builder's projects-folder gate, which the owner must answer by picking their real folder; then re-run that one turn
   - Depends on: T24, T22, T20, T13
   - Files: `lib/bridge/blender/discover.js`, `run.js` (create); `lib/bridge/cli.js` (modify);
     `tests/bridge-blender.test.js` (create)

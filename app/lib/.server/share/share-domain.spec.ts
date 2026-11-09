@@ -258,7 +258,7 @@ describe('production still fails closed', () => {
  *
  * MEASURED live 2026-08-03: with the host check living inside the share route's own loader, a request
  * to `arcade-racer-<id>.codewrx.app/` matched Remix's `_index` route — the app's LANDING PAGE — and
- * the share loader never ran. Every probe answered a confident `200` with `<title>App Builder</title>`,
+ * the share loader never ran. Every probe answered a confident `200` with `<title>Game Builder</title>`,
  * which reads as working until you look at the body. A route cannot decide it should have been a
  * different route, so the host→path rewrite happens at the server entry (`vite.config.ts` in dev,
  * `functions/[[path]].ts` in production) around this one pure function.

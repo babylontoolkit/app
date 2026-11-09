@@ -1,7 +1,7 @@
 /**
  * Unity automation grants (SPEC §4.17, D47–D50).
  *
- * The exporter DLL switches automation mode on only for a grant signed by the App Builder's PRIVATE
+ * The exporter DLL switches automation mode on only for a grant signed by the Game Builder's PRIVATE
  * key; the DLL holds the public key, so nothing extractable from the binary can forge one (D47). The
  * grant is `base64url(JSON payload) + '.' + base64url(RSA-SHA256 PKCS#1 v1.5 signature over the ASCII
  * bytes of the first segment)` (D48).
@@ -177,14 +177,14 @@ export async function issueAutomationGrant(input: {
   const advertised = deviceHello(input.deviceId)?.unityProjects ?? [];
 
   if (!advertised.some((project) => (project.productGuid ?? '').toLowerCase() === productGuid)) {
-    throw new BridgeRefusedError('This computer has not offered that Unity project to the App Builder.', 403);
+    throw new BridgeRefusedError('This computer has not offered that Unity project to the Game Builder.', 403);
   }
 
   const access = await checkAccessForUser(input.userId, input.context);
 
   if (!access.active) {
     throw new BridgeRefusedError(
-      'Unity automation needs an active subscription or credits on your App Builder account.',
+      'Unity automation needs an active subscription or credits on your Game Builder account.',
       403,
     );
   }
