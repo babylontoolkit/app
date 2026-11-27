@@ -245,7 +245,7 @@ Balance chip, per-message cost badge (shows 'BYOK' for Pro-key generations), bil
 
 ## Flags & caps
 
-`BILLING_ENFORCED` (gate on/off; recording always on), `SIGNUP_GRANT_CREDITS`, `DAILY_TOKEN_BUDGET` (platform breaker), per-user rate limits. Anthropic Console spend caps are the backstop of last resort.
+`BILLING_ENFORCED` (gate on/off; recording always on), `SIGNUP_GRANT_CREDITS` (default 1000; planned range 1,000–1,500 — ~$2.81–$4.42 real cost per fully active user on Opus 5.5, see `Where-The-Money-Goes.md`), `DAILY_TOKEN_BUDGET` (platform breaker), per-user rate limits. Anthropic Console spend caps are the backstop of last resort.
 
 ## The Marketplace price list (2026-07-18; PER PROVIDER since 2026-08-10) — where every gateway price lives
 

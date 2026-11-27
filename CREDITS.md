@@ -130,13 +130,19 @@ current `CREDIT_MARGIN = 4.0` every figure below is ~1.2× higher: a full playab
 task** (§4.16): a 2K image is ~24 credits at 4.0, a video clip runs from ~60 (veo3_lite) into the
 hundreds (kling-3.0 pro) — debited up-front at the exact price shown on the Generate button.
 
-The 1000-credit signup grant (`SIGNUP_GRANT_CREDITS` default) is ~3.7× a measured KIE build turn at
-margin 4.0 (guarantees one free game + iteration), and deliberately BELOW both shipped tier
-thresholds (1500/1500), so a fresh account cannot burn its grant on a paid rung. Every paid rung is
-also **edit-only**: the first build turn always runs the platform default
-(`decideModelTier` `reason: 'creation_turn'` — KIE-buffered Fable 5 cannot flush a build-sized
-artifact before the gateway timeout, and the lock was generalized to the whole ladder because the
-first build is the largest artifact in the product).
+**The signup grant is planned in a range: 1,000 credits (low end, the `SIGNUP_GRANT_CREDITS` code
+default) to 1,500 (high end)** (owner, 2026-11-22). Its real cost on the managed engine with Claude
+Opus 5.5, fully used, is **~$2.81 (1,000) / ~$4.42 (1,500)** per user — measured range $2.52–$3.68 /
+$3.94–$5.84. That is ABOVE the naive `credits × $0.0025` ($2.50 / $3.75) because managed turns bill
+the customer on the WARM basis (every cache write priced at the read rate, `session-cost.ts`), so the
+platform absorbs the write premium: real cost was **1.29×** the billed basis across the measured
+Opus 5.5 turns (1.14×–1.73× per turn). What it buys, measured: a first build is 222–1,847 credits
+(~520 typical), so 1,000 ≈ one typical build plus edits and a large build cannot finish without a
+purchase; 1,500 ≈ one to two builds. Full breakdown, margins and break-even conversion rates:
+[`Where-The-Money-Goes.md`](Where-The-Money-Goes.md). ⚠️ The grant must stay BELOW every paid
+tier's `*_MINIMUM_CREDITS` after the project fee comes off (1,500 − 100 = 1,400), or a fresh account
+can spend its grant on a paid rung — the shipped 1,500 threshold holds at the high end only because
+of the project fee.
 
 > **A deploy costs money.** Tool schemas and the base prompt live *inside* the cached prefix. Change
 > either and every user's cache entry is invalidated, so the next generation pays a full cache write at
@@ -266,7 +272,7 @@ All are environment config, never hardcoded (`.env.local` locally, SSM → conta
 | Var | Default | What it does |
 |---|---|---|
 | `BILLING_ENFORCED` | `false` | `false` = record usage but never block anyone (paid-tier thresholds + media 402 still bind) |
-| `SIGNUP_GRANT_CREDITS` | `1000` | Starter credits, once per user (~3.7× a KIE build turn at margin 4.0 **after** the flat `PROJECT_CREATE_CREDITS` charge comes off the top; below **both** paid-tier minimums on purpose) |
+| `SIGNUP_GRANT_CREDITS` | `1000` | Starter credits, once per user. Planned range **1,000–1,500**; real cost fully used ~$2.81–$4.42 per user on Opus 5.5 (see "What a build costs" and `Where-The-Money-Goes.md`). Must stay below every paid-tier minimum **after** the flat `PROJECT_CREATE_CREDITS` charge comes off the top |
 | `GRANTS_ENABLED` | `true` | Turn the signup grant off entirely |
 | `CREDIT_UNIT_COST_USD` | `0.01` | What one credit represents in raw model spend |
 | `CREDIT_MARGIN` | `4.0` | Multiplier over raw LLM+media cost (~75% GM target; realized ~72–75% LLM-only, **~58–63% effective while sandbox compute rides unmetered on the Nano default tier** — see "Sandbox compute"). **4.0 is a DECISION, not a placeholder (owner, 2026-07-28)** — every pack and plan clears `MIN_PACK_MARGIN` at it, and raising it is a price increase to customers, so it is management's call and env/SSM-configurable. The "~`8.0` restores ~75%" figure in that section is arithmetic, NOT a plan — and it is only true if `SANDBOX_EST_VM_HOURS_PER_KCREDIT` is rescaled alongside it. |
