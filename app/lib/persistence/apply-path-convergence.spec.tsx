@@ -68,7 +68,8 @@ const seams = vi.hoisted(() => ({
   unsavedWorkSet: vi.fn(),
 
   applyBranchTree: vi.fn(),
-  getProject: vi.fn(),
+  pullFromRepo: vi.fn(),
+  saveProjectToRepo: vi.fn(),
   linkProjectToRepo: vi.fn(),
   resolveDivergence: vi.fn(),
 
@@ -107,10 +108,18 @@ vi.mock('~/lib/persistence', async () => {
 });
 
 vi.mock('~/lib/persistence/projects', () => ({
-  getProject: seams.getProject,
+  pullFromRepo: seams.pullFromRepo,
+  saveProjectToRepo: seams.saveProjectToRepo,
   linkProjectToRepo: seams.linkProjectToRepo,
   resolveDivergence: seams.resolveDivergence,
 }));
+
+/* The repository link is read from the open project's folder. */
+vi.mock('~/lib/local-project', async () => {
+  const { atom: makeAtom } = await import('nanostores');
+
+  return { projectFacts: makeAtom<unknown>(undefined), FOLDER_NOT_OPEN_MESSAGE: 'Open the project folder first.' };
+});
 
 vi.mock('~/lib/persistence/useChatHistory', () => ({ db: seams.db }));
 vi.mock('~/lib/persistence/apply-branch-tree', () => ({ applyBranchTree: seams.applyBranchTree }));
@@ -138,6 +147,7 @@ import { SaveDivergenceDialog } from '~/components/persistence/SaveDivergenceDia
 
 /* The mocked module's atoms — the same instances the components subscribe to. */
 import { mountDivergence, repoStatus } from '~/lib/persistence';
+import { projectFacts } from '~/lib/local-project';
 
 const { unsavedWorkSet, db: DB } = seams;
 
@@ -147,8 +157,17 @@ const PULLED = { 'src/main.ts': { type: 'file', content: 'from the repo', isBina
 beforeEach(() => {
   vi.clearAllMocks();
 
-  seams.applyBranchTree.mockResolvedValue({ ok: true, serverCopySkipped: false });
-  seams.getProject.mockResolvedValue({ id: 'prj_1', linkedRepo: 'octocat/my-game', linkedBranch: 'trunk' });
+  seams.applyBranchTree.mockResolvedValue({ ok: true });
+  seams.pullFromRepo.mockResolvedValue({ ok: true, files: PULLED, branch: 'trunk' });
+  seams.saveProjectToRepo.mockResolvedValue({ ok: true });
+  projectFacts.set({
+    version: 1,
+    projectId: 'prj_1',
+    name: 'My Game',
+    templateId: 'app',
+    createdAt: '2026-12-12T00:00:00.000Z',
+    gitLink: { provider: 'github', repository: 'octocat/my-game', branch: 'trunk' },
+  });
   seams.resolveDivergence.mockResolvedValue({ ok: true, files: PULLED });
   seams.serializeFiles.mockResolvedValue({} as never);
 
@@ -213,10 +232,10 @@ describe('the Pull door goes through applyBranchTree', () => {
   /**
    * 🔴 THE BRANCH IS PASSED, ALWAYS.
    *
-   * Both the phase copy the user reads while the workspace is covered AND the working-copy branch
+   * Both the phase copy the user reads while the workspace is covered AND the branch
    * stamp (§4.13a T17) are derived from it, and an omitted optional-looking argument compiles. The
    * assertion is on a NON-EMPTY string rather than on the literal, because the door falls back to a
-   * sentence when the project has no `linkedBranch` — a fallback that is deliberate, and would be
+   * sentence when no branch is known — a fallback that is deliberate, and would be
    * indistinguishable from an omission if only the happy value were pinned.
    */
   it('always passes a branch', async () => {
@@ -297,7 +316,7 @@ describe('the narration is actually visible — the modal is gone before the wor
     seams.applyBranchTree.mockImplementation(async () => {
       closedFirst = onClose.mock.calls.length > 0;
 
-      return { ok: true, serverCopySkipped: false };
+      return { ok: true };
     });
 
     await pull();
@@ -312,7 +331,7 @@ describe('the narration is actually visible — the modal is gone before the wor
       // The dialog renders nothing once the signal is cleared, which is what "closed" means here.
       closedFirst = mountDivergence.get() === undefined;
 
-      return { ok: true, serverCopySkipped: false };
+      return { ok: true };
     });
 
     await resolve();
@@ -425,7 +444,7 @@ describe('CONTROL — the harness really drives these doors', () => {
     render(<SaveDivergenceDialog />);
 
     seams.resolveDivergence.mockResolvedValue({ ok: true, branch: 'my-work-2' });
-    fireEvent.click(screen.getByRole('button', { name: /Keep what is in this browser/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Keep the version on this computer/ }));
 
     await waitFor(() => expect(seams.serializeFiles).toHaveBeenCalled());
     expect(seams.applyBranchTree).not.toHaveBeenCalled();

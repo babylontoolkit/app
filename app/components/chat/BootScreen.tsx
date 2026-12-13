@@ -28,7 +28,19 @@ import {
   importTailActive,
   shouldCoverWorkspace,
 } from '~/lib/stores/boot-progress';
-import { grantFolderAccess, skipFolderAccess } from '~/lib/local-project';
+import { grantFolderAccess } from '~/lib/local-project';
+
+/** The way out of a project that is not open. A page load, so whatever is still waiting here is dropped. */
+function DashboardLink() {
+  return (
+    <a
+      href="/dashboard"
+      className="rounded-md border border-bolt-elements-borderColor px-4 py-2 text-sm text-bolt-elements-textSecondary hover:bg-bolt-elements-background-depth-3"
+    >
+      Back to the dashboard
+    </a>
+  );
+}
 
 /**
  * The terminal state: no spinner, the server's own sentence, and a way forward.
@@ -49,15 +61,18 @@ function BootFailurePanel({ message, retryable }: { message: string; retryable: 
         <div className="text-lg font-medium text-bolt-elements-textPrimary">Your workspace could not be opened</div>
         <div className="mt-1 text-sm text-bolt-elements-textSecondary">{message}</div>
       </div>
-      {retryable && retry && (
-        <button
-          type="button"
-          onClick={retry}
-          className="rounded-md bg-bolt-elements-button-primary-background px-4 py-2 text-sm text-bolt-elements-button-primary-text hover:bg-bolt-elements-button-primary-backgroundHover"
-        >
-          Try again
-        </button>
-      )}
+      <div className="flex items-center gap-2">
+        {retryable && retry && (
+          <button
+            type="button"
+            onClick={retry}
+            className="rounded-md bg-bolt-elements-button-primary-background px-4 py-2 text-sm text-bolt-elements-button-primary-text hover:bg-bolt-elements-button-primary-backgroundHover"
+          >
+            Try again
+          </button>
+        )}
+        <DashboardLink />
+      </div>
     </div>
   );
 }
@@ -65,7 +80,8 @@ function BootFailurePanel({ message, retryable }: { message: string; retryable: 
 /**
  * The disk-folder gate (SPEC §4.5.4d): a project that lives in the user's projects folder cannot be read
  * until the browser is told, by a CLICK, that this session may open that folder. No spinner — nothing is
- * happening until the user decides — and a way past it that does not need the folder at all.
+ * happening until the user decides. A project never opens without its folder, so the only other way out is
+ * the dashboard.
  */
 function DiskPermissionPanel({ folderName }: { folderName: string }) {
   const copy = bootPhaseCopy({ step: 'disk-permission', folderName });
@@ -97,14 +113,7 @@ function DiskPermissionPanel({ folderName }: { folderName: string }) {
         >
           Open my projects folder
         </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={skipFolderAccess}
-          className="rounded-md border border-bolt-elements-borderColor px-4 py-2 text-sm text-bolt-elements-textSecondary hover:bg-bolt-elements-background-depth-3 disabled:opacity-60"
-        >
-          Not now
-        </button>
+        <DashboardLink />
       </div>
     </div>
   );

@@ -150,7 +150,7 @@ describe('settleAfterCreation', () => {
  * The floor answers "has enough time passed"; this answers "has anything actually arrived". Creation
  * only ever needed the first because it has just written the entire starter itself, so the map is full
  * before the wait begins. A mount is not like that: the branch that restores nothing (no local
- * checkpoint, no working copy, no seed) leaves the watcher as the map's only writer, and a watcher
+ * checkpoint, no folder) leaves the watcher as the map's only writer, and a watcher
  * whose first event lands after the floor is quiet for precisely the reason the floor exists —
  * nothing has started. Without this the wait would end on an EMPTY workspace and hand the user the
  * file-by-file trickle it was added to hide.

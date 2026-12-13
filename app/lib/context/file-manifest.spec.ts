@@ -37,7 +37,7 @@ describe('buildFileManifest', () => {
   });
 
   /*
-   * 🔴 The map is CLIENT-SUPPLIED. A stale bundle or a working copy written before the
+   * 🔴 The map is CLIENT-SUPPLIED. A stale bundle or a saved copy written before the
    * `toSandboxStoreKey` fix can carry a file under both spellings; listing both shows the model two
    * copies of one file, and it can edit one while the other goes stale.
    *

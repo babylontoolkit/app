@@ -1,6 +1,13 @@
 /**
  * Copy-from-source scaffolding (SPEC §4.4b).
  *
+ * Per game platform: the class library and the registration file come from the platform table
+ * (`class_library_dir`, `globals_path`). BabylonJS registers through `globals.ts`'s `await import(...)`
+ * block; ThreeJS registers through a side-effect `import "../classes/<Mode>";` in its viewer
+ * (`src/three/system/three.tsx`), because its `globals.ts` deliberately imports no engine code.
+ * Unreal Engine and Unity Engine have no class library and are never scaffolded. The constants below are the
+ * BabylonJS values, which every BabylonJS creation still uses byte for byte.
+ *
  * `src/babylon/classes/` is a READ-ONLY library of demo sources. Creating a project COPIES one of
  * them into `src/scripts/<ProjectClassName>.ts`, renames the class and its `RegisterClass` string to
  * match, and leaves the library pristine — so every future copy still has a clean source, and the
@@ -156,11 +163,14 @@ export function scaffoldGameMode(options: {
   sourceClassFile: string;
   sourceContent: string;
   className: string;
+
+  /** The library the source lives in, so its relative imports re-base correctly. Defaults to BabylonJS's. */
+  classLibraryDir?: string;
 }): ScaffoldedGameMode {
-  const { sourceClassFile, sourceContent, className } = options;
+  const { sourceClassFile, sourceContent, className, classLibraryDir = CLASS_LIBRARY_DIR } = options;
   const sourceClass = sourceClassFile.replace(/\.tsx?$/, '');
 
-  const rebased = rebaseRelativeImports(sourceContent, CLASS_LIBRARY_DIR, SCRIPTS_DIR);
+  const rebased = rebaseRelativeImports(sourceContent, classLibraryDir, SCRIPTS_DIR);
   const renamed = renameClass(rebased, sourceClass, className);
 
   return {
@@ -213,4 +223,74 @@ export function registerGameModeInGlobals(globalsSource: string, className: stri
   lines.splice(lastImport + 1, 0, `${indent}${statement}`);
 
   return lines.join('\n');
+}
+
+/** Matches a viewer's side-effect game mode import: `import "../classes/DefaultGameMode";` */
+const SIDE_EFFECT_CLASS_IMPORT_LINE = /^[ \t]*import[ \t]+(['"])\.\.\/classes\/[^'"]+\1;?[ \t]*$/;
+
+/**
+ * Add the project's GameMode to a viewer that registers modes by side-effect imports (ThreeJS:
+ * `src/three/system/three.tsx` imports `../classes/DefaultGameMode` so its `SceneManager.RegisterClass(...)`
+ * runs). Without the import the copied mode never registers and `/play` cannot resolve it by name.
+ *
+ * Inserted directly after the last library import. Idempotent.
+ * @param viewerSource - The registration file's text.
+ * @param className - The project's GameMode class (also its file name in `src/scripts/`).
+ * @param registrationPath - The registration file's project-relative path, to express the import from.
+ * @returns The registration file's new text.
+ * @throws When the file has no library import to anchor on — the mode would never register.
+ */
+export function registerGameModeByImport(viewerSource: string, className: string, registrationPath: string): string {
+  const registrationDir = registrationPath.split('/').slice(0, -1).join('/');
+  const importPath = relativePath(registrationDir, `${SCRIPTS_DIR}/${className}`);
+
+  if (viewerSource.includes(`"${importPath}"`) || viewerSource.includes(`'${importPath}'`)) {
+    return viewerSource;
+  }
+
+  const lines = viewerSource.split('\n');
+  const lastImport = lines.reduce(
+    (found, line, index) => (SIDE_EFFECT_CLASS_IMPORT_LINE.test(line) ? index : found),
+    -1,
+  );
+
+  if (lastImport === -1) {
+    throw new Error(
+      `Could not find the game mode imports in ${registrationPath} — the project would boot with an unregistered mode.`,
+    );
+  }
+
+  lines.splice(lastImport + 1, 0, `import "${importPath}";`);
+
+  return lines.join('\n');
+}
+
+/**
+ * Register a scaffolded GameMode the way its platform's starter registers modes.
+ * @param registrationSource - The registration file's text (`globals_path`).
+ * @param className - The project's GameMode class.
+ * @param registrationPath - The registration file's project-relative path.
+ * @returns The registration file's new text.
+ */
+export function registerGameModeForPlatform(
+  registrationSource: string,
+  className: string,
+  registrationPath: string,
+): string {
+  return registrationPath === GLOBALS_PATH
+    ? registerGameModeInGlobals(registrationSource, className)
+    : registerGameModeByImport(registrationSource, className, registrationPath);
+}
+
+/**
+ * Class names a project class must not take on a platform: BabylonJS's registered demos, plus every
+ * class file the platform's library ships (ThreeJS: `DefaultGameMode`, `Spinner`,
+ * `NetworkGameMode`, `NetworkPlayer`).
+ * @param libraryFileNames - File names in the platform's class library (`DefaultGameMode.ts`).
+ * @returns The taken names.
+ */
+export function reservedClassNamesFor(libraryFileNames: string[]): string[] {
+  const libraryClasses = libraryFileNames.map((fileName) => fileName.replace(/\.tsx?$/, ''));
+
+  return [...new Set([...RESERVED_CLASS_NAMES, ...libraryClasses])];
 }

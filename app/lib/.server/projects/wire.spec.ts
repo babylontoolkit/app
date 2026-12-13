@@ -3,8 +3,7 @@
  *
  * The defect this pins is that **a TypeScript type strips nothing at runtime**. `app/types/project.ts`
  * omits the server-only fields and it is easy to read that omission as a guarantee — but both project
- * routes serialize the row they loaded, so a new server-side field ships to every dashboard load the
- * moment it exists. Nothing throws and nothing looks wrong.
+ * routes serialize the row they loaded, so a new server-side field ships to the browser the moment it exists. Nothing throws and nothing looks wrong.
  *
  * So the omission is a function both routes call, and it is asserted here rather than assumed from a
  * type. The route-level half is pinned too: a field stripped in `wire.ts` but re-added by a route that
@@ -35,7 +34,7 @@ beforeEach(async () => {
   projects = new FsProjectStore(tmp);
   setProjectStore(projects);
 
-  mine = await projects.create({ userId: USER.id, name: 'Mine', templateId: 'racing' });
+  mine = await projects.create({ userId: USER.id, templateId: 'racing' });
   await projects.update(mine.id, { sandboxId: 'sb-secret' });
 });
 
@@ -57,23 +56,13 @@ describe('toWireProject', () => {
      * it and it identifies the caller to themselves — so an over-eager strip is a regression too.
      */
     const project = (await projects.get(mine.id))!;
-    const { sandboxId: _stripped, ...rest } = project;
+    const { sandboxId: _sandboxId, ...rest } = project;
 
     expect(toWireProject(project)).toEqual(rest);
 
     const wire = toWireProject(project);
     expect(wire.userId).toBe(USER.id);
     expect(wire.id).toBe(mine.id);
-    expect(wire.name).toBe('Mine');
-  });
-
-  it('keeps route-added extras like chatCount', () => {
-    const wire = toWireProject({ id: 'p1', name: 'X', sandboxId: 'sb-1', chatCount: 3 } as never) as Record<
-      string,
-      unknown
-    >;
-
-    expect(wire).toEqual({ id: 'p1', name: 'X', chatCount: 3 });
   });
 
   it('does not mutate the project it was given — the server still needs the id', () => {
@@ -90,12 +79,6 @@ describe('toWireProject', () => {
 });
 
 describe('the routes actually call it', () => {
-  const listProjects = async () => {
-    const { loader } = await import('~/routes/api.projects');
-
-    return loader({ request: new Request('http://localhost/api/projects'), params: {}, context: {} } as never);
-  };
-
   const getProject = async (projectId: string) => {
     const { loader } = await import('~/routes/api.projects.$projectId');
 
@@ -106,14 +89,8 @@ describe('the routes actually call it', () => {
     } as never);
   };
 
-  it('the listing does not serialize sandboxId', async () => {
-    const body = (await (await listProjects()).json()) as { projects: Array<Record<string, unknown>> };
-
-    expect(body.projects.length).toBeGreaterThan(0);
-
-    for (const project of body.projects) {
-      expect(project).not.toHaveProperty('sandboxId');
-    }
+  it('the server offers no list of projects: the dashboard reads the folder on the user’s computer', async () => {
+    expect(await import('~/routes/api.projects')).not.toHaveProperty('loader');
   });
 
   it('the single-project loader does not serialize sandboxId', async () => {

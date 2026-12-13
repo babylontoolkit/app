@@ -4,6 +4,7 @@
  * Holds the project's bridge status (`GET /api/projects/:id/bridge`), whether the ONE Unity Bridge dialog
  * is open, the one pending consent request, the live job rows streamed by the current generation, and the
  * capture popup's picture (D55 — the Jobs panel is gone; a finished capture opens a small popup).
+ * `describeUnrealEngines` turns the helper's hello into the dialog's Unreal rows.
  *
  * ⚠️ THE REPLAY RULE (same as `active-skills.ts`): `useChat` re-presents its whole data array on every
  * stream chunk, so `updateBridgeFromPart` is idempotent — a consent part is keyed by its tool-call id
@@ -13,7 +14,12 @@
  * never a throw into a click handler.
  */
 import { atom } from 'nanostores';
-import { BRIDGE_MAX_IMAGE_BASE64, type BridgeHello, type BridgeJobStatus } from '~/lib/bridge/protocol';
+import {
+  BRIDGE_MAX_IMAGE_BASE64,
+  type BridgeHello,
+  type BridgeJobStatus,
+  type UnrealEngineInfo,
+} from '~/lib/bridge/protocol';
 
 /** Mirrors the JSON of `GET /api/projects/:projectId/bridge` (the route declares the same shape). */
 export interface BridgeDeviceView {
@@ -401,6 +407,75 @@ export async function answerConsent(approved: boolean): Promise<void> {
     toolCallId: `consent:${consent.toolCallId}`,
     result: { approved },
   });
+}
+
+/** Shown when the helper found no engine on the computer. */
+export const UNREAL_NOT_FOUND_LINE = 'not found — add --unreal <path> to the install command';
+
+/**
+ * The launcher fix for an engine installed without the Wasm target platform: it still opens and edits
+ * projects, but cannot package web builds until the platform is ticked in the Epic Games Launcher.
+ * @param version - The engine version as the helper reported it, e.g. "5.9.0".
+ * @returns The exact warning sentence the dialog shows under that engine's row.
+ */
+export function unrealWasmMissingWarning(version: string): string {
+  return `Can't package web builds — Epic Games Launcher → Unreal Engine → Library → ${version} ▾ → Options → Target Platforms → tick Wasm → Apply.`;
+}
+
+/**
+ * One Unreal line of the online status list, already decided: what it says and how it is styled.
+ * `tone` picks the icon — `ready`, `warning` (usable, but something the user should fix) or `missing`.
+ */
+export interface UnrealStatusRow {
+  /** Stable React key: the engine's root, or a fixed key for the single summary row. */
+  key: string;
+
+  /** The row's label, `Unreal Engine`, beside the engine's version. */
+  label: string;
+
+  /** The engine's version, or the sentence that stands in for the engines when none was found. */
+  value: string;
+  tone: 'ready' | 'warning' | 'missing';
+
+  /** A sentence under the value in the warning style (the missing Wasm platform). */
+  warning?: string;
+
+  /** A sentence under the value in the muted error style (why the engine is unusable). */
+  error?: string;
+}
+
+const UNREAL_LABEL = 'Unreal Engine';
+
+/**
+ * Turns the helper's hello into the dialog's Unreal rows: one row per engine found, or a single row when
+ * the helper found none. An unusable engine shows its reason
+ * as an error; a usable engine without the Wasm platform shows the launcher fix as a warning.
+ * @param hello - The online helper's hello, or undefined when it has not sent one yet.
+ * @returns The rows in the order the helper reported the engines.
+ */
+export function describeUnrealEngines(hello: BridgeHello | undefined): UnrealStatusRow[] {
+  const engines = hello?.unrealEngines ?? [];
+
+  if (engines.length === 0) {
+    return [{ key: 'unreal-none', label: UNREAL_LABEL, value: UNREAL_NOT_FOUND_LINE, tone: 'missing' }];
+  }
+
+  return engines.map(describeUnrealEngine);
+}
+
+/** One engine's row: an unusable engine is an error, a missing Wasm platform only a warning. */
+function describeUnrealEngine(engine: UnrealEngineInfo): UnrealStatusRow {
+  const row: UnrealStatusRow = { key: engine.root, label: UNREAL_LABEL, value: engine.version, tone: 'ready' };
+
+  if (!engine.usable) {
+    return { ...row, tone: 'missing', error: engine.reason ?? 'This engine cannot be used with the bridge.' };
+  }
+
+  if (!engine.hasWasmPlatform) {
+    return { ...row, tone: 'warning', warning: unrealWasmMissingWarning(engine.version) };
+  }
+
+  return row;
 }
 
 /** Test seam: forget every replay latch and reset all stores. */

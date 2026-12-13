@@ -15,7 +15,8 @@
  * sending a credential. It is an EXTENSION of an existing seam to a new entry point, not a second
  * fetch implementation — `fetchTree` is the same byte-faithful read the repo-primary mount uses, and
  * `classifyFetchedBlob` already re-encodes provider base64 from decoded bytes so wrapping cannot leak
- * downstream (`fetch-decode.ts`).
+ * downstream (`fetch-decode.ts`). The one shortcut is a PUBLIC GitHub repository, which arrives as a
+ * single archive (`public-download.ts`) instead of one API call per file.
  *
  * ## The two things a clone can do that a pull cannot
  *
@@ -48,17 +49,14 @@ import { DEFAULT_PROJECT_SOURCE_MAX_MB } from '~/lib/.server/storage/limits';
 import { assertPublicUrl } from '~/lib/.server/net/ssrf';
 import { GitProviderError, type FetchTreeResult, type GitProvider, type GitProviderId, type RepoRef } from './provider';
 import { isSecretPath } from './sync-logic';
+import { GITLAB_DEFAULT_HOST } from './gitlab';
 import { getOAuthConfig } from './oauth';
+import { apiOriginFor, downloadPublicRepository, type PublicDownload } from './public-download';
+import { RepositoryTooLargeError } from './repository-archive';
 import { buildProvider, resolveProvider } from './resolve';
 import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('git.clone');
-
-/** GitLab's own host, when the operator has not configured a self-hosted one. */
-const GITLAB_DEFAULT_HOST = 'https://gitlab.com';
-
-/** GitHub's API origin — the only URL the GitHub adapter ever builds. */
-const GITHUB_API_ORIGIN = 'https://api.github.com';
 
 /**
  * A clone coordinate: which adapter, which repository, and (optionally) which branch.
@@ -121,9 +119,10 @@ export class CloneTooLargeError extends Error {
   readonly name = 'CloneTooLargeError';
   readonly isRetryable = false;
 
-  constructor(bytes: number, limit: number, operation: TreeIngestOperation = 'import') {
+  /** `isMinimum` is for a read that stopped at the limit: the real size is then unknown, only that it is more. */
+  constructor(bytes: number, limit: number, operation: TreeIngestOperation = 'import', isMinimum = false) {
     super(
-      `That repository's source is ${(bytes / (1024 * 1024)).toFixed(1)}MB, over the ` +
+      `That repository's source is ${isMinimum ? 'more than ' : ''}${(bytes / (1024 * 1024)).toFixed(1)}MB, over the ` +
         `${Math.round(limit / (1024 * 1024))}MB ${OPERATION_WORDS[operation].limit} limit, so it cannot be ` +
         `${OPERATION_WORDS[operation].gerund}. ` +
         'Raise GIT_CLONE_MAX_MB to allow it.',
@@ -134,10 +133,9 @@ export class CloneTooLargeError extends Error {
 /**
  * A repository whose content is stored in Git-LFS.
  *
- * LFS is out of scope (§4.5.4c declares it so for the save direction; an import inherits the same
- * boundary). What matters is that it fails INFORMATIVELY: the git tree hands us 130-byte pointer text
- * in place of every large asset, so importing it silently produces a project whose every model, texture
- * and sound is a stub — a project that looks complete, mounts cleanly, and cannot run.
+ * LFS is out of scope (§4.13a). What matters is that it fails INFORMATIVELY: the git tree hands us
+ * 130-byte pointer text in place of every large asset, so importing it silently produces a project whose
+ * every model, texture and sound is a stub — a project that looks complete, mounts cleanly, and cannot run.
  */
 export class LfsPointerError extends Error {
   readonly statusCode = 422;
@@ -160,11 +158,6 @@ export const DEFAULT_GIT_CLONE_MAX_MB = DEFAULT_PROJECT_SOURCE_MAX_MB;
 export function maxCloneBytes(context?: unknown): number {
   const mb = envNumber(context, 'GIT_CLONE_MAX_MB', DEFAULT_GIT_CLONE_MAX_MB);
   return (Number.isFinite(mb) && mb > 0 ? mb : DEFAULT_GIT_CLONE_MAX_MB) * 1024 * 1024;
-}
-
-/** The API origin an adapter will actually talk to — what `assertPublicUrl` is applied to. */
-function apiOriginFor(provider: GitProviderId, host: string | undefined): string {
-  return provider === 'github' ? GITHUB_API_ORIGIN : (host ?? GITLAB_DEFAULT_HOST).replace(/\/+$/, '');
 }
 
 /**
@@ -286,8 +279,7 @@ export function parseCloneTarget(raw: string, options: { gitlabHost?: string; pr
  *
  * Measured from what is already in hand — binaries carry base64, whose decoded length is exact
  * arithmetic — so nothing is decoded, re-encoded or stringified to answer the question. It is the
- * PROJECT SOURCE size, which is what `DEFAULT_PROJECT_SOURCE_MAX_MB` names and what the working copy
- * and the remix seed are measured against, so the three cannot mean different things by one number.
+ * PROJECT SOURCE size, which is what `DEFAULT_PROJECT_SOURCE_MAX_MB` names.
  */
 export function serializedSourceBytes(files: SerializedFileMap): number {
   let total = 0;
@@ -371,8 +363,7 @@ export function findLfsPointers(files: SerializedFileMap): string[] {
  *
  *   - **Size.** A pull runs THROUGH the server, so an unbounded tree is held in this process and
  *     base64-serialised into one JSON body. That makes it an availability problem for every user
- *     sharing the process, not merely a bad experience for the one who pressed the button — and
- *     downstream it silently disables the client's crash-recovery copy (`working-copy-size.ts`).
+ *     sharing the process, not merely a bad experience for the one who pressed the button.
  *   - **LFS.** A pointer is 130 bytes of text where a model, texture or sound should be, so the
  *     project mounts cleanly, looks complete, and cannot run. That is the failure `LfsPointerError`
  *     exists to make loud, and it was loud on one door and silent on the other.
@@ -514,7 +505,69 @@ function connectPrompt(provider: GitProviderId): GitProviderError {
 }
 
 /**
+ * Try a GitHub import as the one public download it usually is, instead of one API call per file.
+ *
+ * `null` = it did not settle the question, and the caller reads the repository the per-file way: it is not
+ * public, or GitHub's archive is not the branch file for file (`requireEveryFile`), which matters here
+ * because an imported project is linked to this repository and saved back to it.
+ */
+async function downloadPublicClone(
+  context: unknown,
+  target: CloneTarget,
+): Promise<Exclude<PublicDownload, { kind: 'incomplete' }> | null> {
+  const maxBytes = maxCloneBytes(context);
+
+  try {
+    const download = await downloadPublicRepository({ ...target, maxBytes, requireEveryFile: true, context });
+
+    return download.kind === 'incomplete' ? null : download;
+  } catch (error) {
+    if (error instanceof RepositoryTooLargeError && error.measure === 'bytes') {
+      throw new CloneTooLargeError(error.bytesRead, maxBytes, 'import', true);
+    }
+
+    if (error instanceof RepositoryTooLargeError) {
+      throw new GitProviderError({ kind: 'invalid', message: 'This repository has too many files to import.' });
+    }
+
+    throw error;
+  }
+}
+
+/** A branch with no commits. Not "we could not ask": that one throws as an outage. */
+function nothingToImport(fullName: string, branch: string): GitProviderError {
+  return new GitProviderError({ kind: 'not-found', message: `${fullName}@${branch} has no commits to import.` });
+}
+
+/** Measure and filter what arrived. The same for both ways of reading it. */
+function finishClone(input: {
+  context: unknown;
+  target: CloneTarget;
+  branch: string;
+  fetched: FetchTreeResult;
+  readAs: 'public download' | 'authenticated' | 'anonymous';
+}): CloneResult {
+  const { context, target, branch, fetched } = input;
+  const fullName = `${target.owner}/${target.repo}`;
+
+  assertFetchedTreeUsable(fetched.files, { context, operation: 'import' });
+
+  const { files, removed } = stripSecrets(fetched.files);
+
+  logger.info(
+    `Cloned ${Object.keys(files).length} files from ${fullName}@${branch} ` +
+      `(${input.readAs}, ${removed.length} secret(s) skipped).`,
+  );
+
+  return { files, head: fetched.head, repo: fullName, branch, provider: target.provider, skippedSecrets: removed };
+}
+
+/**
  * Clone a repository into a `SerializedFileMap`, server-side.
+ *
+ * A GitHub repository is tried as a public download first, and the user's connected account is used only
+ * when that cannot answer: a private repository, or GitHub refusing us for a while. GitLab has no such
+ * shortcut (it is read file by file either way), so a connected user reads it on their own allowance.
  *
  * Order is load-bearing: the coordinate is reduced (so no user URL is fetched), the origin is checked,
  * the credential is resolved from the SESSION, the branch is resolved by asking rather than guessing,
@@ -537,10 +590,45 @@ export async function cloneRepository(input: {
    */
   await assertPublicUrl(apiOriginFor(target.provider, host));
 
-  const { provider, authenticated } = await providerForClone(context, userId, target.provider, host);
-  const coordinate = { owner: target.owner, repo: target.repo };
   const fullName = `${target.owner}/${target.repo}`;
+  let publicDownload: PublicDownload | null = null;
+  let publicFailure: GitProviderError | null = null;
 
+  if (target.provider === 'github') {
+    try {
+      publicDownload = await downloadPublicClone(context, target);
+    } catch (error) {
+      if (!(error instanceof GitProviderError && error.retryable)) {
+        throw error;
+      }
+
+      // Our own limit, or a blip. The user's account has its own limit, so it is still worth asking.
+      publicFailure = error;
+    }
+  }
+
+  if (publicDownload?.kind === 'empty') {
+    throw nothingToImport(fullName, publicDownload.branch);
+  }
+
+  if (publicDownload?.kind === 'files') {
+    const { files, commit, branch } = publicDownload;
+
+    return finishClone({ context, target, branch, fetched: { files, head: commit }, readAs: 'public download' });
+  }
+
+  const { provider, authenticated } = await providerForClone(context, userId, target.provider, host);
+
+  if (!authenticated && publicFailure) {
+    throw publicFailure;
+  }
+
+  // Asking again as nobody would only spend the anonymous limit on the same answer.
+  if (!authenticated && publicDownload?.kind === 'not-public') {
+    throw connectPrompt(target.provider);
+  }
+
+  const coordinate = { owner: target.owner, repo: target.repo };
   let branch = target.branch;
 
   if (!branch) {
@@ -556,7 +644,7 @@ export async function cloneRepository(input: {
     branch = resolved;
   }
 
-  let fetched: Awaited<ReturnType<GitProvider['fetchTree']>>;
+  let fetched: FetchTreeResult | null;
 
   try {
     fetched = await provider.fetchTree({ ...coordinate, branch });
@@ -569,25 +657,10 @@ export async function cloneRepository(input: {
   }
 
   if (!fetched) {
-    /*
-     * `null` is "the branch has no commits", NOT "we could not ask" — `fetchTree` throws for the
-     * latter. Collapsing them here would report an empty repository as a platform failure, or a
-     * platform failure as an empty repository.
-     */
-    throw new GitProviderError({
-      kind: 'not-found',
-      message: `${fullName}@${branch} has no commits to import.`,
-    });
+    throw nothingToImport(fullName, branch);
   }
 
-  assertFetchedTreeUsable(fetched.files, { context, operation: 'import' });
+  const readAs = authenticated ? 'authenticated' : 'anonymous';
 
-  const { files, removed } = stripSecrets(fetched.files);
-
-  logger.info(
-    `Cloned ${Object.keys(files).length} files from ${fullName}@${branch} ` +
-      `(${authenticated ? 'authenticated' : 'anonymous'}, ${removed.length} secret(s) skipped).`,
-  );
-
-  return { files, head: fetched.head, repo: fullName, branch, provider: target.provider, skippedSecrets: removed };
+  return finishClone({ context, target, branch, fetched, readAs });
 }

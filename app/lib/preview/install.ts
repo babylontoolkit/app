@@ -10,10 +10,13 @@
  *
  * `webcontainer/index.ts` did the equivalent — fetch `inspector-script.js`, `setPreviewScript`, listen
  * for `preview-message`, raise an `actionAlert` — using WebContainer's own event API, outside the
- * sandbox seam. That code is unchanged and still runs on WebContainer, and it is now the SECOND
- * reporter on that provider; the alert de-dupes on message, so a WebContainer user sees one banner.
- * It is left in place rather than deleted per §2.1a hide-don't-delete, and because deleting it is a
- * change to a provider nobody currently builds.
+ * sandbox seam. On WebContainer that listener still raises the banner from the runtime's own error
+ * forwarding, so this module is the SECOND banner reporter there; the alert de-dupes on message, so a
+ * WebContainer user sees one banner, and the agent hears each error once, from this channel only.
+ *
+ * WebContainer has ONE preview-script slot, so the provider composes the inspector and this agent
+ * script into it together (`webcontainer-provider.ts` `PreviewScriptComposer`, decision D4): calling
+ * `setPreviewScript` here sets the `agent` part and never displaces the inspector.
  */
 import { suppressesPreviewAlert } from '~/lib/agent-workspace/check-window';
 import { workbenchStore } from '~/lib/stores/workbench';

@@ -2,14 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { decideFolderGate, folderGateCopy, type FolderGateFacts, type FolderGateRequest } from './folder-gate';
 import type { LocalProjectState } from './status';
 
-const base: Omit<FolderGateFacts, 'state'> = {
-  required: true,
-  skippedThisSession: false,
-  waitedTooLong: false,
-};
-
 const decide = (state: LocalProjectState, over: Partial<FolderGateFacts> = {}) =>
-  decideFolderGate({ ...base, state, ...over });
+  decideFolderGate({ waitedTooLong: false, state, ...over });
 
 describe('decideFolderGate — the workspace projects-folder gate (§4.5.4d)', () => {
   it('asks to choose a folder when this account has none on this machine', () => {
@@ -24,9 +18,10 @@ describe('decideFolderGate — the workspace projects-folder gate (§4.5.4d)', (
     expect(decide({ kind: 'connected', folderName: 'Projects' })).toBe('pass');
   });
 
-  /* A gate that cannot be satisfied is a locked door, not a setup step. */
-  it('passes a browser that cannot pick a folder (Safari, Firefox)', () => {
-    expect(decide({ kind: 'unavailable' })).toBe('pass');
+  /* Projects are files in a folder, so without one there is nothing to open: say so, and never let it through. */
+  it('stops a browser that cannot pick a folder (Safari, Firefox), and waiting does not change that', () => {
+    expect(decide({ kind: 'unavailable' })).toBe('unsupported');
+    expect(decide({ kind: 'unavailable' }, { waitedTooLong: true })).toBe('unsupported');
   });
 
   /* The folder handle is keyed by account, and the sign-in surface is behind any workspace. */
@@ -34,28 +29,9 @@ describe('decideFolderGate — the workspace projects-folder gate (§4.5.4d)', (
     expect(decide({ kind: 'signed-out' })).toBe('pass');
   });
 
-  it('covers while the account is unknown, and lifts at the ceiling rather than trapping', () => {
+  it('covers while the account is unknown, and never passes however long that takes', () => {
     expect(decide({ kind: 'unknown' })).toBe('checking');
-    expect(decide({ kind: 'unknown' }, { waitedTooLong: true })).toBe('pass');
-  });
-
-  describe('when the folder is not required', () => {
-    it('still asks until the user says not now', () => {
-      expect(decide({ kind: 'unset' }, { required: false })).toBe('choose');
-      expect(decide({ kind: 'needs-permission', folderName: 'P' }, { required: false })).toBe('reconnect');
-    });
-
-    it('passes for the rest of the session after not now', () => {
-      expect(decide({ kind: 'unset' }, { required: false, skippedThisSession: true })).toBe('pass');
-      expect(decide({ kind: 'needs-permission', folderName: 'P' }, { required: false, skippedThisSession: true })).toBe(
-        'pass',
-      );
-    });
-
-    /* CONTROL: a recorded skip is not a back door — the flag alone cannot open a required gate. */
-    it('CONTROL: a recorded skip is ignored while the folder is required', () => {
-      expect(decide({ kind: 'unset' }, { required: true, skippedThisSession: true })).toBe('choose');
-    });
+    expect(decide({ kind: 'unknown' }, { waitedTooLong: true })).toBe('no-answer');
   });
 });
 
@@ -84,23 +60,25 @@ describe('folderGateCopy — every string the gate shows', () => {
   const request = (over: Partial<FolderGateRequest> = {}): FolderGateRequest => ({
     gate: 'choose',
     intent: 'create',
-    required: true,
     state: { kind: 'unset' },
     ...over,
   });
 
-  /*
-   * 🔴 Skip and cancel are OPPOSITE outcomes sharing one slot on screen — one opens the workspace with
-   * no folder, the other abandons it — so exactly one may ever be offered.
-   */
-  it('offers Cancel when the folder is required and Not now when it is not, never both', () => {
-    const required = folderGateCopy(request({ required: true }));
-    expect(required.cancel).toBe('Cancel');
-    expect(required.skip).toBeUndefined();
+  it('offers Cancel as the only way out of a question', () => {
+    expect(folderGateCopy(request()).cancel).toBe('Cancel');
+    expect(
+      folderGateCopy(request({ gate: 'reconnect', state: { kind: 'needs-permission', folderName: 'P' } })).cancel,
+    ).toBe('Cancel');
+  });
 
-    const optional = folderGateCopy(request({ required: false }));
-    expect(optional.skip).toBe('Not now');
-    expect(optional.cancel).toBeUndefined();
+  it('names the browsers that work, what the user wanted, and what still works here', () => {
+    const copy = folderGateCopy(request({ gate: 'unsupported', intent: 'remix', state: { kind: 'unavailable' } }));
+
+    for (const part of ['Chrome', 'Edge', 'Brave', 'Opera', 'on a computer', 'remix this game', 'gallery', 'account']) {
+      expect(copy.detail).toContain(part);
+    }
+
+    expect(copy.primary).toBe('');
   });
 
   it('names the intent, so the panel reads as part of the thing the user just asked for', () => {
@@ -113,7 +91,7 @@ describe('folderGateCopy — every string the gate shows', () => {
     expect(copy.primary).toBe('Choose a folder on this computer');
     expect(copy.detail).toMatch(/Settings/);
     expect(copy.detail).toMatch(/GitHub/);
-    expect(copy.detail).toContain('Apps are kept in its Apps folder and Unity projects in its Unity folder.');
+    expect(copy.detail).toContain('Each project gets its own folder in it, and nothing else in it is touched.');
     expect(copy.alternate).toBeUndefined();
   });
 
@@ -127,10 +105,17 @@ describe('folderGateCopy — every string the gate shows', () => {
     expect(copy.alternate).toBe('Use a different folder…');
   });
 
+  it('an account that does not answer: says so, names the goal, and Cancel is the only button', () => {
+    const copy = folderGateCopy(request({ gate: 'no-answer', intent: 'import', state: { kind: 'unknown' } }));
+    expect(copy.detail).toContain('import this project');
+    expect(copy.primary).toBe('');
+    expect(copy.alternate).toBeUndefined();
+    expect(copy.cancel).toBe('Cancel');
+  });
+
   it('the checking cover has no buttons at all', () => {
     const copy = folderGateCopy(request({ gate: 'checking', state: { kind: 'unknown' } }));
     expect(copy.primary).toBe('');
-    expect(copy.skip).toBeUndefined();
     expect(copy.cancel).toBeUndefined();
     expect(copy.alternate).toBeUndefined();
   });

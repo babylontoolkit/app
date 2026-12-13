@@ -1,5 +1,5 @@
 {
-  "$comment": "Guided Tour Wizard content (SPEC §4.7, spec/wizard-config.md) — DATA, not code. Every mechanic must be anchored to a built-in Toolkit system (`backing`): a checkbox is a reliability promise, and one that generates broken code is worse than no checkbox. `registryId` must exist in game-registry.json.",
+  "$comment": "Guided Tour Wizard content (SPEC §4.7, spec/wizard-config.md) — DATA, not code. Every mechanic must be anchored to a built-in Toolkit system (`backing`): a checkbox is a reliability promise, and one that generates broken code is worse than no checkbox. `registryId` must exist in game-registry.json. A mechanic may carry `platforms` (game platform ids) — absent means every platform; a mechanic backed by a Babylon Toolkit system lists `babylonjs` only, so the tour never offers it on ThreeJS, Unreal Engine or Unity Engine.",
   "version": 1,
   "preamble": "Build the first playable version of this game. Keep it simple, keep it running, and make each item below actually work before moving to the next.",
   "vibes": [
@@ -33,13 +33,15 @@
       "id": "mobile-controls",
       "label": "Play on phones (touch controls)",
       "fragment": "Add on-screen touch controls so the game is playable on a phone, using the Toolkit's MobileInputController.",
-      "backing": "MobileInputController"
+      "backing": "MobileInputController",
+      "platforms": ["babylonjs"]
     },
     {
       "id": "splitscreen",
       "label": "Split-screen local co-op (2-4 players)",
       "fragment": "Add split-screen local multiplayer using DefaultCameraSystem.SetMultiPlayerViewLayout.",
-      "backing": "DefaultCameraSystem"
+      "backing": "DefaultCameraSystem",
+      "platforms": ["babylonjs"]
     },
     {
       "id": "score-hud",
@@ -51,25 +53,29 @@
       "id": "audio",
       "label": "Music & sound effects",
       "fragment": "Add background music and sound effects using TOOLKIT.AudioSource.",
-      "backing": "TOOLKIT.AudioSource"
+      "backing": "TOOLKIT.AudioSource",
+      "platforms": ["babylonjs"]
     },
     {
       "id": "menus",
       "label": "Pause menu & game-over screen",
       "fragment": "Add a pause menu and a game-over screen, following the Toolkit's UserInterface patterns.",
-      "backing": "UserInterface patterns"
+      "backing": "UserInterface patterns",
+      "platforms": ["babylonjs"]
     },
     {
       "id": "polish",
       "label": "Visual polish (glow, particles)",
       "fragment": "Add visual polish: a DefaultRenderingPipeline with glow, and ShurikenParticles effects at the moments that matter.",
-      "backing": "DefaultRenderingPipeline + ShurikenParticles"
+      "backing": "DefaultRenderingPipeline + ShurikenParticles",
+      "platforms": ["babylonjs"]
     },
     {
       "id": "gamepad",
       "label": "Gamepad support",
       "fragment": "Add gamepad support through TOOLKIT.InputController.",
-      "backing": "TOOLKIT.InputController"
+      "backing": "TOOLKIT.InputController",
+      "platforms": ["babylonjs"]
     },
     {
       "id": "leaderboard",

@@ -47,7 +47,9 @@ describe('withFinalMessage wiring', () => {
   it('the checkpoint lays it over the saved conversation', () => {
     const source = read('app/lib/persistence/useChatHistory.ts');
 
-    expect(source).toMatch(/saveCurrentChat\(pid, options\?\.finalMessage\)/);
-    expect(source).toMatch(/latestMessages\.current = withFinalMessage\(latestMessages\.current, finalMessage\)/);
+    expect(source).toMatch(/saveFinishedTurn\(options\?\.finalMessage\)/);
+    expect(source).toMatch(
+      /latestMessages\.current = storableMessages\(withFinalMessage\(latestMessages\.current, finalMessage\)\)/,
+    );
   });
 });

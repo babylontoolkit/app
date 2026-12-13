@@ -90,7 +90,7 @@ export const ALERT_SIGNALS = {
    *
    * Deliberately NOT folded into the failure rate: every one of these requests SUCCEEDED. But `CLEAN`
    * means the hibernation snapshot had expired and the VM came up as template state, so the project's
-   * files came from the working copy rather than from the machine — the closest thing this subsystem
+   * files came from its folder on the user's computer, not the VM — the closest thing this subsystem
    * has to a data-loss signal, and one that no failure metric can ever show.
    */
   SANDBOX_CLEAN_BOOT_RATE: 'sandbox_clean_boot_rate',

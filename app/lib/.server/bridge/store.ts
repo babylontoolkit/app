@@ -69,11 +69,23 @@ export interface BridgeJobRow {
   tier: BridgeTier;
   status: BridgeJobStatus;
   started: boolean;
+
+  /** What the job printed. Held only until it is reported: `reportedJob` empties it and `error` together. */
   resultText?: string;
   error?: string;
   createdAt: string;
   finishedAt?: string;
+
+  /** When the outcome was handed to the chat (or grew too old to be). The text above is gone from then on. */
   reportedAt?: string;
+}
+
+/**
+ * A job as it is stored once it is reported: the stamp and the empty text are ONE write, so a row can never be
+ * marked as reported while still holding the output, nor lose its output without being marked.
+ */
+export function reportedJob(row: BridgeJobRow, reportedAt: string): BridgeJobRow {
+  return { ...row, reportedAt, resultText: undefined, error: undefined };
 }
 
 export interface BridgeStore {
@@ -97,6 +109,9 @@ export interface BridgeStore {
   putJob(row: BridgeJobRow): Promise<void>;
   getJob(id: string): Promise<BridgeJobRow | null>;
   listJobs(projectId: string, limit: number): Promise<BridgeJobRow[]>; // newest first
+
+  /** Marks the project's unreported jobs that finished before `finishedBefore` as reported, emptying their text. */
+  expireUnreportedJobs(projectId: string, finishedBefore: string, reportedAt: string): Promise<void>;
 }
 
 function newestFirst(a: BridgeJobRow, b: BridgeJobRow): number {
@@ -196,6 +211,17 @@ export class FsBridgeStore implements BridgeStore {
       .filter((row) => row.projectId === projectId)
       .sort(newestFirst)
       .slice(0, Math.max(0, limit));
+  }
+
+  async expireUnreportedJobs(projectId: string, finishedBefore: string, reportedAt: string): Promise<void> {
+    const limit = Date.parse(finishedBefore);
+    const expired = (await this._jobs.all()).filter(
+      (row) => row.projectId === projectId && !row.reportedAt && row.finishedAt && Date.parse(row.finishedAt) < limit,
+    );
+
+    for (const row of expired) {
+      await this._jobs.put(reportedJob(row, reportedAt));
+    }
   }
 }
 
@@ -420,6 +446,20 @@ export class SupabaseBridgeStore implements BridgeStore {
     }
 
     return ((data as Row[] | null) ?? []).map(jobFromRow);
+  }
+
+  async expireUnreportedJobs(projectId: string, finishedBefore: string, reportedAt: string): Promise<void> {
+    const client = await createAdminClient(this._context);
+    const { error } = await client
+      .from('bridge_jobs')
+      .update({ reported_at: reportedAt, result_text: null, error: null })
+      .eq('project_id', projectId)
+      .is('reported_at', null)
+      .lt('finished_at', finishedBefore);
+
+    if (error) {
+      throw new Error(`Failed to write bridge_jobs: ${error.message}`);
+    }
   }
 }
 

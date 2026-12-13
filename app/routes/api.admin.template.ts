@@ -1,9 +1,14 @@
 /**
  * Template pin admin endpoints (SPEC §4.4 pin-and-cache).
  *
- *   GET  /api/admin/template?repo=owner/repo   → the current pin + every snapshot available to roll back to
+ *   GET  /api/admin/template[?platform=threejs] → the current pin + every snapshot available to roll back to
+ *   GET  /api/admin/template?all=1             → the same, for every game platform (the admin panel's rows)
  *   POST /api/admin/template  promote          → fetch a ref, snapshot it, re-point the pin (the deliberate move)
  *   POST /api/admin/template  rollback         → re-point the pin at an existing snapshot (the undo)
+ *
+ * Each game platform's starter is pinned on its own: `platform` (default `babylonjs`) chooses the repo
+ * from the platform table, so the admin can only ever promote one of the four starters, and a promoted
+ * snapshot is validated against that platform's framework folder.
  *
  * This is the "deliberate admin action" half of §4.4. Promotion is the ONLY way a change to the starter
  * repo reaches new projects, and rollback is the way back when a promotion turns out badly.
@@ -15,36 +20,72 @@
 import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from '@remix-run/cloudflare';
 import { createScopedLogger } from '~/utils/logger';
 import { requireAdmin } from '~/lib/.server/supabase/auth';
-import { getPlatformConfig } from '~/lib/.server/agent/config';
 import { getObjectStore } from '~/lib/.server/storage';
 import { errorResponse } from '~/lib/.server/http';
-import { fetchTemplateFiles, resolveGitHubToken, resolveTemplateRef } from '~/lib/.server/templates/fetch';
+import { fetchTemplateFiles, resolveTemplateRef } from '~/lib/.server/templates/fetch';
 import { validateTemplateFiles } from '~/lib/.server/templates/last-known-good';
-import { isTemplatePinningEnabled } from '~/lib/.server/templates/config';
+import { getTemplateGitHubToken, isTemplatePinningEnabled } from '~/lib/.server/templates/config';
 import { listSnapshots, loadSnapshot, readPin, saveSnapshot, writePin } from '~/lib/.server/templates/pin';
+import { GAME_PLATFORMS, LEGACY_GAME_PLATFORM, findPlatform } from '~/lib/registry/platforms';
+import type { GamePlatform } from '~/types/game-registry';
 
 const logger = createScopedLogger('api.admin.template');
 
-/** The one repo this platform actually mounts (§4.4: one starter, genres are registry rows). */
-const DEFAULT_TEMPLATE_REPO = 'babylontoolkit/AppTemplate';
+/** The object store the template route reads. */
+type TemplateStore = ReturnType<typeof getObjectStore>;
+
+/**
+ * One platform's pin state: its starter repo, the current pin and every snapshot to roll back to.
+ * @param platform - The platform row.
+ * @param store - The object store.
+ * @returns The panel row for that platform.
+ */
+async function describePlatformPin(platform: GamePlatform, store: TemplateStore) {
+  const repo = platform.starter_repo;
+  const [pin, snapshots] = await Promise.all([readPin(store, repo), listSnapshots(store, repo)]);
+
+  return {
+    platform: platform.id,
+    label: platform.label,
+    repo,
+    pin,
+
+    // Flagged so the UI can render "active" without re-deriving the rule.
+    snapshots: snapshots.map((s) => ({ ...s, active: s.sha === pin?.sha })),
+  };
+}
+
+/**
+ * The platform a request names, defaulting to BabylonJS when it names none — an admin request without
+ * a platform predates platforms and meant the AppTemplate (`LEGACY_GAME_PLATFORM`), whatever the
+ * new-project default is.
+ * @param platformId - The `platform` query or body value.
+ * @returns The platform row, or null for a value that names no platform (the caller answers 400).
+ */
+function requestedPlatform(platformId: string | null | undefined): GamePlatform | null {
+  return findPlatform(platformId || LEGACY_GAME_PLATFORM);
+}
 
 export async function loader({ request, context }: LoaderFunctionArgs) {
   try {
     await requireAdmin(request, context);
 
-    const repo = new URL(request.url).searchParams.get('repo') || DEFAULT_TEMPLATE_REPO;
+    const url = new URL(request.url);
     const store = getObjectStore(context);
-    const [pin, snapshots] = await Promise.all([readPin(store, repo), listSnapshots(store, repo)]);
+    const shared = { pinningEnabled: isTemplatePinningEnabled(context), storage: store.backend };
 
-    return json({
-      repo,
-      pinningEnabled: isTemplatePinningEnabled(context),
-      pin,
+    if (url.searchParams.get('all') === '1') {
+      const platforms = await Promise.all(GAME_PLATFORMS.map((platform) => describePlatformPin(platform, store)));
+      return json({ ...shared, platforms });
+    }
 
-      // Flagged so the UI can render "active" without re-deriving the rule.
-      snapshots: snapshots.map((s) => ({ ...s, active: s.sha === pin?.sha })),
-      storage: store.backend,
-    });
+    const platform = requestedPlatform(url.searchParams.get('platform'));
+
+    if (!platform) {
+      return json({ error: true, message: `Unknown game platform: ${url.searchParams.get('platform')}` }, 400);
+    }
+
+    return json({ ...shared, ...(await describePlatformPin(platform, store)) });
   } catch (error) {
     return errorResponse(error);
   }
@@ -54,11 +95,19 @@ export async function action({ request, context }: ActionFunctionArgs) {
   try {
     await requireAdmin(request, context);
 
-    const body = await request.json<{ action: 'promote' | 'rollback'; repo?: string; ref?: string; sha?: string }>();
-    const repo = body.repo || DEFAULT_TEMPLATE_REPO;
-    const store = getObjectStore(context);
+    const body = await request.json<{
+      action: 'promote' | 'rollback';
+      platform?: string;
+      ref?: string;
+      sha?: string;
+    }>();
+    const platform = requestedPlatform(body.platform);
 
-    return await handle(body, repo, store, context);
+    if (!platform) {
+      return json({ error: true, message: `Unknown game platform: ${String(body.platform)}` }, 400);
+    }
+
+    return await handle(body, platform, getObjectStore(context), context);
   } catch (error) {
     return errorResponse(error);
   }
@@ -66,13 +115,15 @@ export async function action({ request, context }: ActionFunctionArgs) {
 
 async function handle(
   body: { action: 'promote' | 'rollback'; ref?: string; sha?: string },
-  repo: string,
-  store: ReturnType<typeof getObjectStore>,
+  platform: GamePlatform,
+  store: TemplateStore,
   context: unknown,
 ): Promise<Response> {
+  const repo = platform.starter_repo;
+
   try {
     if (body.action === 'promote') {
-      const githubToken = resolveGitHubToken(getPlatformConfig(context).githubToken || process.env.GITHUB_TOKEN);
+      const githubToken = getTemplateGitHubToken(context);
 
       /*
        * `ref` is optional: omitted promotes the default branch's HEAD; given, it promotes a tag, branch
@@ -87,7 +138,7 @@ async function handle(
        * project — the exact failure the pin exists to prevent, delivered by the mechanism meant to
        * prevent it. The current pin stays untouched on a refusal.
        */
-      const check = validateTemplateFiles(files);
+      const check = validateTemplateFiles(files, platform);
 
       if (!check.ok) {
         const current = await readPin(store, repo);

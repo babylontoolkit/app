@@ -40,7 +40,7 @@
  *    same bytes produces a different prefix and rewrites the cache entry at 2x for content that did
  *    not change. Nothing throws; the bill just goes up.
  *  - **De-duplicated on the project-relative path.** This map is CLIENT-SUPPLIED, so a stale bundle
- *    or a pre-fix working copy can still carry both `src/pages/Home.tsx` and its sandbox-absolute
+ *    or a pre-fix checkpoint can still carry both `src/pages/Home.tsx` and its sandbox-absolute
  *    twin. Listing both shows the model two copies of one file it can edit independently.
  *  - **Sizes are bytes of source, never token estimates.** A wrong estimate teaches the model to
  *    avoid reading a file it needs.

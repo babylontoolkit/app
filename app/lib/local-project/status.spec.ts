@@ -50,6 +50,7 @@ describe('describeLocalProject — every string the disk-link surfaces show', ()
   it('says it is unavailable rather than offering a control that cannot work (Safari, Firefox)', () => {
     const view = describeLocalProject({ kind: 'unavailable' });
     expect(view.action).toBeUndefined();
-    expect(view.detail).toMatch(/Not available in this browser/);
+    expect(view.detail).toMatch(/cannot keep projects/);
+    expect(view.detail).toContain('Chrome, Edge, Brave or Opera');
   });
 });

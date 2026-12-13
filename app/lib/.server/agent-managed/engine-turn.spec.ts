@@ -20,7 +20,6 @@ import { isGenerationInFlight, isManagedTurnInFlight } from '~/lib/.server/billi
 import { FsLedger, setLedger } from '~/lib/.server/billing/ledger';
 import { rawCostUsd } from '~/lib/.server/billing/rates';
 import { FsChatIndex, getChatIndex, setChatIndex } from '~/lib/.server/projects/chat-index';
-import { getChat } from '~/lib/.server/projects/message-store';
 import { setObjectStore, type ObjectStore } from '~/lib/.server/storage';
 import { MANAGED_BUILD_OPEN } from '~/lib/agent/creation-plan';
 import { interruptManagedTurn } from './control';
@@ -97,6 +96,9 @@ let fake: FakeClient;
 let ledger: FsLedger;
 let chatId: string;
 
+/** Every key a turn wrote to object storage. */
+let storedKeys: string[];
+
 beforeEach(async () => {
   vi.stubEnv('ANTHROPIC_API_KEY', 'test-key-not-real');
   vi.stubEnv('LLM_MODEL', MODEL);
@@ -123,10 +125,8 @@ beforeEach(async () => {
     list: async () => [],
   } as unknown as PromptStore);
 
-  /*
-   * ⚠️ The engine writes the turn's transcript (T10) through `putChat`, whose object store falls back to
-   * the developer's real `.data/storage` when unset — the first run of this file left seven chats there.
-   */
+  /* Pinned, never the developer's real `.data/storage`; a turn must write nothing into it. */
+  storedKeys = [];
   setObjectStore(memoryStore());
 
   /* A rebind whose old session cannot be settled records an orphan (no-unbilled-usage D5) — never in `.data`. */
@@ -146,6 +146,7 @@ function memoryStore(): ObjectStore {
   return {
     backend: 'filesystem',
     put: async (key, bytes) => {
+      storedKeys.push(key);
       objects.set(key, bytes);
     },
     get: async (key) => objects.get(key) ?? null,
@@ -1004,50 +1005,31 @@ const creditsFor = (u: typeof USAGE_1) =>
     0,
   );
 
-describe('the transcript is written by the SERVER from the session events (T10)', () => {
-  const DISTINCTIVE = 'const FILE_BODY_MARKER_90210 = "never in the transcript";';
-
-  it('stores the narration with the route’s annotations — and never a tool input or file body', async () => {
+describe('the conversation is never stored on the server (local-project-creator T4)', () => {
+  it('a finished turn writes nothing to storage, and its chat row holds no title and no messages', async () => {
     fake.script = (async (api) => {
       api.emit({ type: 'agent.message', content: [{ type: 'text', text: 'Writing the kart.' }] });
       api.modelRequest(USAGE_1);
-      await api.callTool('project_write', { path: 'src/Kart.ts', content: DISTINCTIVE });
+      await api.callTool('project_write', { path: 'src/Kart.ts', content: 'export const kart = 1;' });
       api.emit({ type: 'agent.message', content: [{ type: 'text', text: 'Done.' }] });
       api.endTurn();
     }) satisfies Script;
 
-    const run = await drive(await turn({ messages: [userMessage('build the kart')] }));
+    const run = await drive(await turn({ messages: [userMessage('build the secret kart')] }));
 
     expect(run.error).toBeUndefined();
 
-    /* CONTROL: the write really carried the distinctive body to the browser… */
-    expect(JSON.stringify(run.workspaceCalls)).toContain('FILE_BODY_MARKER_90210');
+    /* CONTROL: the turn really ran, and its session is bound to the chat. */
+    const row = await getChatIndex().get(chatId);
 
-    const chat = await getChat(PROJECT, chatId);
-    const stored = JSON.stringify(chat);
-    const messages = chat!.messages as Array<{ id: string; role: string; content: string; annotations?: unknown[] }>;
+    expect(run.workspaceCalls).toHaveLength(1);
+    expect(row?.managedSessionId).toBeTruthy();
 
-    /* …and none of it reached the stored transcript. */
-    expect(stored).not.toContain('FILE_BODY_MARKER_90210');
-    expect(messages.map((m) => m.role)).toEqual(['user', 'assistant']);
-    expect(messages[0].content).toBe('build the kart');
-    expect(messages[1].content).toBe(run.text);
-    expect(messages[1].id.startsWith('managed-sevt_')).toBe(true);
-
-    const meta = messages[1].annotations?.find((a) => (a as { type: string }).type === 'agentMeta') as {
-      value: Record<string, unknown>;
-    };
-
-    expect(meta.value).toMatchObject({ engine: 'managed', generationId: run.generation.generationId });
-    expect(messages[1].annotations?.map((a) => (a as { type: string }).type)).toEqual([
-      'usage',
-      'agentMeta',
-      'agentWorkspace',
-      'credits',
-    ]);
+    expect(storedKeys).toEqual([]);
+    expect(JSON.stringify(row)).not.toContain('secret kart');
   });
 
-  it('a turn detached then RESUMED is ONE reply in the transcript — the resume replaces the partial', async () => {
+  it('a detached turn and its resume name the SAME reply, so the browser replaces the partial one', async () => {
     fake.script = (async (api) => {
       api.emit({ type: 'agent.message', content: [{ type: 'text', text: 'Starting.' }] });
       api.modelRequest(USAGE_1);
@@ -1057,27 +1039,43 @@ describe('the transcript is written by the SERVER from the session events (T10)'
     }) satisfies Script;
 
     const controller = new AbortController();
+    const replyIds: string[] = [];
+    const detached = await turn({ abortSignal: controller.signal, messages: [userMessage('go')] });
 
-    await drive(await turn({ abortSignal: controller.signal, messages: [userMessage('go')] }), () => {
+    detached.onAssistantMessageId?.((id) => replyIds.push(id));
+    await drive(detached, () => {
       controller.abort();
       return false;
     });
 
-    /* Written by the DETACHED request — nobody was listening, and it is still on record. */
-    const partial = (await getChat(PROJECT, chatId))!.messages as Array<{ id: string; content: string }>;
+    const resumed = await turn({ resume: true, messages: [userMessage('go')] });
 
-    expect(partial.at(-1)?.content).toBe('Starting.');
+    resumed.onAssistantMessageId?.((id) => replyIds.push(id));
+    expect((await drive(resumed)).error).toBeUndefined();
 
-    /* The reopened tab re-posts with a DIFFERENT client message id; the reply id is the session's turn. */
-    const resumed = await drive(await turn({ resume: true, messages: [userMessage('go')] }));
+    expect(replyIds).toHaveLength(2);
+    expect(replyIds[0].startsWith('managed-sevt_')).toBe(true);
+    expect(replyIds[1]).toBe(replyIds[0]);
+  });
+});
 
-    expect(resumed.error).toBeUndefined();
+describe('what the browser says about the user’s 3D models (§4.9)', () => {
+  it('reaches the new user message, once', async () => {
+    fake.script = (async (api) => {
+      api.modelRequest(USAGE_1);
+      api.emit({ type: 'agent.message', content: [{ type: 'text', text: 'Done.' }] });
+      api.endTurn();
+    }) satisfies Script;
 
-    const final = (await getChat(PROJECT, chatId))!.messages as Array<{ id: string; role: string; content: string }>;
+    const run = await drive(await turn({ assetNotes: ['# Asset Component Reference: kart.glb\n- WheelController'] }));
 
-    expect(final.filter((m) => m.role === 'assistant')).toHaveLength(1);
-    expect(final).toHaveLength(partial.length);
-    expect(final.at(-1)).toMatchObject({ id: partial.at(-1)!.id, content: 'Starting.\n\nFinished.' });
+    expect(run.error).toBeUndefined();
+
+    const sent = fake.sends[0].events[0] as { type: string; content: Array<{ text: string }> };
+
+    expect(sent.type).toBe('user.message');
+    expect(sent.content[0].text).toContain('Asset Component Reference: kart.glb');
+    expect(JSON.stringify(fake.sends).split('Asset Component Reference')).toHaveLength(2);
   });
 });
 
@@ -2371,7 +2369,7 @@ describe('pending debit intents across a rebind and a refund (verifier money def
 });
 
 describe('Plan mode and MCP turns run on the managed engine (managed-only plan D1–D7)', () => {
-  it('a Plan turn: refused writes outside _specs/, the plan file lands, marks in the transcript, statusKind plan', async () => {
+  it('a Plan turn: refused writes outside _specs/, the plan file lands, statusKind plan', async () => {
     fake.script = (async (api) => {
       await api.callTool('project_write', { path: 'src/scripts/Drift.ts', content: 'nope' });
       await api.callTool('project_write', { path: '_specs/drift_plan.md', content: '- [ ] T1 drift' });
@@ -2397,19 +2395,12 @@ describe('Plan mode and MCP turns run on the managed engine (managed-only plan D
       content: [{ text: expect.stringMatching(/^Plan mode is read-only/) }],
     });
 
-    /* The message carried the Plan note; the transcript carries both marks so "Build this plan" survives a reload. */
+    /* The message carried the Plan note. The route marks the reply from `discussMode`, checked above. */
     expect((fake.sends[0].events[0] as { content: Array<{ text: string }> }).content[0].text).toContain(
       '[Plan mode — this turn only]',
     );
 
     await generation.settlement;
-
-    const stored = await getChat(PROJECT, chatId);
-    const reply = (stored?.messages as Array<{ role?: string; annotations?: unknown[] }> | undefined)?.find(
-      (m) => m.role === 'assistant',
-    );
-
-    expect(reply?.annotations?.slice(0, 2)).toEqual(['plan-mode', 'no-replay']);
   });
 
   it('a Plan turn on a project that still owes its first build runs no build phases', async () => {

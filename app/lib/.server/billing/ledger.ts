@@ -109,6 +109,9 @@ export class DuplicatePaymentError extends Error {
 /**
  * A project-create refund that has already been paid (migration 0015's partial unique index).
  *
+ * Nothing issues these refunds any more (owner, 2026-12-12). Kept because the index is shipped and old
+ * refund rows remain in the ledger.
+ *
  * Like `DuplicateGrantError`, this is the SUCCESS path for its caller — the user has their credits back
  * — and it exists so the guarantee is STRUCTURAL rather than a read-then-write check a second tab or a
  * double-clicked Delete sails straight through.

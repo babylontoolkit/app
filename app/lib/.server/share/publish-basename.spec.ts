@@ -15,9 +15,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UnmountableRouterBasenameError, buildPrefix, publishBuild, unmountableRouterBasenames } from './publish';
 import { errorResponse } from '~/lib/.server/http';
 import { setObjectStore } from '~/lib/.server/storage';
-import { setProjectStore } from '~/lib/.server/projects/store';
+import { setPublishedGameStore, type NewPublishedGame, type PublishedGameStore } from './published-games';
 import type { ObjectStore, StoredObject } from '~/lib/.server/storage';
-import type { Project, ProjectStore } from '~/lib/.server/projects/types';
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
 
 const file = (content: string, isBinary = false): SerializedFileMap[string] => ({ type: 'file', content, isBinary });
@@ -90,18 +89,18 @@ describe('publishBuild refuses the blank-page build BEFORE writing anything', ()
       list: async (): Promise<StoredObject[]> => [],
     };
 
-    const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
-    const projects = {
-      update: async (id: string, patch: Record<string, unknown>) => {
-        updates.push({ id, patch });
-        return { id } as Project;
+    const created: NewPublishedGame[] = [];
+    const games = {
+      create: async (game: NewPublishedGame) => {
+        created.push(game);
+        return { ...game, publishedAt: 'now', updatedAt: 'now' };
       },
-    } as unknown as ProjectStore;
+    } as unknown as PublishedGameStore;
 
-    return { objects, projects, puts, deletes, updates };
+    return { objects, games, puts, deletes, created };
   }
 
-  const project = { id: 'prj_1', userId: 'user_1', name: 'Kart Racer' } as Project;
+  const card = { userId: 'user_1', title: 'Kart Racer' };
 
   /** Assets are all RELATIVE here — this build passes the T17b check and still renders nothing. */
   const entryHtml = file('<html><script type="module" crossorigin src="./index.js"></script></html>');
@@ -118,14 +117,14 @@ describe('publishBuild refuses the blank-page build BEFORE writing anything', ()
 
   afterEach(() => {
     setObjectStore(undefined);
-    setProjectStore(undefined);
+    setPublishedGameStore(undefined);
     vi.unstubAllEnvs();
   });
 
   function install() {
     const stores = makeStores();
     setObjectStore(stores.objects);
-    setProjectStore(stores.projects);
+    setPublishedGameStore(stores.games);
 
     // `env()` falls back to process.env and vitest loads `.env.local` — the `oauth.spec.ts` trap.
     vi.stubEnv('BUILD_MAX_MB', undefined as unknown as string);
@@ -137,17 +136,17 @@ describe('publishBuild refuses the blank-page build BEFORE writing anything', ()
   it('throws UnmountableRouterBasenameError and WRITES NOTHING', async () => {
     const stores = install();
 
-    await expect(publishBuild({ project, dist: blankDist })).rejects.toThrow(UnmountableRouterBasenameError);
+    await expect(publishBuild({ ...card, dist: blankDist })).rejects.toThrow(UnmountableRouterBasenameError);
 
     expect(stores.puts).toEqual([]);
     expect(stores.deletes).toEqual([]);
-    expect(stores.updates).toEqual([]);
+    expect(stores.created).toEqual([]);
   });
 
   it('tells the user the exact edit — the file, the cause and the replacement', async () => {
     install();
 
-    const error = await publishBuild({ project, dist: blankDist }).catch((e: Error) => e);
+    const error = await publishBuild({ ...card, dist: blankDist }).catch((e: Error) => e);
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain('src/app.tsx');
@@ -163,18 +162,18 @@ describe('publishBuild refuses the blank-page build BEFORE writing anything', ()
       'dist/assets/app-a1b2.js': file(REAL_MINIFIED),
     };
 
-    await expect(publishBuild({ project, dist })).rejects.toThrow(UnmountableRouterBasenameError);
+    await expect(publishBuild({ ...card, dist })).rejects.toThrow(UnmountableRouterBasenameError);
     expect(stores.puts).toEqual([]);
   });
 
   it('CONTROL: a runtime-resolved basename publishes normally', async () => {
     const stores = install();
 
-    const result = await publishBuild({ project, dist: healthyDist });
+    const result = await publishBuild({ ...card, dist: healthyDist });
 
     expect(result.fileCount).toBe(2);
-    expect(stores.puts).toContain(`${buildPrefix(result.shareId)}/index.html`);
-    expect(stores.updates).toHaveLength(1);
+    expect(stores.puts).toContain(`${buildPrefix(result.game.shareId)}/index.html`);
+    expect(stores.created).toHaveLength(1);
   });
 
   it('CONTROL: a binary asset that happens to contain the bytes is never scanned', async () => {
@@ -184,10 +183,10 @@ describe('publishBuild refuses the blank-page build BEFORE writing anything', ()
       'dist/assets/model.glb': { type: 'file', isBinary: true, content: btoa(REAL_MINIFIED) },
     };
 
-    const result = await publishBuild({ project, dist });
+    const result = await publishBuild({ ...card, dist });
 
     expect(result.fileCount).toBe(3);
-    expect(stores.puts).toContain(`${buildPrefix(result.shareId)}/assets/model.glb`);
+    expect(stores.puts).toContain(`${buildPrefix(result.game.shareId)}/assets/model.glb`);
   });
 });
 

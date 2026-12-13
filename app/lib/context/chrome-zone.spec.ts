@@ -20,7 +20,7 @@
  * templates and are recorded in CLAUDE.md:
  *   • the pinned starter snapshot (§4.4) — an admin must PROMOTE the new template, or generation is
  *     correct and creation still lays down the old tree;
- *   • the synced Agent Reference docs (`babylontoolkit/agent`) — authored externally, owner's fix.
+ *   • the synced Agent Reference docs (`codewrxai/agent`) — authored externally, owner's fix.
  */
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';

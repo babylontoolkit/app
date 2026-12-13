@@ -18,6 +18,7 @@
  */
 import { createScopedLogger } from '~/utils/logger';
 import { env } from '~/lib/.server/env';
+import { configuredAppUrl } from '~/lib/.server/platform-urls';
 import {
   isGoogleVideoModel,
   soundEffectSeconds,
@@ -46,7 +47,15 @@ import {
   type MediaProviderResolver,
   type MediaTaskState,
 } from './provider';
-import { putMediaTask, getMediaTask, type MediaTaskRecord } from './store';
+import {
+  putMediaTask,
+  getMediaTask,
+  mediaTaskPrefix,
+  mediaTaskTime,
+  type MediaTaskRecord,
+  type MediaTaskStatus,
+} from './store';
+import { clearUserWords, holdsUserWords, pricedOptions, slugOf, withoutUserWords } from './user-words';
 import { cutoutRenderPrompt, resolveImageIntent } from '~/lib/media/output-format';
 import {
   allCutoutModels,
@@ -140,8 +149,8 @@ export type MediaTaskKind = 'image' | 'video' | 'audio';
  */
 function resolveMediaCallbackUrl(context: unknown): string | null {
   const explicit = env(context, 'MEDIA_CALLBACK_URL')?.trim();
-  const appUrl = env(context, 'APP_URL')?.trim();
-  const candidate = explicit || (appUrl ? `${appUrl.replace(/\/+$/, '')}/api/media/kie-callback` : '');
+  const appUrl = configuredAppUrl(context);
+  const candidate = explicit || (appUrl ? `${appUrl}/api/media/kie-callback` : '');
 
   if (!candidate) {
     return null;
@@ -720,7 +729,9 @@ export async function startMediaTask(input: StartMediaInput): Promise<StartedMed
       delta: -quote.credits,
       reason: 'media',
       generationId: id,
-      note: `${quote.model}: ${quote.kind} (${JSON.stringify(input.options).slice(0, 120)})`,
+
+      /* The ledger is append-only, so the user's words (song lyrics) never go into it. */
+      note: `${quote.model}: ${quote.kind} (${JSON.stringify(pricedOptions(input.options)).slice(0, 120)})`,
     });
     debited = quote.credits;
   } catch (error) {
@@ -780,6 +791,9 @@ export async function startMediaTask(input: StartMediaInput): Promise<StartedMed
   } catch (error) {
     const failure = classifyCreateFailure(error);
 
+    /* What is STORED about the failure. The answer to the person who sent the prompt stays verbatim. */
+    const storedReason = withoutUserWords((error as Error)?.message ?? String(error), input);
+
     /*
      * 🔴 AMBIGUOUS — NEVER REFUNDED (no-unbilled-usage D9). A timeout, a reset after send or a 5xx says
      * nothing about whether the provider accepted the render; if it did, it is rendering and billed to US.
@@ -788,7 +802,7 @@ export async function startMediaTask(input: StartMediaInput): Promise<StartedMed
      * can be asked about a create it never named — there is no idempotency key on either).
      */
     if (failure.outcome === 'ambiguous') {
-      await holdUnconfirmedMedia(input, row, quote, destPath, (error as Error)?.message ?? String(error));
+      await holdUnconfirmedMedia(input, row, quote, destPath, storedReason);
 
       throw new MediaRefusedError(
         `${mediaProvider} did not confirm the render (${(error as Error)?.message ?? 'no answer'}). It may still ` +
@@ -804,10 +818,10 @@ export async function startMediaTask(input: StartMediaInput): Promise<StartedMed
       debited,
 
       // Named by GATEWAY, never hardcoded: this string is the ledger note on a real refund.
-      `${mediaProvider} refused the task: ${(error as Error).message}`,
+      `${mediaProvider} refused the task: ${storedReason}`,
       input.context,
     );
-    await writeMediaRow(input.context, row, 'failed', { error: (error as Error)?.message });
+    await writeMediaRow(input.context, row, 'failed', { error: storedReason });
 
     recordRefundOutcome(getMonitor(input.context), 'media', true);
 
@@ -881,7 +895,7 @@ export async function startMediaTask(input: StartMediaInput): Promise<StartedMed
   }
 
   logger.info(
-    `Media task ${id} started: ${quote.model}${quote.delivery?.cutout ? ' + cut-out' : ''} → ${destPath} ` +
+    `Media task ${id} started: ${quote.model}${quote.delivery?.cutout ? ' + cut-out' : ''} ` +
       `(${debited} credits, $${quote.usd})`,
   );
 
@@ -1006,7 +1020,7 @@ export async function pollMediaTask(input: PollMediaInput): Promise<MediaTaskRec
            * whole task — what this did — absorbed that render. DECISION (D9, owner rule "we never eat the
            * cost"): refund ONLY the cut-out stage's share; stage 1's charge stands, and the message says so.
            */
-          const message = `the cut-out pass could not start: ${(error as Error).message}`;
+          const message = withoutUserWords(`the cut-out pass could not start: ${(error as Error).message}`, record);
           const share = cutoutShareForRecord(record, input.context);
 
           logger.error(
@@ -1042,15 +1056,17 @@ export async function pollMediaTask(input: PollMediaInput): Promise<MediaTaskRec
       updated.resultUrl = state.resultUrl;
       await writeMediaRow(input.context, rowOf(record), 'completed');
     } else {
+      const reason = withoutUserWords(state.error, record);
+
       updated.status = 'failed';
-      updated.error = state.error;
+      updated.error = reason;
 
       if (!record.refunded && record.credits > 0) {
-        await refundMediaTask(record.userId, record.id, record.credits, state.error, input.context);
+        await refundMediaTask(record.userId, record.id, record.credits, reason, input.context);
         updated.refunded = true;
       }
 
-      await writeMediaRow(input.context, rowOf(record), 'failed', { error: state.error });
+      await writeMediaRow(input.context, rowOf(record), 'failed', { error: reason });
     }
 
     await putMediaTask(input.objectStore, updated);
@@ -1070,6 +1086,110 @@ export async function pollMediaTask(input: PollMediaInput): Promise<MediaTaskRec
 
     return updated;
   });
+}
+
+/*
+ * ---------------------------------------------------------------------------------------------
+ * Letting go of the user's words (local-project-creator T7)
+ * ---------------------------------------------------------------------------------------------
+ */
+
+export interface ConfirmMediaDeliveryInput {
+  projectId: string;
+  taskId: string;
+  objectStore: ObjectStore;
+}
+
+/** `delivered` — the words are gone (now or earlier). `not-ready` — there is no finished render to have saved. */
+export type MediaDeliveryOutcome = { state: 'delivered' } | { state: 'not-ready'; status: MediaTaskStatus };
+
+/**
+ * The browser has CHECKED that this render's file is saved on the user's side, so the server forgets what the
+ * user wrote. Nothing else may call this: a download is not a save, and a render that never reached the user
+ * keeps its record whole so it can still be collected or refunded.
+ *
+ * Repeating it changes nothing. It shares the poll's per-task queue, so it can never overwrite a state or a
+ * refund latch a poll is writing.
+ * @returns The outcome, or null when the project has no such task.
+ */
+export async function confirmMediaDelivery(input: ConfirmMediaDeliveryInput): Promise<MediaDeliveryOutcome | null> {
+  return serialised(input.taskId, async () => {
+    const record = await getMediaTask(input.objectStore, input.projectId, input.taskId);
+
+    if (!record) {
+      return null;
+    }
+
+    if (record.status !== 'succeeded') {
+      return { state: 'not-ready', status: record.status };
+    }
+
+    if (!record.deliveredAt || holdsUserWords(record)) {
+      const now = new Date().toISOString();
+
+      await putMediaTask(input.objectStore, {
+        ...clearUserWords(record),
+        deliveredAt: record.deliveredAt ?? now,
+        updatedAt: now,
+      });
+    }
+
+    return { state: 'delivered' };
+  });
+}
+
+/**
+ * How long the server may hold the words of a render nobody confirmed. Well past the life of a gateway's own
+ * copy (about 3 days for an image, 14 for a video), after which there is nothing left to collect.
+ */
+export const MEDIA_WORDS_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Records one visit may read, so opening a project with a long history stays quick. */
+const OLD_RECORDS_PER_VISIT = 25;
+
+/** Old records already known to hold no words, so later visits move on to the next ones. */
+const emptiedRecords = new WeakMap<ObjectStore, Set<string>>();
+
+/**
+ * Clears the words of this project's renders older than `MEDIA_WORDS_KEEP_MS`: failed ones, and ones whose
+ * file the user removed or never collected, which no browser will ever confirm. Runs when the project's renders
+ * are listed. Only the words go — a record's state, price, provider task and refund latch stay as they were, so
+ * a render still pending after all that time can still be polled and refunded.
+ * @returns How many records were cleared.
+ */
+export async function clearOldMediaWords(input: {
+  projectId: string;
+  objectStore: ObjectStore;
+  now?: number;
+}): Promise<number> {
+  const { projectId, objectStore } = input;
+  const oldest = (input.now ?? Date.now()) - MEDIA_WORDS_KEEP_MS;
+  const emptied = emptiedRecords.get(objectStore) ?? new Set<string>();
+
+  emptiedRecords.set(objectStore, emptied);
+
+  const prefix = mediaTaskPrefix(projectId);
+  const candidates = (await objectStore.list(prefix))
+    .filter((object) => !emptied.has(object.key) && mediaTaskTime(object) < oldest)
+    .slice(0, OLD_RECORDS_PER_VISIT);
+  let cleared = 0;
+
+  for (const { key } of candidates) {
+    const taskId = key.slice(prefix.length).replace(/\.json$/, '');
+
+    await serialised(taskId, async () => {
+      const record = await getMediaTask(objectStore, projectId, taskId);
+
+      if (record && holdsUserWords(record)) {
+        await putMediaTask(objectStore, { ...clearUserWords(record), updatedAt: new Date().toISOString() });
+        cleared++;
+      }
+
+      emptied.add(key);
+    });
+  }
+
+  return cleared;
 }
 
 /*
@@ -1717,11 +1837,7 @@ export function deriveDestPath(
   const ext =
     kind === 'video' ? 'mp4' : kind === 'audio' ? 'mp3' : requireDelivery(delivery, request.model).finalFormat;
   const preferred = request.fileName?.replace(/\.[a-zA-Z0-9]+$/, '');
-  const slug = (preferred || request.prompt)
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40);
+  const slug = slugOf(preferred || request.prompt);
 
   // The task-id suffix keeps two renders of the same prompt from silently overwriting each other.
   return `public/assets/generated/${slug || kind}-${taskId.slice(4, 10)}.${ext}`;

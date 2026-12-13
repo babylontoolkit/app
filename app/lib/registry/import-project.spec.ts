@@ -67,6 +67,18 @@ const errors = vi.hoisted(() => {
 
 vi.mock('~/lib/persistence/projects', () => ({ ApiError: errors.ApiError, createProject, deleteProject }));
 
+const folder = vi.hoisted(() => ({
+  ProjectsFolderDeclinedError: class ProjectsFolderDeclinedError extends Error {},
+  requireProjectsFolderForWorkspace: vi.fn(),
+  detachFolder: vi.fn(),
+  createFolderForNewProject: vi.fn(),
+}));
+
+/** What `createFolderForNewProject` hands back. */
+const projectFolder = { update: vi.fn(), write: vi.fn(), markComplete: vi.fn(), discard: vi.fn() };
+
+vi.mock('~/lib/local-project', () => folder);
+
 /** A refusal the module must treat as a decision, not an outage. */
 const refusal = (message: string) => new errors.ApiError(message, 402);
 
@@ -75,13 +87,20 @@ import { openImportWorkspace } from './import-project';
 const BOOTED = { workdir: '/project/workspace' };
 const EAGER = { workdir: '/home/project' };
 
+const REPOSITORY_IMPORT = {
+  name: 'my-repo',
+  source: { from: 'repository', repository: 'octocat/my-repo' },
+} as const;
+
 beforeEach(() => {
   vi.clearAllMocks();
   seam.requiresProject = true;
   seam.bootedProjectId.mockReturnValue(undefined);
   seam.bootForProject.mockResolvedValue(BOOTED);
   seam.requireBootedSandbox.mockResolvedValue(EAGER);
-  createProject.mockResolvedValue({ id: 'prj_new', name: 'Imported' });
+  createProject.mockResolvedValue({ id: 'prj_new', createdAt: '2026-12-12T10:00:00.000Z' });
+  folder.requireProjectsFolderForWorkspace.mockResolvedValue('proceed');
+  folder.createFolderForNewProject.mockResolvedValue(projectFolder);
   deleteProject.mockResolvedValue(undefined);
 });
 
@@ -89,7 +108,7 @@ describe('an import that already has a workspace registers nothing', () => {
   it('uses the sandbox this tab is already bound to, and reports that project', async () => {
     seam.bootedProjectId.mockReturnValue('prj_open');
 
-    const workspace = await openImportWorkspace({ name: 'my-repo' });
+    const workspace = await openImportWorkspace(REPOSITORY_IMPORT);
 
     expect(workspace.sandbox).toBe(EAGER);
     expect(workspace.projectId).toBe('prj_open');
@@ -98,15 +117,14 @@ describe('an import that already has a workspace registers nothing', () => {
   });
 
   /*
-   * The exemption is `alreadyBooted` and ONLY `alreadyBooted`: that workspace exists and has already
-   * been charged for, so a second registration would bill twice for one VM. It must hold on the
-   * incumbent runtime too, where the tab is bound to a project.
+   * The exemption is `alreadyBooted` and ONLY `alreadyBooted`: that project exists, so registering again
+   * would duplicate it. It must hold on the incumbent runtime too, where the tab is bound to a project.
    */
   it('registers nothing on the incumbent runtime either, when a project is already open', async () => {
     seam.requiresProject = false;
     seam.bootedProjectId.mockReturnValue('prj_open');
 
-    const workspace = await openImportWorkspace({ name: 'my-repo' });
+    const workspace = await openImportWorkspace(REPOSITORY_IMPORT);
 
     expect(workspace.projectId).toBe('prj_open');
     expect(createProject).not.toHaveBeenCalled();
@@ -114,70 +132,44 @@ describe('an import that already has a workspace registers nothing', () => {
 });
 
 /*
- * 🔴 EVERY IMPORT REGISTERS, ON BOTH RUNTIMES — because registration is where `PROJECT_CREATE_CREDITS`
- * is taken, and both runtimes provision a workspace the platform pays for (owner, 2026-07-31).
- *
- * This reverses a deliberate earlier decision that skipped registration when the RUNTIME did not need
- * a project id. That expression was answering a runtime question and a billing question at once, so
- * the identical import was billed on CodeSandbox and free on the default provider, silently.
+ * Every import registers, on both runtimes: registration is where the server checks the account (signed in,
+ * verified, balance above zero). It is never charged (owner, 2026-12-12), and a registration that failed for
+ * any reason stops the import, because carrying on locally would import for an account nobody checked.
  */
-describe('an import on the incumbent runtime still registers, because that is where the charge is taken', () => {
+describe.each([true, false])('an import needs its project registered (runtime needs a project: %s)', (required) => {
   beforeEach(() => {
-    seam.requiresProject = false;
+    seam.requiresProject = required;
   });
 
-  it('creates the project even though the runtime does not need its id to boot', async () => {
-    const workspace = await openImportWorkspace({ name: 'my-repo' });
+  it('registers as an import, which is what makes it free', async () => {
+    const workspace = await openImportWorkspace(REPOSITORY_IMPORT);
 
     expect(createProject).toHaveBeenCalledTimes(1);
-    expect(createProject.mock.calls[0][0]).toMatchObject({ name: 'my-repo' });
+    expect(createProject).toHaveBeenCalledWith({
+      origin: 'import',
+      templateId: 'blank-canvas',
+      platform: 'babylonjs',
+    });
     expect(workspace.projectId).toBe('prj_new');
   });
 
-  /*
-   * §1.3 principle 0 — an unreachable server must not stop someone building. This runtime boots
-   * without a project id, so an outage degrades to a browser-local import rather than a refusal.
-   */
-  it('degrades to a browser-local import when registration is unreachable', async () => {
-    createProject.mockRejectedValue(new Error('network down'));
+  it.each([
+    ['an empty account', refusal('You need a positive credit balance.')],
+    ['an unreachable server', new Error('network down')],
+  ])('stops for %s with the original message', async (_case, error) => {
+    createProject.mockRejectedValue(error);
 
-    const workspace = await openImportWorkspace({ name: 'my-repo' });
-
-    expect(workspace.sandbox).toBe(EAGER);
-    expect(workspace.projectId).toBeUndefined();
-    expect(workspace.rollback).toBeDefined();
-    await expect(workspace.rollback()).resolves.toBeUndefined();
-    expect(deleteProject).not.toHaveBeenCalled();
-  });
-
-  /*
-   * ⚠️ THE ONE THAT COSTS MONEY IF IT REGRESSES. A 402 is the platform deliberately declining, not an
-   * outage: degrading past it hands a user with no credits a working project for FREE and tells them
-   * the server was unreachable. Both halves wrong, neither throws.
-   */
-  it('refuses a 402 rather than degrading past it', async () => {
-    createProject.mockRejectedValue(refusal('Not enough credits — 100 needed, 12 available.'));
-
-    await expect(openImportWorkspace({ name: 'my-repo' })).rejects.toThrow(/Not enough credits/);
+    await expect(openImportWorkspace(REPOSITORY_IMPORT)).rejects.toThrow(error.message);
     expect(seam.bootForProject).not.toHaveBeenCalled();
-  });
-});
-
-describe('a 402 refuses on the project-backed runtime too', () => {
-  it('rethrows the platform’s own message, naming the price', async () => {
-    createProject.mockRejectedValue(refusal('Not enough credits — 100 needed, 12 available.'));
-
-    await expect(openImportWorkspace({ name: 'my-repo' })).rejects.toThrow(/100 needed/);
-    expect(seam.bootForProject).not.toHaveBeenCalled();
+    expect(seam.requireBootedSandbox).not.toHaveBeenCalled();
   });
 });
 
 describe('an import on a project-backed runtime registers the project first', () => {
   it('creates the project, then boots FOR it, and hands the id back', async () => {
-    const workspace = await openImportWorkspace({ name: 'my-repo' });
+    const workspace = await openImportWorkspace(REPOSITORY_IMPORT);
 
     expect(createProject).toHaveBeenCalledTimes(1);
-    expect(createProject.mock.calls[0][0]).toMatchObject({ name: 'my-repo' });
     expect(seam.bootForProject).toHaveBeenCalledWith('prj_new');
 
     // The ORDER is the property: there is no filesystem to boot into before the row exists.
@@ -188,7 +180,7 @@ describe('an import on a project-backed runtime registers the project first', ()
   });
 
   it('never awaits the bare seam on this path', async () => {
-    await openImportWorkspace({ name: 'my-repo' });
+    await openImportWorkspace(REPOSITORY_IMPORT);
 
     /*
      * `requireBootedSandbox` refuses when nothing is booted — awaiting it here would turn every
@@ -198,12 +190,54 @@ describe('an import on a project-backed runtime registers the project first', ()
   });
 });
 
+describe('the new project’s own folder', () => {
+  it('is made right after the registration and before the boot, with the name and where the files come from', async () => {
+    const workspace = await openImportWorkspace(REPOSITORY_IMPORT);
+
+    expect(folder.createFolderForNewProject).toHaveBeenCalledWith('prj_new', {
+      name: 'my-repo',
+      platform: 'babylonjs',
+      templateId: 'blank-canvas',
+      createdAt: '2026-12-12T10:00:00.000Z',
+      unfinishedFiles: REPOSITORY_IMPORT.source,
+    });
+    expect(workspace.folder).toBe(projectFolder);
+
+    const [made] = folder.createFolderForNewProject.mock.invocationCallOrder;
+    expect(createProject.mock.invocationCallOrder[0]).toBeLessThan(made);
+    expect(made).toBeLessThan(seam.bootForProject.mock.invocationCallOrder[0]);
+  });
+
+  it('stops the import and undoes the registration when it cannot be made', async () => {
+    folder.createFolderForNewProject.mockRejectedValue(new Error('the disk is full'));
+
+    await expect(openImportWorkspace(REPOSITORY_IMPORT)).rejects.toThrow('the disk is full');
+    expect(deleteProject).toHaveBeenCalledWith('prj_new');
+    expect(seam.bootForProject).not.toHaveBeenCalled();
+  });
+
+  /* A browser runtime starts without a project, so a folder opened earlier in the tab can still be attached. */
+  it('stops writing to the folder of a project opened before it', async () => {
+    await openImportWorkspace(REPOSITORY_IMPORT);
+
+    expect(folder.detachFolder).toHaveBeenCalledTimes(1);
+  });
+
+  it('registers nothing when the user declines a projects folder', async () => {
+    folder.requireProjectsFolderForWorkspace.mockResolvedValue('cancelled');
+
+    await expect(openImportWorkspace(REPOSITORY_IMPORT)).rejects.toBeInstanceOf(folder.ProjectsFolderDeclinedError);
+    expect(createProject).not.toHaveBeenCalled();
+    expect(folder.detachFolder).not.toHaveBeenCalled();
+  });
+});
+
 describe('a boot failure is a DESCRIBED refusal with no orphan left behind', () => {
   it('rolls the row back and rethrows the boot’s own error', async () => {
     const failure = new Error('Sandbox provider is not configured.');
     seam.bootForProject.mockRejectedValueOnce(failure);
 
-    await expect(openImportWorkspace({ name: 'my-repo' })).rejects.toBe(failure);
+    await expect(openImportWorkspace(REPOSITORY_IMPORT)).rejects.toBe(failure);
 
     expect(deleteProject).toHaveBeenCalledWith('prj_new');
   });
@@ -217,7 +251,7 @@ describe('a boot failure is a DESCRIBED refusal with no orphan left behind', () 
     seam.bootForProject.mockRejectedValueOnce(new Error('VM quota exceeded'));
     deleteProject.mockRejectedValueOnce(new Error('network down'));
 
-    await expect(openImportWorkspace({ name: 'my-repo' })).rejects.toThrow('VM quota exceeded');
+    await expect(openImportWorkspace(REPOSITORY_IMPORT)).rejects.toThrow('VM quota exceeded');
   });
 
   /*
@@ -227,7 +261,7 @@ describe('a boot failure is a DESCRIBED refusal with no orphan left behind', () 
   it('rejects rather than hanging when the project cannot even be registered', async () => {
     createProject.mockRejectedValueOnce(new Error('Sign in to create a project.'));
 
-    await expect(openImportWorkspace({ name: 'my-repo' })).rejects.toThrow('Sign in to create a project.');
+    await expect(openImportWorkspace(REPOSITORY_IMPORT)).rejects.toThrow('Sign in to create a project.');
 
     // Nothing was registered, so there is nothing to roll back.
     expect(deleteProject).not.toHaveBeenCalled();
@@ -244,13 +278,14 @@ describe('a boot failure is a DESCRIBED refusal with no orphan left behind', () 
  */
 describe('the caller can undo a registration when the import itself fails', () => {
   it('hands back a rollback that deletes the project it created', async () => {
-    const workspace = await openImportWorkspace({ name: 'my-repo' });
+    const workspace = await openImportWorkspace(REPOSITORY_IMPORT);
 
     expect(deleteProject).not.toHaveBeenCalled();
 
     await workspace.rollback();
 
     expect(deleteProject).toHaveBeenCalledWith('prj_new');
+    expect(projectFolder.discard).toHaveBeenCalledTimes(1);
   });
 
   /*
@@ -261,7 +296,7 @@ describe('the caller can undo a registration when the import itself fails', () =
   it('is a no-op when this call registered nothing', async () => {
     seam.bootedProjectId.mockReturnValue('prj_open');
 
-    const workspace = await openImportWorkspace({ name: 'my-repo' });
+    const workspace = await openImportWorkspace(REPOSITORY_IMPORT);
     await workspace.rollback();
 
     expect(deleteProject).not.toHaveBeenCalled();
@@ -270,7 +305,7 @@ describe('the caller can undo a registration when the import itself fails', () =
   it('never rejects, so it cannot replace the import failure it is cleaning up after', async () => {
     deleteProject.mockRejectedValueOnce(new Error('network down'));
 
-    const workspace = await openImportWorkspace({ name: 'my-repo' });
+    const workspace = await openImportWorkspace(REPOSITORY_IMPORT);
 
     await expect(workspace.rollback()).resolves.toBeUndefined();
   });

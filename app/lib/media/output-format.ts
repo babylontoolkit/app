@@ -7,7 +7,7 @@
  * safe for logos and catastrophic for backgrounds: a 2K PHOTOGRAPHIC png is ~10MB where the same image
  * as jpg is under 1MB for no visible difference — and a landing brief commissions several big
  * photographic backgrounds (hero, scenery, car beauty shots) at once. Those multi-MB PNGs are what blew
- * the working-copy serialize up to gigabytes of base64 and froze the tab (the §4.16 media crash).
+ * a whole-project serialize up to gigabytes of base64 and froze the tab (the §4.16 media crash).
  *
  * ## 🔴 PNG NEVER MEANT TRANSPARENT, AND ASKING FOR IT NEVER WORKED (measured 2026-07-23)
  *

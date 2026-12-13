@@ -5,23 +5,29 @@
  * tell how to install the bridge service if it's not already running; if running, some status info like
  * Unity CLI ready and Blender CLI ready."
  *
- *   - Not online → a required **Your Game Builder projects folder** field (D59 + D61: the folder picked in the
- *     Game Builder, which holds `Apps/` and `Unity/`; the last typed path is remembered per browser), then ONE
- *     command with a freshly minted single-use install code built in:
- *       npx @babylonjs-toolkit/agent bridge --install-service --pair XXXX-XXXX --projects "<folder>/Unity" [--server <this origin>]
- *     No command (and no Copy) until the folder is filled. `--server` is added only when this page is not the
- *     production origin the server reports — the helper defaults to production (no app URL is hardcoded here,
- *     the branding rule). The command is composed by `~/lib/bridge/install-command`. The code is minted
- *     when the install view shows and re-minted ~30 s before it expires; while open, the status is polled
- *     every 3 s and the dialog switches to the running view when the helper comes online.
- *   - Online → what the helper reports: Unity CLI, Blender, Babylon Toolkit, projects folder, current
- *     project, computer — and the per-computer **Allow scripts** checkbox (D58, on by default). Toggling
- *     posts `/api/bridge/devices {action:'allowScripts'}`; a failure toasts the server's sentence and the box
- *     goes back. With `--no-scripts` on the helper the box is disabled beside the muted line (that
- *     computer's own switch wins). A "Show install command" link reveals the install view (another
- *     computer, or a re-pair).
+ *   - Not online → ONE command with a freshly minted single-use install code built in:
+ *       npx @codewrx/bolt-desktop-agent@latest bridge --install-service --pair XXXX-XXXX [--server <this origin>]
+ *     `--server` is added only when this page is not the production origin the server reports — the helper
+ *     defaults to production (no app URL is hardcoded here, the branding rule). The command is composed by
+ *     `~/lib/bridge/install-command`. It names no folder: one line says where new projects go and that another
+ *     place can be named in the chat. The code is minted when the install view shows and re-minted ~30 s before it
+ *     expires; while open, the status is polled every 3 s and the dialog switches to the running view when the
+ *     helper comes online.
+ *   - Online → what the helper reports: Unity CLI, one `Unreal Engine` row per engine found (an unusable engine
+ *     shows its reason as an error, a missing Wasm platform the launcher fix as a warning), Blender, computer and the
+ *     open game's own companion project; one sentence saying that the AI can work in any project on the computer (no
+ *     list of projects: it read as a limit, owner 2026-12-13) — and the per-computer
+ *     **Allow scripts** checkbox (D58, on by default). Toggling posts `/api/bridge/devices {action:'allowScripts'}`;
+ *     a failure toasts the server's sentence and the box goes back. With `--no-scripts` on the helper the box is
+ *     disabled beside the muted line (that computer's own switch wins). A "Show install command" link reveals the
+ *     install view (another computer, or a re-pair).
  *   - Offline (paired, not running) → the install view, prefixed with what is wrong.
  *   - Disabled → one sentence.
+ *
+ * It opens WITHOUT a project too (validate-desktop-client-bridge T5, plan assumption 9 — pairing comes before
+ * the first project, from the creation gate's **Set up the bridge**): the status then comes from
+ * `/api/bridge/devices` (`bridgeDevicesStatusStore`) instead of the per-project route. Closing the dialog re-checks the bridge readiness, so a platform the new helper can
+ * build enables without a reload.
  *
  * Removed on purpose (D55): the devices list, the Jobs panel (captures open `UnityCapturePopup`), and the
  * Local scenes section (scenes are served from the Unity dev server, never copied — D60). The consent prompt is a separate dialog and is unchanged.
@@ -30,21 +36,21 @@ import { useEffect, useRef, useState } from 'react';
 import { useStore } from '@nanostores/react';
 import { toast } from 'react-toastify';
 import { Dialog, DialogButton, DialogClose, DialogRoot, DialogTitle } from '~/components/ui/Dialog';
-import {
-  installCommand,
-  PROJECTS_FOLDER_STORAGE_KEY,
-  projectsFolderPlaceholder,
-  serverOriginFor,
-} from '~/lib/bridge/install-command';
-import { BRIDGE_TOOLKIT_MIN_VERSION } from '~/lib/bridge/protocol';
+import { installCommand, serverOriginFor } from '~/lib/bridge/install-command';
+import { bridgeDevicesStatusStore, refreshBridgeReadiness } from '~/lib/stores/bridge-readiness';
 import {
   bridgeDialogStore,
   bridgeStatusStore,
+  describeUnrealEngines,
   mintInstallCode,
   refreshBridgeStatus,
   setBridgeAllowScripts,
   type BridgeStatusView,
+  type UnrealStatusRow,
 } from '~/lib/stores/unity-bridge';
+import { projectFacts } from '~/lib/local-project';
+import { LEGACY_GAME_PLATFORM } from '~/lib/registry/platforms';
+import { ANY_PROJECT_SENTENCE, describeGameCompanion, newProjectsSentence, oldToolkitWarning } from './project-lines';
 
 /** How often the open dialog re-reads the status (to notice the helper coming online). */
 export const DIALOG_STATUS_POLL_MS = 3_000;
@@ -57,55 +63,7 @@ const SMALL_BUTTON =
 
 const LINK_BUTTON = 'text-xs text-bolt-elements-textSecondary underline hover:text-bolt-elements-textPrimary';
 
-/** Numeric major.minor.patch compare; anything unparseable compares as 0. */
-export function isVersionBelow(version: string, minimum: string): boolean {
-  const parts = (value: string) =>
-    value
-      .split(/[.+-]/)
-      .slice(0, 3)
-      .map((part) => Number.parseInt(part, 10))
-      .map((n) => (Number.isFinite(n) ? n : 0));
-  const a = parts(version);
-  const b = parts(minimum);
-
-  for (let i = 0; i < 3; i++) {
-    const left = a[i] ?? 0;
-    const right = b[i] ?? 0;
-
-    if (left !== right) {
-      return left < right;
-    }
-  }
-
-  return false;
-}
-
 const pageOrigin = () => (typeof window === 'undefined' ? '' : window.location.origin);
-
-/** The last typed projects folder in this browser; storage may be absent or throw, which reads as empty. */
-function readStoredFolder(): string {
-  try {
-    return window.localStorage.getItem(PROJECTS_FOLDER_STORAGE_KEY) ?? '';
-  } catch {
-    return '';
-  }
-}
-
-function storeFolder(value: string): void {
-  try {
-    window.localStorage.setItem(PROJECTS_FOLDER_STORAGE_KEY, value);
-  } catch {
-    // A convenience only — the dialog works without it.
-  }
-}
-
-function placeholderForThisComputer(): string {
-  if (typeof navigator === 'undefined') {
-    return projectsFolderPlaceholder('', '');
-  }
-
-  return projectsFolderPlaceholder(navigator.userAgent ?? '', navigator.platform ?? '');
-}
 
 type Invite = { code: string; expiresAt: string } | { error: string } | null;
 
@@ -120,7 +78,6 @@ function InstallView({
 }) {
   const [invite, setInvite] = useState<Invite>(null);
   const [attempt, setAttempt] = useState(0);
-  const [projectsFolder, setProjectsFolder] = useState(readStoredFolder);
 
   // Mint when the view shows, and again whenever a retry is asked for.
   useEffect(() => {
@@ -166,19 +123,8 @@ function InstallView({
     }
   }, [active, status?.state]);
 
-  const composed = installCommand({
-    code: invite && 'code' in invite ? invite.code : '',
-    projectsFolder,
-    serverOrigin: serverOriginFor(pageOrigin(), status?.productionOrigin ?? null),
-  });
-  const folderError = composed && 'error' in composed ? composed.error : null;
-  const folderFilled = composed !== null;
-  const command = invite && 'code' in invite && composed && 'command' in composed ? composed.command : null;
-
-  const changeFolder = (value: string) => {
-    setProjectsFolder(value);
-    storeFolder(value);
-  };
+  const serverOrigin = serverOriginFor(pageOrigin(), status?.productionOrigin ?? null);
+  const command = invite && 'code' in invite ? installCommand({ code: invite.code, serverOrigin }) : null;
 
   const copyCommand = async () => {
     if (!command) {
@@ -201,37 +147,12 @@ function InstallView({
         </p>
       )}
       <p className="text-sm text-bolt-elements-textSecondary">
-        Run this once in a terminal on the computer that has Unity. It installs a small helper that starts with your
-        computer, so the AI can open, edit and export your Unity projects.
+        Run this once in a terminal on the computer that has Unity, Unreal or Blender. It installs a small helper that
+        starts with your computer, so the AI can work in your projects there, wherever they are.
       </p>
-
-      <div className="space-y-1">
-        <label htmlFor="bridge-projects-folder" className="block text-sm text-bolt-elements-textPrimary">
-          Your Game Builder projects folder
-        </label>
-        <input
-          id="bridge-projects-folder"
-          type="text"
-          required
-          spellCheck={false}
-          autoComplete="off"
-          value={projectsFolder}
-          placeholder={placeholderForThisComputer()}
-          aria-describedby="bridge-projects-folder-help"
-          aria-invalid={folderError ? true : undefined}
-          onChange={(event) => changeFolder(event.target.value)}
-          className="w-full text-sm px-3 py-2 rounded-md border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 text-bolt-elements-textPrimary placeholder-bolt-elements-textTertiary"
-        />
-        <p id="bridge-projects-folder-help" className="text-xs text-bolt-elements-textTertiary">
-          The folder you picked for your projects in the Game Builder. Unity projects go in its Unity folder (it is
-          created if it doesn't exist).
-        </p>
-        {folderError && (
-          <p className="text-xs text-bolt-elements-icon-error" data-testid="bridge-projects-folder-error">
-            {folderError}
-          </p>
-        )}
-      </div>
+      <p className="text-xs text-bolt-elements-textTertiary" data-testid="bridge-new-projects-line">
+        {newProjectsSentence()}
+      </p>
 
       {invite && 'error' in invite ? (
         <div className="flex gap-2 items-start">
@@ -242,11 +163,7 @@ function InstallView({
             Try again
           </button>
         </div>
-      ) : !folderFilled ? (
-        <p className="text-xs text-bolt-elements-textTertiary" data-testid="bridge-folder-needed">
-          Enter your Game Builder projects folder to get the install command.
-        </p>
-      ) : folderError ? null : (
+      ) : (
         <div className="flex gap-2 items-start">
           <pre
             data-testid="bridge-install-command"
@@ -263,17 +180,55 @@ function InstallView({
   );
 }
 
-function StatusRow({ label, value, ok }: { label: string; value: string; ok: boolean }) {
+/** How a status row reads at a glance: ready, usable with something to fix, or missing / unusable. */
+type StatusTone = UnrealStatusRow['tone'];
+
+/** The icon class for each tone — the warning tone reuses the dialog's amber warning colour. */
+const STATUS_ICON: Record<StatusTone, string> = {
+  ready: 'i-ph:check-circle text-green-500 mt-0.5',
+  warning: 'i-ph:warning-circle text-amber-600 mt-0.5',
+  missing: 'i-ph:x-circle text-bolt-elements-icon-error mt-0.5',
+};
+
+/**
+ * One line of the online status list. `warning` and `error` add a sentence under the value, in the dialog's
+ * existing warning and muted error styles.
+ */
+function StatusRow({
+  label,
+  value,
+  ok,
+  tone = ok ? 'ready' : 'missing',
+  warning,
+  error,
+}: {
+  label: string;
+  value: string;
+  ok: boolean;
+  tone?: StatusTone;
+  warning?: string;
+  error?: string;
+}) {
   return (
     <li className="flex items-start gap-2 text-sm" data-testid="bridge-status-row">
-      <span
-        aria-label={ok ? 'ready' : 'missing'}
-        className={
-          ok ? 'i-ph:check-circle text-green-500 mt-0.5' : 'i-ph:x-circle text-bolt-elements-icon-error mt-0.5'
-        }
-      />
+      <span aria-label={tone} className={STATUS_ICON[tone]} />
       <span className="w-[120px] shrink-0 text-bolt-elements-textTertiary">{label}</span>
-      <span className="flex-1 min-w-0 break-words text-bolt-elements-textPrimary">{value}</span>
+      <span className="flex-1 min-w-0 break-words text-bolt-elements-textPrimary">
+        {value}
+        {warning && (
+          <span
+            className="block mt-1 text-xs px-3 py-2 rounded-md bg-amber-500/10 text-amber-600"
+            data-testid="bridge-status-warning"
+          >
+            {warning}
+          </span>
+        )}
+        {error && (
+          <span className="block mt-0.5 text-xs text-bolt-elements-icon-error" data-testid="bridge-status-error">
+            {error}
+          </span>
+        )}
+      </span>
     </li>
   );
 }
@@ -283,12 +238,12 @@ function StatusRow({ label, value, ok }: { label: string; value: string; ok: boo
  * server puts it back and toasts the server's own sentence.
  */
 function AllowScriptsToggle({
-  projectId,
+  refresh,
   deviceId,
   allowScripts,
   disabledLocally,
 }: {
-  projectId: string;
+  refresh: () => void;
   deviceId: string;
   allowScripts: boolean;
   disabledLocally: boolean;
@@ -309,7 +264,7 @@ function AllowScriptsToggle({
         bridgeStatusStore.set({ ...current, device: { ...current.device, allowScripts: value } });
       }
 
-      void refreshBridgeStatus(projectId);
+      refresh();
     } else {
       toast.error(result.message ?? 'Could not change Allow scripts.');
     }
@@ -336,46 +291,69 @@ function AllowScriptsToggle({
   );
 }
 
-function OnlineView({ status, projectId }: { status: BridgeStatusView; projectId: string }) {
+/**
+ * The connected computer: what it runs, the open game's companion project, and the Allow scripts switch.
+ * @param props.status - The online bridge status.
+ * @param props.refresh - Re-reads the status after the switch changed.
+ * @returns The view.
+ */
+function OnlineView({ status, refresh }: { status: BridgeStatusView; refresh: () => void }) {
   const device = status.device;
   const hello = device?.hello;
-  const current = hello?.currentProject;
-  const currentInfo = current ? hello?.unityProjects.find((project) => project.name === current) : undefined;
-  const toolkitVersion = currentInfo?.toolkitVersion;
-  const toolkitOld = toolkitVersion ? isVersionBelow(toolkitVersion, BRIDGE_TOOLKIT_MIN_VERSION) : false;
+  const game = useStore(projectFacts);
+  const gameCompanion = game && describeGameCompanion(game.companion, game.platform ?? LEGACY_GAME_PLATFORM, hello);
+  const toolkitWarning = oldToolkitWarning(hello);
 
   return (
     <div className="space-y-3">
-      <ul className="space-y-1.5" aria-label="Unity Bridge status">
+      <ul className="space-y-1.5" aria-label="Desktop Client Bridge status">
         <StatusRow
           label="Unity CLI"
           value={hello?.unityCli?.version ?? 'not found'}
           ok={Boolean(hello?.unityCli?.version)}
         />
+        {describeUnrealEngines(hello).map((row) => (
+          <StatusRow
+            key={row.key}
+            label={row.label}
+            value={row.value}
+            ok={row.tone !== 'missing'}
+            tone={row.tone}
+            warning={row.warning}
+            error={row.error}
+          />
+        ))}
         <StatusRow
           label="Blender"
           value={hello?.blender?.version ?? 'not found — add --blender <path> to the install command'}
           ok={Boolean(hello?.blender?.version)}
         />
-        <StatusRow label="Babylon Toolkit" value={toolkitVersion ?? '—'} ok={Boolean(toolkitVersion) && !toolkitOld} />
-        <StatusRow label="Projects folder" value={hello?.projectsDir || '—'} ok={Boolean(hello?.projectsDir)} />
-        <StatusRow
-          label="Current project"
-          value={current ?? 'none — ask the AI to open or create one'}
-          ok={Boolean(current)}
-        />
         <StatusRow label="Computer" value={device?.name ?? '—'} ok={Boolean(device?.name)} />
+        {gameCompanion && (
+          <StatusRow
+            label="This game"
+            value={gameCompanion.text}
+            ok={!gameCompanion.warning}
+            tone={gameCompanion.warning ? 'warning' : 'ready'}
+            warning={gameCompanion.warning}
+          />
+        )}
       </ul>
 
-      {toolkitOld && (
-        <div className="text-xs px-3 py-2 rounded-md bg-amber-500/10 text-amber-600">
-          {`Babylon Toolkit ${toolkitVersion} is older than ${BRIDGE_TOOLKIT_MIN_VERSION} — export commands will be refused until you update it.`}
-        </div>
+      <div className="space-y-2 pt-3 border-t border-bolt-elements-borderColor">
+        <p className="text-sm text-bolt-elements-textSecondary">{ANY_PROJECT_SENTENCE}</p>
+        <p className="text-xs text-bolt-elements-textTertiary" data-testid="bridge-new-projects-line">
+          {newProjectsSentence(hello?.projectsDir)}
+        </p>
+      </div>
+
+      {toolkitWarning && (
+        <div className="text-xs px-3 py-2 rounded-md bg-amber-500/10 text-amber-600">{toolkitWarning}</div>
       )}
 
       {device?.id && (
         <AllowScriptsToggle
-          projectId={projectId}
+          refresh={refresh}
           deviceId={device.id}
           allowScripts={device.allowScripts !== false}
           disabledLocally={hello?.scriptsDisabledLocally === true}
@@ -389,9 +367,17 @@ function OnlineView({ status, projectId }: { status: BridgeStatusView; projectId
   );
 }
 
-export function UnityBridgeDialog({ projectId }: { projectId: string }) {
+/**
+ * The dialog. With a project it reads that project's bridge status; without one (pairing before the first
+ * project) it reads `/api/bridge/devices`.
+ * @param props.projectId - The open project, or null on the landing page.
+ * @returns The dialog root (closed unless `bridgeDialogStore` is `bridge`).
+ */
+export function UnityBridgeDialog({ projectId }: { projectId: string | null }) {
   const dialog = useStore(bridgeDialogStore);
-  const status = useStore(bridgeStatusStore);
+  const projectStatus = useStore(bridgeStatusStore);
+  const devicesStatus = useStore(bridgeDevicesStatusStore);
+  const status = projectId ? projectStatus : devicesStatus;
   const [showInstall, setShowInstall] = useState(false);
 
   const open = dialog === 'bridge';
@@ -400,16 +386,37 @@ export function UnityBridgeDialog({ projectId }: { projectId: string }) {
   const offline = enabled && status?.state === 'offline';
   const installVisible = open && enabled && (!online || showInstall);
 
+  /** Re-reads the status this dialog shows: the project's, or the devices list when there is no project. */
+  const refresh = () => {
+    void (projectId ? refreshBridgeStatus(projectId) : refreshBridgeReadiness());
+  };
+
   // While open, poll the status so the dialog notices the helper coming online.
   useEffect(() => {
     if (!open || !enabled) {
       return undefined;
     }
 
-    const timer = setInterval(() => void refreshBridgeStatus(projectId), DIALOG_STATUS_POLL_MS);
+    const timer = setInterval(refresh, DIALOG_STATUS_POLL_MS);
 
     return () => clearInterval(timer);
   }, [open, enabled, projectId]);
+
+  // Opened with no project: nothing else has read the status yet. Closed: re-check the creation gate.
+  const wasOpen = useRef(open);
+
+  useEffect(() => {
+    const closed = wasOpen.current && !open;
+    wasOpen.current = open;
+
+    if (open && !projectId) {
+      refresh();
+    }
+
+    if (closed) {
+      void refreshBridgeReadiness();
+    }
+  }, [open, projectId]);
 
   // The helper just came online while the user was looking at the install command.
   const waitingForHelper = useRef(false);
@@ -428,7 +435,7 @@ export function UnityBridgeDialog({ projectId }: { projectId: string }) {
     if (waitingForHelper.current) {
       waitingForHelper.current = false;
       setShowInstall(false);
-      toast.success('Unity Bridge connected');
+      toast.success('Desktop Client Bridge connected');
     }
   }, [open, online]);
 
@@ -439,7 +446,7 @@ export function UnityBridgeDialog({ projectId }: { projectId: string }) {
     }
   }, [open]);
 
-  const title = !enabled ? 'Unity Bridge' : online ? 'Unity Bridge connected' : 'Connect Unity and Blender';
+  const title = dialogTitle(enabled, online);
 
   return (
     <DialogRoot open={open} onOpenChange={(next) => !next && bridgeDialogStore.set(null)}>
@@ -448,10 +455,12 @@ export function UnityBridgeDialog({ projectId }: { projectId: string }) {
 
         <div className="space-y-4 mt-4">
           {!enabled ? (
-            <p className="text-sm text-bolt-elements-textSecondary">The Unity Bridge is turned off on this server.</p>
+            <p className="text-sm text-bolt-elements-textSecondary">
+              The Desktop Client Bridge is turned off on this server.
+            </p>
           ) : (
             <>
-              {online && status && <OnlineView status={status} projectId={projectId} />}
+              {online && status && <OnlineView status={status} refresh={refresh} />}
 
               {online && !showInstall && (
                 <button type="button" className={LINK_BUTTON} onClick={() => setShowInstall(true)}>
@@ -478,4 +487,22 @@ export function UnityBridgeDialog({ projectId }: { projectId: string }) {
       </Dialog>
     </DialogRoot>
   );
+}
+
+/**
+ * The dialog's title for the bridge's current state.
+ * @param enabled - Whether the bridge is turned on on this server.
+ * @param online - Whether a paired computer is online.
+ * @returns The title shown at the top of the dialog.
+ */
+function dialogTitle(enabled: boolean, online: boolean): string {
+  if (!enabled) {
+    return 'Desktop Client Bridge';
+  }
+
+  if (online) {
+    return 'Desktop Client Bridge connected';
+  }
+
+  return 'Connect Unity, Unreal and Blender';
 }

@@ -240,8 +240,8 @@ export async function action({ request, context }: ActionFunctionArgs) {
 
         /*
          * A separate window, on the RESUME path only. This request succeeded — but `CLEAN` means the
-         * snapshot expired and the files are template state, so the project the user sees came from the
-         * working copy, not from the VM. No failure metric can ever show that.
+         * snapshot expired and the files are template state, so the project the user sees came from
+         * its folder on their computer (§4.5.4d), not from the VM. No failure metric can ever show that.
          */
         recordSandboxCleanBoot(getMonitor(context), bootupType === 'CLEAN');
 

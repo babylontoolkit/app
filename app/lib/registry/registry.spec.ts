@@ -64,8 +64,20 @@ const GLOBALS = `class GameManager {
 `;
 
 describe('game registry data', () => {
-  it('has exactly one fallback entry — Blank Canvas is what a no-match prompt seeds from', () => {
-    expect(ENTRIES.filter((entry) => entry.is_fallback)).toHaveLength(1);
+  /*
+   * One fallback PER GAME PLATFORM (game-platform-pill T1): each platform's Blank Canvas is what a
+   * no-match prompt on that platform seeds from. BabylonJS's must stay the first in the list, because
+   * Path A's `fallbackEntry` takes the first fallback it finds.
+   */
+  it('has exactly one fallback entry per platform — Blank Canvas is what a no-match prompt seeds from', () => {
+    const platforms = [...new Set(ENTRIES.map((entry) => entry.platform ?? 'babylonjs'))];
+
+    for (const platform of platforms) {
+      const fallbacks = ENTRIES.filter((entry) => (entry.platform ?? 'babylonjs') === platform && entry.is_fallback);
+      expect(fallbacks, platform).toHaveLength(1);
+    }
+
+    expect(ENTRIES.find((entry) => entry.is_fallback)?.id).toBe('gm_blank_v1');
   });
 
   it('only names source classes that exist in the starter library', () => {
@@ -77,7 +89,8 @@ describe('game registry data', () => {
       'VehicleControllerDemo.ts',
     ];
 
-    for (const entry of ENTRIES) {
+    // The AppTemplate library; other platforms' entries name their own starter's classes.
+    for (const entry of ENTRIES.filter((row) => (row.platform ?? 'babylonjs') === 'babylonjs')) {
       expect(library, entry.id).toContain(entry.source_class);
     }
   });

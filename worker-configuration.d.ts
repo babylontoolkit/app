@@ -103,7 +103,7 @@ interface Env {
   CREDIT_UNIT_COST_USD: string;
   SIGNUP_GRANT_CREDITS: string;
 
-  /** Object storage (`spec/hosting.md`) — play builds, remix seeds, template pins, working copies. */
+  /** Object storage (`spec/hosting.md`) — published builds, template pins, the platform's own documents. */
   S3_BUCKET: string;
   S3_REGION: string;
   S3_ACCESS_KEY_ID: string;
@@ -137,9 +137,6 @@ interface Env {
   MAX_ATTACHMENT_BYTES_TOTAL: string;
   BUILD_MAX_MB: string;
   BUILD_MAX_FILES: string;
-  PUBLISH_BODY_MAX_MB: string;
-  REMIX_SEED_MAX_MB: string;
-  WORKING_COPY_MAX_MB: string;
 
   /** Observability (SPEC §5A). Vendor-neutral webhooks; absent = the no-op monitor. */
   MONITORING_WEBHOOK_URL: string;
@@ -153,7 +150,11 @@ interface Env {
   PRO_FEATURES_ENABLED: string;
   HISTORY_WINDOW_TURNS: string;
 
-  /** Unity Bridge (SPEC §4.17). */
+  /** The platform a new project starts on when the user picks none: BabylonJS (default) or ThreeJS (SPEC §4.4a). */
+  DEFAULT_GAME_PLATFORM: string;
+
+  /** Desktop Client Bridge (SPEC §4.17): off when either flag is "false" (D-P10). */
+  DESKTOP_CLIENT_BRIDGE_ENABLED: string;
   UNITY_BRIDGE_ENABLED: string;
   BRIDGE_GRANT_PRIVATE_KEY: string;
   BRIDGE_GRANT_TTL_HOURS: string;

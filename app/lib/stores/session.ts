@@ -377,6 +377,22 @@ export function canGenerate(session: SessionState): { allowed: boolean; reason?:
 }
 
 /**
+ * May this user bring a chat into their account right now? Importing a chat file never reaches the server, so
+ * this asks for the account first; every other door is refused by the server itself.
+ *
+ * @returns Whether the import may go ahead, with the sentence to show when it may not.
+ */
+export async function checkAccountForImport(): Promise<{ allowed: boolean; reason?: string }> {
+  const session = await refreshSession();
+
+  if (session.loadFailed) {
+    return { allowed: false, reason: 'Could not check your account. Please try again.' };
+  }
+
+  return canGenerate(session);
+}
+
+/**
  * May this user pick this RUNG right now (§4.6.1a)? Mirrors `decideModelTier` on the server — but never
  * replaces it.
  *

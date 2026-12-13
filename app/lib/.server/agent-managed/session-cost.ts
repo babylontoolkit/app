@@ -109,6 +109,17 @@ function minus(a: TierTokens, b: TierTokens): TierTokens {
 
 const total = (t: TierTokens) => t.input + t.output + t.cacheRead + t.cache5m + t.cache1h;
 
+/**
+ * Has the session used tokens its settlement cursor does not count yet? The same test `decideManagedCharge`
+ * makes before it charges, for a reader that only needs to know whether the bill is complete.
+ * @param used - The session's cumulative tokens.
+ * @param cursor - The chat's settlement cursor; null when nothing was ever settled.
+ * @returns True while some usage is still unbilled.
+ */
+export function hasUnsettledTokens(used: TierTokens, cursor: CostCursor | null): boolean {
+  return total(minus(used, cursor?.tokens ?? ZERO_TOKENS)) > 0;
+}
+
 /** What these tokens cost us: each TTL at its own write rate. */
 export function trueTokenCostUsd(t: TierTokens, rates: ModelRates): number {
   return (

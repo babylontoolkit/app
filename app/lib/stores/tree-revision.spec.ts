@@ -76,7 +76,7 @@ describe('every restore door raises it', () => {
 
   /**
    * CONTROL. Without it the two scans above pass for a `source` that failed to load, matched nothing,
-   * and reported a clean bill of health — the failure mode `no-server-storage.spec.ts` records.
+   * and reported a clean bill of health — the failure mode `no-project-content.spec.ts` records.
    */
   it('CONTROL — the scanner can fail', () => {
     const from = source.indexOf('  async restoreFiles(');

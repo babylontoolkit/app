@@ -20,7 +20,30 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
+import type { LocalProjectData } from '~/lib/local-project/project-format';
 import { cloneRepoIntoProject, pullFromRepo } from './projects';
+
+/** The project's folder, which holds the link every request carries. */
+const folder = vi.hoisted(() => ({ facts: {} as Partial<LocalProjectData>, isOpen: true }));
+
+vi.mock('~/lib/local-project', () => ({
+  readProjectFacts: async () => {
+    if (!folder.isOpen) {
+      throw new Error('Your projects folder is not open.');
+    }
+
+    return folder.facts;
+  },
+  saveProjectFacts: async (_projectId: string, patch: Partial<LocalProjectData>) => {
+    if (!folder.isOpen) {
+      throw new Error('Your projects folder is not open.');
+    }
+
+    folder.facts = { ...folder.facts, ...patch };
+
+    return folder.facts;
+  },
+}));
 
 const file = (content: string) => ({ type: 'file' as const, content, isBinary: false });
 
@@ -53,6 +76,8 @@ function htmlResponse(status: number): Response {
 let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
+  folder.facts = { gitLink: { provider: 'github', repository: 'octocat/my-game', branch: 'main' } };
+  folder.isOpen = true;
   fetchMock = vi.fn();
   vi.stubGlobal('fetch', fetchMock);
 });
@@ -189,6 +214,7 @@ describe('failures are values, never throws', () => {
 
     await expect(cloneRepoIntoProject('p1', { repo: 'not a repo' })).resolves.toEqual({
       ok: false,
+      retryable: false,
       message: 'That is not a repository URL.',
     });
   });

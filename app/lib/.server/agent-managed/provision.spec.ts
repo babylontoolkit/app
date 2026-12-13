@@ -25,6 +25,7 @@ import {
   isReferenceDocPath,
   provisionManagedAgent,
   setReferenceSourceForTests,
+  skillsApiDescription,
 } from './provision';
 
 const system = vi.hoisted(() => ({ suffix: '' }));
@@ -437,6 +438,20 @@ describe('helpers', () => {
     expect(isReferenceDocPath('references/.hidden.md')).toBe(false);
     expect(isReferenceDocPath('README.md')).toBe(false);
     expect(isReferenceDocPath('referencesX/a.md')).toBe(false);
+  });
+
+  it('skillsApiDescription rewrites every XML-like placeholder the Skills API refuses', () => {
+    const description = 'Writes `.agents/specs/<slug>/documents/<slug>_plan.md` and `</name>` for a <Task Name>.';
+    const rewritten = skillsApiDescription(description);
+
+    expect(rewritten).toBe('Writes `.agents/specs/‹slug›/documents/‹slug›_plan.md` and `‹/name›` for a ‹Task Name›.');
+    expect(rewritten).not.toMatch(/<\/?[A-Za-z][^<>]*>/);
+  });
+
+  it('CONTROL: skillsApiDescription leaves comparisons, arrows and plain text byte-identical', () => {
+    const description = 'Use when a < b, for 3 > 2, Unity -> Babylon, or <= 5 items; no tags here.';
+
+    expect(skillsApiDescription(description)).toBe(description);
   });
 
   it('canonicalJson is independent of key order', () => {

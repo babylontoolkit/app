@@ -1,10 +1,52 @@
 {
-  "$comment": "The game registry (SPEC §4.4) — DATA, not code. Becomes a Supabase table in Stage 3; the column names here are the column names there. `source_class` must name a file that exists in babylontoolkit/AppTemplate @ src/babylon/classes/, and `scene_url` must be servable with permissive CORS (the framework preloads it cross-origin).",
-  "starter_repo": "babylontoolkit/AppTemplate",
+  "$comment": "The game registry (SPEC §4.4) — DATA, not code. Becomes a Supabase table in Stage 3; the column names here are the column names there. `platforms` names the four game platforms and the ONE starter repo each is cloned from (its `framework_dir` and `sentinel_files` are what a snapshot must contain to validate). Every entry names its `platform`; its `source_class` must name a file that exists in that platform's starter @ `class_library_dir` (empty for Unreal Engine and Unity Engine, which have no class library), and `scene_url` must be servable with permissive CORS (the framework preloads it cross-origin). Exactly one active entry per platform is its fallback.",
+  "platforms": [
+    {
+      "id": "threejs",
+      "label": "ThreeJS",
+      "description": "A lightweight ThreeJS scene with a sky, a sun and an orbit camera — code your game from the ground up.",
+      "starter_repo": "codewrxai/ThreeTemplate",
+      "framework_dir": "src/three",
+      "read_only_dirs": ["src/three/classes", "src/three/system"],
+      "sentinel_files": ["package.json", "src/three/globals.ts", "src/three/system/three.tsx"],
+      "class_library_dir": "src/three/classes",
+      "globals_path": "src/three/system/three.tsx"
+    },
+    {
+      "id": "babylonjs",
+      "label": "BabylonJS",
+      "description": "The Babylon Toolkit game engine — physics, characters, vehicles and Unity-exported scenes, built for the web.",
+      "starter_repo": "codewrxai/AppTemplate",
+      "framework_dir": "src/babylon",
+      "read_only_dirs": ["src/babylon/classes", "src/babylon/system"],
+      "sentinel_files": ["package.json", "src/babylon/globals.ts"],
+      "class_library_dir": "src/babylon/classes",
+      "globals_path": "src/babylon/globals.ts"
+    },
+    {
+      "id": "unity",
+      "label": "Unity Engine",
+      "description": "Your Unity game in the browser — the web home page, loading screen and overlay around your Unity WebGL build.",
+      "starter_repo": "codewrxai/UnityTemplate",
+      "framework_dir": "src/unity",
+      "read_only_dirs": ["src/unity/system"],
+      "sentinel_files": ["package.json", "src/unity/globals.ts", "src/unity/system/viewer.tsx"]
+    },
+    {
+      "id": "unreal",
+      "label": "Unreal Engine",
+      "description": "Your Unreal Engine game in the browser — the web home page, loading screen and overlay around your Unreal web build.",
+      "starter_repo": "codewrxai/UnrealTemplate",
+      "framework_dir": "src/unreal",
+      "read_only_dirs": ["src/unreal/system"],
+      "sentinel_files": ["package.json", "src/unreal/globals.ts", "src/unreal/system/viewer.tsx"]
+    }
+  ],
   "toolkit_version": "9.15",
   "entries": [
     {
       "id": "gm_racing_v1",
+      "platform": "babylonjs",
       "title": "Arcade Racing",
       "genre": "racing",
       "description": "An arcade racer with drift, boost, lap timing and a themed track — polished HUD, countdown start, finish celebration.",
@@ -42,6 +84,7 @@
     },
     {
       "id": "gm_adventure_v1",
+      "platform": "babylonjs",
       "title": "Third-Person Adventure",
       "genre": "adventure",
       "description": "A third-person character controller with jump, run, and camera orbit. Explore a scene with obstacles, collectibles, and enemies.",
@@ -80,6 +123,7 @@
     },
     {
       "id": "gm_fps_explorer_v1",
+      "platform": "babylonjs",
       "title": "First-Person Explorer",
       "genre": "fps",
       "description": "A first-person controller with free camera movement. Explore a scene with obstacles, collectibles, and enemies.",
@@ -111,6 +155,7 @@
     },
     {
       "id": "gm_physics_v1",
+      "platform": "babylonjs",
       "title": "Physics Playground",
       "genre": "physics",
       "description": "A physics sandbox with destructible objects, ragdolls, and interactive elements. Stack, smash, and experiment with gravity and collisions.",
@@ -142,6 +187,7 @@
     },
     {
       "id": "gm_blank_v1",
+      "platform": "babylonjs",
       "title": "Blank Canvas",
       "genre": "blank",
       "description": "A blank scene with no preloaded assets. Start from scratch and build your own game or experience.",
@@ -149,6 +195,42 @@
       "match_keywords": [],
       "icon": "i-ph:square-half",
       "wizard_config_ref": "gm_blank_v1",
+      "is_active": true,
+      "is_fallback": true
+    },
+    {
+      "id": "gm_three_blank_v1",
+      "platform": "threejs",
+      "title": "Blank Canvas",
+      "genre": "blank",
+      "description": "An empty ThreeJS scene with a sky, a sun and an orbit camera. Start from scratch and build your own game or experience.",
+      "source_class": "DefaultGameMode.ts",
+      "match_keywords": [],
+      "icon": "i-ph:square-half",
+      "is_active": true,
+      "is_fallback": true
+    },
+    {
+      "id": "gm_unreal_v1",
+      "platform": "unreal",
+      "title": "Unreal Engine Game",
+      "genre": "blank",
+      "description": "The web home page, loading screen and in-game overlay for your Unreal Engine game. Connect your Unreal web build when it is ready.",
+      "source_class": "",
+      "match_keywords": [],
+      "icon": "i-ph:game-controller",
+      "is_active": true,
+      "is_fallback": true
+    },
+    {
+      "id": "gm_unity_v1",
+      "platform": "unity",
+      "title": "Unity Engine Game",
+      "genre": "blank",
+      "description": "The web home page, loading screen and in-game overlay for your Unity game. Connect your Unity WebGL build when it is ready.",
+      "source_class": "",
+      "match_keywords": [],
+      "icon": "i-ph:game-controller",
       "is_active": true,
       "is_fallback": true
     }

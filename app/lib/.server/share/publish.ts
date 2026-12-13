@@ -3,7 +3,9 @@
  *
  * The flow: the WebContainer runs `npm run build` (client side — the server never executes user code,
  * §5), the client hands us the resulting `dist/` as a byte-faithful `SerializedFileMap`, and this
- * module puts it in object storage under a share key and mints the public id.
+ * module puts it in object storage under a share key, mints the public id and saves the game's record
+ * (`published-games.ts`). The build and the card are all that is kept: no source, no source maps, no link to
+ * the project it came from.
  *
  * Two things here are load-bearing, and both are about the fact that **the file paths in that map came
  * from the client**:
@@ -15,21 +17,30 @@
  *    path we do not understand, and quietly "fixing" it into some other valid key is how you end up
  *    overwriting the wrong object with a straight face.
  * 2. **The secret rules run again, here, on the bytes actually being uploaded.** `runPublishingChecklist`
- *    (checklist.ts) already scanned the SOURCE, but this is the last code that touches the bytes before
+ *    (checklist.ts) already scanned the same build in the route, but this is the last code that touches the bytes before
  *    they become world-readable, and it is the only place that sees what is *actually* in the upload.
  *    Defence in depth on the one action that cannot be undone.
  */
 import { randomInt } from 'node:crypto';
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
-import { base64ToBytes } from '~/lib/binary/binary-files';
+import { base64ByteLength, base64ToBytes } from '~/lib/binary/binary-files';
 import { stripSandboxRootPrefix } from '~/lib/common/sandbox-paths';
 import { envNumber } from '~/lib/.server/env';
-import { getObjectStore } from '~/lib/.server/storage';
-import { getProjectStore } from '~/lib/.server/projects/store';
-import { deleteRemixSeed, maxSeedBytes } from './seed-store';
-import type { Project } from '~/lib/.server/projects/types';
-import { createScopedLogger } from '~/utils/logger';
+import { getMonitor } from '~/lib/.server/monitoring';
+import { NotFoundError } from '~/lib/.server/projects/ownership';
+import { isSecretPath } from '~/lib/git/paths';
+import { getObjectStore, type ObjectStore, type StoredObject } from '~/lib/.server/storage';
+import { isSourceMap, mayReferenceSourceMap, withoutSourceMapReferences } from '~/lib/share/source-maps';
 import { MAX_DNS_LABEL, MAX_SHARE_SLUG_LENGTH, SHARE_ID_LENGTH } from '~/lib/share-host';
+import {
+  MAX_GAME_DESCRIPTION_LENGTH,
+  MAX_GAME_TITLE_LENGTH,
+  type GalleryStatus,
+  type PublishedGame,
+} from '~/types/published-game';
+import { createScopedLogger } from '~/utils/logger';
+import { getPublishedGameStore } from './published-games';
+import { closeReportsForGame } from './reports';
 
 /* Re-exported for the tests and callers that reason about publishing; the RULE lives in `share-host`. */
 export { MAX_DNS_LABEL, MAX_SHARE_SLUG_LENGTH, SHARE_ID_LENGTH };
@@ -79,10 +90,6 @@ export class UnsafeBuildPathError extends Error {
  * The `dist/` map is client-supplied and written to a PUBLIC bucket, so without a bound it is
  * unbounded S3 storage + CDN egress on the platform's bill for any verified user, repeatable on every
  * re-publish. Generous for a real game build (wasm + textures + audio), bounded against abuse.
- *
- * ⚠️ **A publish is bounded THREE times and they must stay in step** — this build, the remix seed
- * (`REMIX_SEED_MAX_MB`), and the whole request body (`PUBLISH_BODY_MAX_MB`, a cheap `Content-Length`
- * reject before anything is decoded). See `maxPublishBodyBytes` below and `.env.example`.
  */
 export const DEFAULT_BUILD_MAX_MB = 150;
 export const DEFAULT_BUILD_MAX_FILES = 10_000;
@@ -97,36 +104,20 @@ export function maxBuildFiles(context?: unknown): number {
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_BUILD_MAX_FILES;
 }
 
-/** Headroom over build + seed, for the JSON envelope wrapping the two maps. */
+const BYTES_PER_MB = 1024 * 1024;
+
+/** Base64 carries 3 bytes in 4 characters, and a build is mostly binary files. */
+const BASE64_OVERHEAD = 4 / 3;
+
+/** Room for the JSON around the files and the card beside them. */
 const PUBLISH_BODY_HEADROOM = 1.1;
 
 /**
- * Ceiling on the whole publish request body (dist + source) — **configurable**, `PUBLISH_BODY_MAX_MB`.
- *
- * A cheap header-level reject so an obviously oversized request is never parsed into memory. It lives
- * here, beside the caps it has to clear, rather than in the route: it is not a third independent number
- * but a FUNCTION of the other two, and the whole reason this exists is that independently-chosen limits
- * drift out of step and the drift is invisible.
- *
- * So the DEFAULT is derived — raise `BUILD_MAX_MB` or `REMIX_SEED_MAX_MB` and this follows. An explicit
- * override still wins (silently recomputing a number an operator typed is its own kind of mystery), but
- * an override BELOW build + seed is the effective cap, and the caller is expected to say so loudly at
- * the moment it bites rather than leave a 413 naming a limit nobody changed.
+ * Ceiling on the whole publish request — derived from `BUILD_MAX_MB` and nothing else, because a build is all
+ * the request carries. A cheap reject on the declared length, so an oversized request is never parsed.
  */
 export function maxPublishBodyBytes(context?: unknown): number {
-  // 0 means "unset" — a real override is always positive, and a nonsense one is ignored like the rest.
-  const mb = envNumber(context, 'PUBLISH_BODY_MAX_MB', 0);
-
-  if (!Number.isFinite(mb) || mb <= 0) {
-    return Math.ceil(publishBodyFloorBytes(context) * PUBLISH_BODY_HEADROOM);
-  }
-
-  return mb * 1024 * 1024;
-}
-
-/** What a publish body must be able to carry: a full build plus a full seed. */
-export function publishBodyFloorBytes(context?: unknown): number {
-  return maxBuildBytes(context) + maxSeedBytes(context);
+  return Math.ceil(maxBuildBytes(context) * BASE64_OVERHEAD * PUBLISH_BODY_HEADROOM);
 }
 
 export class BuildTooLargeError extends Error {
@@ -353,8 +344,13 @@ export function rootAbsoluteEntryRefs(html: string): string[] {
   return refs;
 }
 
-/** Paths that must never be uploaded to a public bucket, whatever the checklist said. */
-const NEVER_PUBLISH = [/(^|\/)\.env$/, /(^|\/)\.env\.[^/]*local$/, /(^|\/)\.npmrc$/, /(^|\/)\.git\//];
+/** Paths that must never be uploaded to a public bucket, beside the secret files `isSecretPath` names. */
+const NEVER_PUBLISH = [
+  /(^|\/)\.git\//,
+
+  // The project's own chats and facts (`~/lib/local-project/project-format`).
+  /(^|\/)\.btk(?:\/|-project\.json$)/,
+];
 
 /**
  * Turn a client-supplied build path into a storage key, or throw.
@@ -389,33 +385,55 @@ export function buildObjectKey(shareId: string, rawPath: string): string {
     throw new UnsafeBuildPathError(rawPath);
   }
 
-  if (NEVER_PUBLISH.some((rule) => rule.test(path))) {
+  if (isSecretPath(path) || NEVER_PUBLISH.some((rule) => rule.test(path))) {
     throw new UnsafeBuildPathError(rawPath);
   }
 
   return `${buildPrefix(shareId)}/${segments.join('/')}`;
 }
 
-export interface PublishInput {
-  project: Project;
+/** A game staff took down. The owner may read its record; nothing may be published to it again. */
+export class GameRemovedError extends Error {
+  readonly statusCode = 410;
+  readonly isRetryable = false;
+
+  constructor() {
+    super('Our team took this game down, so it cannot be changed or published again.');
+    this.name = 'GameRemovedError';
+  }
+}
+
+/** What the owner writes on a game's card. An absent field keeps what the game has. */
+export interface GameCardInput {
+  title?: string;
+
+  /** Empty clears it. */
+  description?: string;
+
+  /** An address `readPublicRepository` returned, or `null` to clear it. Never the text the user typed. */
+  repositoryUrl?: string | null;
+
+  /** Ask for a gallery review, or withdraw from the gallery. Only staff approve (§5). */
+  submitToGallery?: boolean;
+}
+
+export interface PublishInput extends GameCardInput {
+  /** The verified owner. */
+  userId: string;
+
+  /** The game this build replaces, already checked to be the caller's. Absent = a new game. */
+  game?: PublishedGame;
 
   /** The contents of `dist/` after `npm run build`, byte-faithful (spec/binary-files.md). */
   dist: SerializedFileMap;
-  title?: string;
-  description?: string;
-
-  /** Ask an admin to feature this in the gallery (§4.8). Curation is theirs, not the user's. */
-  submitToGallery?: boolean;
 
   /** From the checklist — a network-capable game is launched solo (§4.8). */
   soloLaunch?: boolean;
 }
 
 export interface PublishResult {
-  shareId: string;
-  shareSlug?: string;
+  game: PublishedGame;
   fileCount: number;
-  totalBytes: number;
 }
 
 /**
@@ -447,80 +465,80 @@ export function slugifyForHost(title: string | undefined): string | undefined {
   return slug || undefined;
 }
 
+type BuildFile = Extract<SerializedFileMap[string], { type: 'file' }>;
+
 /**
- * Upload a build and mint (or reuse) the project's share id.
- *
- * Re-publishing REUSES the existing share id — the URL a user already sent to their friends must keep
- * working and must show the new version. It writes the new files over the old prefix and then deletes
- * whatever the previous build left behind, in that order: a visitor mid-publish sees a stale file or a
- * fresh one, never a missing one.
+ * The build without anything that holds source code: no source map files, no embedded maps, and no links
+ * to maps that are not there. What is left is all that is checked, measured and stored.
  */
-export async function publishBuild(input: PublishInput, context?: unknown): Promise<PublishResult> {
-  const { project, dist } = input;
-  const shareId = project.shareId ?? generateShareId();
-  const objects = getObjectStore(context);
-  const prefix = buildPrefix(shareId);
+export function withoutSourceMaps(dist: SerializedFileMap): SerializedFileMap {
+  const build: SerializedFileMap = {};
 
-  const entries = Object.entries(dist).filter(
-    (entry): entry is [string, Exclude<SerializedFileMap[string], undefined> & { type: 'file' }] =>
-      entry[1]?.type === 'file',
-  );
+  for (const [path, dirent] of Object.entries(dist)) {
+    if (dirent?.type !== 'file' || isSourceMap(path, dirent.isBinary ? undefined : dirent.content)) {
+      continue;
+    }
 
-  if (entries.length === 0) {
-    throw new UnsafeBuildPathError('the build produced no files');
+    build[path] =
+      !dirent.isBinary && mayReferenceSourceMap(path)
+        ? { ...dirent, content: withoutSourceMapReferences(dirent.content) }
+        : dirent;
   }
 
-  // Cap BEFORE decoding/writing: reject an oversized build rather than stream it into the bucket.
+  return build;
+}
+
+/** Refuse a build over the caps, before any of it is decoded or written. */
+function assertBuildFits(files: Array<[string, BuildFile]>, context?: unknown): void {
   const fileLimit = maxBuildFiles(context);
 
-  if (entries.length > fileLimit) {
+  if (files.length > fileLimit) {
     throw new BuildTooLargeError(
-      `That build has too many files (${entries.length} > ${fileLimit}). Raise BUILD_MAX_FILES to publish it.`,
+      `That build has too many files (${files.length} > ${fileLimit}). Raise BUILD_MAX_FILES to publish it.`,
     );
   }
 
-  const approxBytes = entries.reduce((sum, [, dirent]) => sum + (dirent.content?.length ?? 0), 0);
+  const bytes = files.reduce(
+    (total, [, file]) => total + (file.isBinary ? base64ByteLength(file.content) : Buffer.byteLength(file.content)),
+    0,
+  );
   const byteLimit = maxBuildBytes(context);
 
-  if (approxBytes > byteLimit) {
+  if (bytes > byteLimit) {
     /* Say the size and the limit — "too large" alone leaves the operator nothing to act on. */
     throw new BuildTooLargeError(
-      `That build is ${(approxBytes / 1048576).toFixed(1)}MB, over the ${Math.round(byteLimit / 1048576)}MB ` +
+      `That build is ${(bytes / BYTES_PER_MB).toFixed(1)}MB, over the ${Math.round(byteLimit / BYTES_PER_MB)}MB ` +
         'publish limit. Raise BUILD_MAX_MB to publish it.',
     );
   }
+}
 
-  /*
-   * Repair the sandbox's `import_meta` corruption BEFORE the bytes are keyed (see
-   * {@link repairBareImportMeta}). Text JS only — a binary is never a module, and decoding one to run
-   * a regex over it would be both wrong and expensive.
-   */
-  let importMetaRepairs = 0;
-  let assetRefRepairs = 0;
-
+/**
+ * Repair what the sandbox and a root-served app leave in the emitted code (see {@link repairBareImportMeta}
+ * and {@link repairRootAbsoluteAssetRefs}). Text JS only: a binary is never a module.
+ */
+function repairBuiltCode(files: Array<[string, BuildFile]>, shareId: string): Array<[string, BuildFile]> {
   /*
    * The set of paths this build actually emitted, build-relative. It is what makes the asset repair
    * exact instead of a guess — a URL is only re-pointed when it names a file that is really here.
    */
-  const buildPaths = new Set(entries.map(([path]) => stripSandboxRootPrefix(path).replace(/^dist\//, '')));
+  const buildPaths = new Set(files.map(([path]) => stripSandboxRootPrefix(path).replace(/^dist\//, '')));
+  let importMetaRepairs = 0;
+  let assetRefRepairs = 0;
 
-  for (const entry of entries) {
-    const [path, dirent] = entry;
-
-    if (dirent.isBinary || !/\.[cm]?js$/i.test(path)) {
-      continue;
+  const repaired = files.map(([path, file]): [string, BuildFile] => {
+    if (file.isBinary || !/\.[cm]?js$/i.test(path)) {
+      return [path, file];
     }
 
-    const meta = repairBareImportMeta(dirent.content);
+    const meta = repairBareImportMeta(file.content);
     const assets = repairRootAbsoluteAssetRefs(meta.code, buildPaths);
 
     importMetaRepairs += meta.count;
     assetRefRepairs += assets.count;
 
-    if (meta.count > 0 || assets.count > 0) {
-      entry[1] = { ...dirent, content: assets.code };
-    }
-  }
+    return [path, { ...file, content: assets.code }];
+  });
 
   /*
    * Surfaced, never silent. Both repairs paper over something upstream — a sandbox emitting broken
@@ -535,121 +553,378 @@ export async function publishBuild(input: PublishInput, context?: unknown): Prom
     logger.warn(`publish: re-pointed ${assetRefRepairs} root-absolute asset URL(s) in ${shareId}`);
   }
 
-  // Derive every key BEFORE writing anything — one bad path fails the publish, it does not half-do it.
-  const planned = entries.map(([path, dirent]) => ({
-    key: buildObjectKey(shareId, path),
-    bytes: dirent.isBinary ? base64ToBytes(dirent.content) : new TextEncoder().encode(dirent.content),
-    path,
-  }));
+  return repaired;
+}
 
-  /*
-   * Refuse a build that cannot boot at its share address (T17b) — checked BEFORE writing, like the
-   * caps: a broken game on a public URL is worse than a refused publish.
-   */
-  const entryHtml = entries.find(
-    ([path, dirent]) => buildObjectKey(shareId, path) === `${prefix}/index.html` && !dirent.isBinary,
-  );
+/** Refuse a build that would upload fine and then show nothing at its share address (T17b). */
+function assertBuildBoots(files: Array<[string, BuildFile]>, shareId: string): void {
+  const entryKey = entryDocumentKey(shareId);
 
-  if (entryHtml) {
-    const refs = rootAbsoluteEntryRefs(entryHtml[1].content);
-
-    if (refs.length > 0) {
-      throw new RootAbsoluteAssetError(refs);
-    }
-  }
-
-  /*
-   * And the same question one layer in: the assets can all load and the ROUTER still refuse to mount
-   * (see UnmountableRouterBasenameError). Checked here, before any write, for the same reason — a
-   * blank game on a public URL is worse than a refused publish, and this one leaves no 404 to notice.
-   */
-  for (const [path, dirent] of entries) {
-    if (dirent.isBinary || !/\.js$/i.test(path)) {
+  for (const [path, file] of files) {
+    if (file.isBinary) {
       continue;
     }
 
-    const literals = unmountableRouterBasenames(dirent.content);
+    if (buildObjectKey(shareId, path) === entryKey) {
+      const refs = rootAbsoluteEntryRefs(file.content);
 
-    if (literals.length > 0) {
-      throw new UnmountableRouterBasenameError(literals);
+      if (refs.length > 0) {
+        throw new RootAbsoluteAssetError(refs);
+      }
+    }
+
+    if (/\.js$/i.test(path)) {
+      const literals = unmountableRouterBasenames(file.content);
+
+      if (literals.length > 0) {
+        throw new UnmountableRouterBasenameError(literals);
+      }
     }
   }
+}
 
-  const previous = await objects.list(prefix);
-  const written = new Set<string>();
-  let totalBytes = 0;
+interface PlannedFile {
+  key: string;
+  path: string;
+  bytes: Uint8Array;
+}
 
-  for (const file of planned) {
-    await objects.put(file.key, file.bytes, contentTypeFor(file.path));
-    written.add(file.key);
-    totalBytes += file.bytes.byteLength;
-  }
-
-  // Files the old build had and the new one does not. Left behind, they would be served forever.
-  for (const stale of previous) {
-    if (!written.has(stale.key)) {
-      await objects.delete(stale.key);
-    }
-  }
-
-  const shareTitle = input.title?.trim() || project.name;
-
-  /*
-   * Re-derived on every publish, so a renamed project's link reads correctly next time it ships —
-   * and safe to re-derive precisely because the slug carries no identity: the previous URL still
-   * resolves through the trailing share id, so nobody's pasted link breaks when this changes.
-   */
-  const shareSlug = slugifyForHost(shareTitle);
-
-  await getProjectStore(context).update(project.id, {
-    shareId,
-    shareSlug,
-    shareTitle,
-    shareDescription: input.description?.trim() || undefined,
-    sharedAt: new Date().toISOString(),
-    soloLaunch: input.soloLaunch ?? false,
-
-    // Submitting is a REQUEST. Nothing becomes publicly listed without an admin approving it (§5).
-    galleryStatus: input.submitToGallery ? 'pending' : 'none',
-  });
-
-  logger.info(`Published ${project.id} as ${shareId}: ${planned.length} files, ${totalBytes} bytes`);
-
-  return { shareId, shareSlug, fileCount: planned.length, totalBytes };
+/** The page every visit starts from. */
+function entryDocumentKey(shareId: string): string {
+  return `${buildPrefix(shareId)}/index.html`;
 }
 
 /**
- * Unpublish: the URL stops working, the build is deleted, and the remix seed is forgotten.
- *
- * The share id is NOT released back — it stays on the project (as `sharedAt: undefined`) so that a
- * later re-publish reuses it. Recycling ids would let a stale link land on somebody else's game.
- *
- * 🔴 The SEED goes too (§4.8, §4.5.4b), and that is not housekeeping. The seed is the only source the
- * platform holds, and the sole justification for holding it is that the owner deliberately made this
- * game public. Unpublishing withdraws exactly that. Keeping the seed would mean "make it private
- * again" left our copy of their code sitting in storage — the §4.5.4b promise reduced to a claim.
- *
- * An existing remix is unaffected: a clone has its own seed, under its own project id.
+ * Everything a build writes, decided before anything is written: one bad path, a build over the caps or one
+ * that cannot boot fails the publish and leaves storage as it was.
  */
-export async function unpublish(project: Project, context?: unknown): Promise<void> {
-  if (!project.shareId) {
-    return;
+function planBuild(shareId: string, dist: SerializedFileMap, context?: unknown): PlannedFile[] {
+  const files = Object.entries(withoutSourceMaps(dist)).filter(
+    (entry): entry is [string, BuildFile] => entry[1]?.type === 'file',
+  );
+
+  if (files.length === 0) {
+    throw new UnsafeBuildPathError('the build produced no files');
   }
 
+  assertBuildFits(files, context);
+
+  const repaired = repairBuiltCode(files, shareId);
+  const planned = repaired.map(([path, file]) => ({
+    key: buildObjectKey(shareId, path),
+    bytes: file.isBinary ? base64ToBytes(file.content) : new TextEncoder().encode(file.content),
+    path,
+  }));
+
+  assertBuildBoots(repaired, shareId);
+
+  return planned;
+}
+
+/** What each touched key held before this publish: the bytes, or `null` for a key that was not there. */
+type UndoLog = Map<string, Uint8Array | null>;
+
+function sameBytes(first: Uint8Array, second: Uint8Array): boolean {
+  return Buffer.compare(first, second) === 0;
+}
+
+/**
+ * New files first, then files the old build also has, and the entry page last. Until a file of the old build
+ * is replaced, the old game is complete, so most failures never touch it.
+ */
+function uploadOrder(planned: PlannedFile[], existing: ReadonlySet<string>, shareId: string): PlannedFile[] {
+  const entryKey = entryDocumentKey(shareId);
+  const rank = (file: PlannedFile): number => {
+    if (file.key === entryKey) {
+      return 2;
+    }
+
+    return existing.has(file.key) ? 1 : 0;
+  };
+
+  return [...planned].sort((first, second) => rank(first) - rank(second));
+}
+
+/** Put storage back as the undo log says. Reported, never thrown: the failed publish is the real error. */
+async function undoUpload(objects: ObjectStore, undo: UndoLog, shareId: string, context?: unknown): Promise<void> {
+  for (const [key, before] of undo) {
+    try {
+      await (before ? objects.put(key, before, contentTypeFor(key)) : objects.delete(key));
+    } catch (error) {
+      logger.error(`Could not undo ${key} after a failed publish: ${(error as Error)?.message}`);
+      getMonitor(context).captureException(error, { scope: 'share.publish-undo', tags: { shareId } });
+    }
+  }
+}
+
+/** Files the old build had and the new one does not. The new game is already live, so a failure is only logged. */
+async function deleteStaleFiles(objects: ObjectStore, previous: StoredObject[], written: Set<string>): Promise<void> {
+  for (const stale of previous) {
+    if (written.has(stale.key)) {
+      continue;
+    }
+
+    try {
+      await objects.delete(stale.key);
+    } catch (error) {
+      logger.warn(`Could not delete the replaced file ${stale.key}: ${(error as Error)?.message}`);
+    }
+  }
+}
+
+/**
+ * Put a build at its address and save the record, as one step: when an upload or the save fails, storage goes
+ * back to what it was and the old game keeps playing.
+ */
+async function replaceBuild<T>(
+  input: { shareId: string; planned: PlannedFile[]; saveRecord: () => Promise<T> },
+  context?: unknown,
+): Promise<T> {
+  const { shareId, planned, saveRecord } = input;
   const objects = getObjectStore(context);
+  const previous = await objects.list(buildPrefix(shareId));
+  const existing = new Set(previous.map((object) => object.key));
+  const undo: UndoLog = new Map();
+  let saved: T;
 
-  for (const object of await objects.list(buildPrefix(project.shareId))) {
-    await objects.delete(object.key);
+  try {
+    for (const file of uploadOrder(planned, existing, shareId)) {
+      const before = existing.has(file.key) ? await objects.get(file.key) : null;
+
+      if (before && sameBytes(before, file.bytes)) {
+        continue;
+      }
+
+      // Recorded before the write: a put that fails half way may still have replaced the object.
+      undo.set(file.key, before);
+      await objects.put(file.key, file.bytes, contentTypeFor(file.path));
+    }
+
+    saved = await saveRecord();
+  } catch (error) {
+    await undoUpload(objects, undo, shareId, context);
+    throw error;
   }
 
-  await deleteRemixSeed(project.id, context);
-  await getProjectStore(context).update(project.id, {
-    sharedAt: undefined,
-    galleryStatus: 'none',
-    remixSeedAt: undefined,
+  await deleteStaleFiles(objects, previous, new Set(planned.map((file) => file.key)));
+
+  return saved;
+}
+
+/** The last change to each game, so a publish, a takedown and a delete of one game never interleave. */
+const lastChange = new Map<string, Promise<unknown>>();
+
+async function oneChangeAtATime<T>(shareId: string, work: () => Promise<T>): Promise<T> {
+  const previous = lastChange.get(shareId) ?? Promise.resolve();
+  const result = previous.then(work);
+  const settled = result.catch(() => undefined);
+
+  lastChange.set(shareId, settled);
+
+  try {
+    return await result;
+  } finally {
+    if (lastChange.get(shareId) === settled) {
+      lastChange.delete(shareId);
+    }
+  }
+}
+
+const UNTITLED_GAME = 'Untitled game';
+
+function cleanText(text: string | undefined, maxLength: number): string | undefined {
+  return text?.trim().slice(0, maxLength) || undefined;
+}
+
+/**
+ * The gallery state after the owner changed something a visitor sees.
+ *
+ * Staff approve what they reviewed, so a new build or new words send an approved game back to review. Adding
+ * or removing the repository address does not.
+ */
+function galleryStatusAfter(
+  game: PublishedGame | undefined,
+  change: { submitToGallery?: boolean; contentChanged: boolean },
+): GalleryStatus {
+  if (change.submitToGallery === false) {
+    return 'none';
+  }
+
+  const current = game?.galleryStatus ?? 'none';
+
+  if (current === 'approved') {
+    return change.contentChanged ? 'pending' : 'approved';
+  }
+
+  return change.submitToGallery ? 'pending' : current;
+}
+
+/** The card fields of a publish or an edit, ready to store. */
+function cardAfter(game: PublishedGame | undefined, card: GameCardInput) {
+  const title = cleanText(card.title, MAX_GAME_TITLE_LENGTH) ?? game?.title ?? UNTITLED_GAME;
+
+  return {
+    title,
+    description:
+      card.description === undefined ? game?.description : cleanText(card.description, MAX_GAME_DESCRIPTION_LENGTH),
+
+    /*
+     * Re-derived with the title. Safe, because the slug carries no identity: the previous URL still resolves
+     * through the trailing share id, so nobody's pasted link breaks when this changes.
+     */
+    slug: slugifyForHost(title),
+    repositoryUrl: card.repositoryUrl === undefined ? game?.repositoryUrl : (card.repositoryUrl ?? undefined),
+  };
+}
+
+/**
+ * Publish a build as a new game, or as the next version of one the caller owns.
+ *
+ * Only the build and the card are stored. Updating keeps the share id — the link a user already sent to their
+ * friends must keep working and must show the new version.
+ *
+ * @throws {GameRemovedError} When staff took the game down.
+ */
+export async function publishBuild(input: PublishInput, context?: unknown): Promise<PublishResult> {
+  const shareId = input.game?.shareId ?? generateShareId();
+  const planned = planBuild(shareId, input.dist, context);
+  const buildBytes = planned.reduce((total, file) => total + file.bytes.byteLength, 0);
+  const soloLaunch = input.soloLaunch ?? false;
+  const games = getPublishedGameStore(context);
+
+  const game = await oneChangeAtATime(shareId, async () => {
+    const current = input.game && (await requireLiveGame(shareId, context));
+    const facts = {
+      ...cardAfter(current, input),
+      soloLaunch,
+      buildBytes,
+      galleryStatus: galleryStatusAfter(current, { submitToGallery: input.submitToGallery, contentChanged: true }),
+    };
+
+    return replaceBuild(
+      {
+        shareId,
+        planned,
+        saveRecord: async () =>
+          current
+            ? assertNotRemoved(await games.update(shareId, facts))
+            : games.create({ shareId, userId: input.userId, ...facts }),
+      },
+      context,
+    );
   });
 
-  logger.info(`Unpublished ${project.id} (${project.shareId}) and deleted its remix seed`);
+  logger.info(`Published ${shareId}: ${planned.length} files, ${buildBytes} bytes`);
+
+  return { game, fileCount: planned.length };
+}
+
+/**
+ * Change a game's card without a new build.
+ * @throws {GameRemovedError} When staff took the game down.
+ */
+export async function updateGameCard(
+  game: PublishedGame,
+  card: GameCardInput,
+  context?: unknown,
+): Promise<PublishedGame> {
+  return oneChangeAtATime(game.shareId, async () => {
+    const current = await requireLiveGame(game.shareId, context);
+    const next = cardAfter(current, card);
+    const contentChanged = next.title !== current.title || next.description !== current.description;
+    const galleryStatus = galleryStatusAfter(current, { submitToGallery: card.submitToGallery, contentChanged });
+
+    return assertNotRemoved(await getPublishedGameStore(context).update(game.shareId, { ...next, galleryStatus }));
+  });
+}
+
+/** The game as it is now: it may have changed since the caller read it. */
+async function requireLiveGame(shareId: string, context?: unknown): Promise<PublishedGame> {
+  const current = await getPublishedGameStore(context).get(shareId);
+
+  if (!current) {
+    throw new NotFoundError('That game does not exist.');
+  }
+
+  return assertNotRemoved(current);
+}
+
+/** The store answers `null` for a game it will not change, and a removed one carries `removedAt`. */
+function assertNotRemoved(game: PublishedGame | null): PublishedGame {
+  if (!game || game.removedAt) {
+    throw new GameRemovedError();
+  }
+
+  return game;
+}
+
+async function deleteBuildFiles(shareId: string, context?: unknown): Promise<void> {
+  const objects = getObjectStore(context);
+
+  for (const object of await objects.list(buildPrefix(shareId))) {
+    await objects.delete(object.key);
+  }
+}
+
+/**
+ * The owner takes a game offline: the files go, then the record, and the link never works again.
+ *
+ * A game staff removed keeps its record, so deleting it is not a way to publish it again.
+ */
+export async function takeGameOffline(shareId: string, context?: unknown): Promise<void> {
+  await oneChangeAtATime(shareId, async () => {
+    const games = getPublishedGameStore(context);
+    const game = await games.get(shareId);
+
+    // Files first: the share id is the only way to find them.
+    await deleteBuildFiles(shareId, context);
+
+    if (game && !game.removedAt) {
+      await closeReportsForGame(shareId, context);
+      await games.delete(shareId);
+      logger.info(`${shareId} was taken offline by its owner`);
+    }
+  });
+}
+
+/**
+ * Staff take a game down for good: it stops being served, its files are deleted and its open reports are
+ * closed. The record stays with `removedAt` set, so the owner cannot publish to it again. Safe to repeat.
+ *
+ * The caller checks that this is an admin.
+ * @returns The removed game, or `null` when there is no such game.
+ */
+export async function removeGameByStaff(shareId: string, context?: unknown): Promise<PublishedGame | null> {
+  return oneChangeAtATime(shareId, async () => {
+    // Marked first, unlike the owner's delete: the game must be gone even if a file will not delete.
+    const game = await getPublishedGameStore(context).markRemoved(shareId);
+
+    if (!game) {
+      return null;
+    }
+
+    await deleteBuildFiles(shareId, context);
+    await closeReportsForGame(shareId, context);
+    logger.info(`${shareId} was removed by staff`);
+
+    return game;
+  });
+}
+
+/** Delete every game of an account that is being deleted, staff-removed ones included. */
+export async function deleteGamesOfUser(userId: string, context?: unknown): Promise<number> {
+  const games = getPublishedGameStore(context);
+  const owned = await games.listByOwner(userId);
+
+  for (const { shareId } of owned) {
+    await oneChangeAtATime(shareId, async () => {
+      await deleteBuildFiles(shareId, context);
+      await closeReportsForGame(shareId, context);
+      await games.delete(shareId);
+    });
+  }
+
+  return owned.length;
 }
 
 const CONTENT_TYPES: Record<string, string> = {

@@ -1,5 +1,5 @@
 /**
- * T5/T6 — what tops up the saved copies, and what must never be photographed (SPEC §4.5.4c, §4.12).
+ * T5/T6 — what tops up the undo history, and what must never be photographed (SPEC §4.5.4c, §4.12).
  *
  * T5 is the manual editor save; T6 adds the file-tree mutations (create/delete, file and folder) and the
  * other half that makes them safe — a RESTORE must schedule nothing and capture nothing, or the fix
@@ -28,8 +28,8 @@
  *
  * `~/lib/persistence/refresh-saved-copies` is mocked as a WRAPPER, not a stub: the spy counts the
  * scheduling calls (T5's acceptance) *and* forwards to the real module, so the real 4-second trailing
- * debounce, the real `planTopUp` and the real strict serialize all run. Only the two leaf writers
- * (`createLocalSnapshot`, `writeWorkingCopyFromStore`) and the IndexedDB reads are doubles. Counting
+ * debounce, the real `planTopUp` and the real strict serialize all run. Only the leaf writer
+ * (`createLocalSnapshot`) and the IndexedDB reads are doubles. Counting
  * schedule calls alone would prove nothing about the thing the user cares about, which is how many
  * copies actually get WRITTEN.
  *
@@ -50,7 +50,7 @@
  * at a moment, and a stale one reads as a description of the suite you are looking at.) They are:
  * "schedules exactly
  * one top-up for one editor save", "adds no scheduling call of its own — one per file, no more",
- * "collapses a burst of editor saves into ONE write of both saved copies", "CONTROL — a save after the
+ * "collapses a burst of editor saves into ONE undo point", "CONTROL — a save after the
  * window closes writes again", "writes the whole project, including files the save did not touch", and
  * "CONTROL — the trigger really is wired in workbench.ts". The four that survive are the two
  * save-still-happens CONTROLs, the early-return guard, and the `files.ts` source scan — all of which
@@ -61,7 +61,7 @@
  *
  * Both sides of the suppression were mutated separately, because they fail this suite at DIFFERENT
  * assertions and only the pair proves the whole rule. **1 of 23** named tests fails each time, and it is
- * the same one — "a top-up that comes due DURING a restore writes neither saved copy":
+ * the same one — "a top-up that comes due DURING a restore writes nothing":
  *
  *   - `files.ts` — `restoreFiles` calling `this.#restoreFiles(...)` directly, bypassing
  *     `withRestoreInFlight`: fails at `expect(isRestoreInFlight()).toBe(true)`, i.e. the flag is never
@@ -131,7 +131,6 @@ const createLocalSnapshot = vi.fn(async (_db: unknown, _input: any) => ({ id: 's
 const amendLocalSnapshot = vi.fn(async (_db: unknown, _input: any) => true);
 const listLocalSnapshots = vi.fn(async () => [] as any[]);
 const getCurrentLocalSnapshotId = vi.fn(async () => undefined as string | undefined);
-const writeWorkingCopyFromStore = vi.fn(async (_projectId: string, _seq: number, _messageId?: string) => 'saved');
 
 /** Counts the SCHEDULING calls; the real module still runs behind it (see the header). */
 const scheduleSpy = vi.fn((_reason: string) => {});
@@ -172,10 +171,6 @@ vi.mock('~/lib/persistence/local-snapshots', () => ({
   amendLocalSnapshot: (...args: unknown[]) => amendLocalSnapshot(...(args as [unknown, any])),
   listLocalSnapshots: (...args: unknown[]) => listLocalSnapshots(...(args as [])),
   getCurrentLocalSnapshotId: (...args: unknown[]) => getCurrentLocalSnapshotId(...(args as [])),
-}));
-
-vi.mock('~/lib/persistence/working-copy-writer', () => ({
-  writeWorkingCopyFromStore: (...args: unknown[]) => writeWorkingCopyFromStore(...(args as [string, number, string?])),
 }));
 
 vi.mock('~/lib/persistence/refresh-saved-copies', async (importOriginal) => {
@@ -259,7 +254,6 @@ beforeEach(async () => {
   amendLocalSnapshot.mockResolvedValue(true);
   listLocalSnapshots.mockResolvedValue([]);
   getCurrentLocalSnapshotId.mockResolvedValue(undefined);
-  writeWorkingCopyFromStore.mockResolvedValue('saved');
   disk.clear();
   writeGate = undefined;
   rejectWrites.clear();
@@ -351,11 +345,11 @@ describe('saveAllFiles rides the same trigger', () => {
   });
 
   /*
-   * What the count above is FOR. Three schedule calls must produce ONE write of each saved copy —
-   * every top-up serializes the whole project, so a per-file write would base64 and upload the project
+   * What the count above is FOR. Three schedule calls must produce ONE undo point —
+   * every top-up serializes the whole project, so a per-file write would base64 the project
    * three times for one ⌘⇧S. This runs the real debounce and the real `planTopUp`, not a stub.
    */
-  it('collapses a burst of editor saves into ONE write of both saved copies', async () => {
+  it('collapses a burst of editor saves into ONE undo point', async () => {
     edit(HOME, 'a');
     edit(STYLES, 'b');
     edit(SCRIPT, 'c');
@@ -364,7 +358,6 @@ describe('saveAllFiles rides the same trigger', () => {
     await settle();
 
     expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
-    expect(writeWorkingCopyFromStore).toHaveBeenCalledTimes(1);
   });
 
   /*
@@ -384,7 +377,6 @@ describe('saveAllFiles rides the same trigger', () => {
     await settle();
 
     expect(createLocalSnapshot).toHaveBeenCalledTimes(2);
-    expect(writeWorkingCopyFromStore).toHaveBeenCalledTimes(2);
   });
 
   /*
@@ -413,7 +405,7 @@ describe('saveAllFiles rides the same trigger', () => {
  * checkpoint and that map still contains it. Either way the user's action silently did not happen.
  */
 describe('file-tree mutations schedule a top-up', () => {
-  /* A create is a late write with no other route into either saved copy — `#modifiedFiles` is */
+  /* A create is a late write with no other route into the undo history — `#modifiedFiles` is */
   /* LLM-context bookkeeping, not a dirty flag anything persists from. */
   it('a file created from the tree schedules exactly one top-up', async () => {
     await workbenchStore.createFile(`${WORKDIR}/src/scripts/BoostPad.ts`, 'export class BoostPad {}');
@@ -532,7 +524,6 @@ describe('a restore is never captured as a user checkpoint', () => {
 
     expect(scheduleSpy).not.toHaveBeenCalled();
     expect(createLocalSnapshot).not.toHaveBeenCalled();
-    expect(writeWorkingCopyFromStore).not.toHaveBeenCalled();
   });
 
   /*
@@ -554,7 +545,7 @@ describe('a restore is never captured as a user checkpoint', () => {
    * squarely inside the restore and must write NOTHING — capturing the half-written tree is how a mount
    * appends a checkpoint of itself and how an undo is silently re-undone.
    */
-  it('a top-up that comes due DURING a restore writes neither saved copy', async () => {
+  it('a top-up that comes due DURING a restore writes nothing', async () => {
     await workbenchStore.deleteFile(STYLES);
     expect(scheduleSpy).toHaveBeenCalledTimes(1);
 
@@ -571,7 +562,6 @@ describe('a restore is never captured as a user checkpoint', () => {
 
     expect(createLocalSnapshot).not.toHaveBeenCalled();
     expect(amendLocalSnapshot).not.toHaveBeenCalled();
-    expect(writeWorkingCopyFromStore).not.toHaveBeenCalled();
 
     held.resolve();
     await restoring;
@@ -582,10 +572,10 @@ describe('a restore is never captured as a user checkpoint', () => {
   /*
    * 🔴 THE CONTROL THAT MAKES THE SUPPRESSION A SUPPRESSION AND NOT AN OFF SWITCH. `planTopUp` returns
    * `skip` — terminal, not `defer` — so nothing re-arms itself after a restore; a save immediately
-   * afterwards must still reach both saved copies. Without this, "writes nothing during a restore"
+   * afterwards must still reach the undo history. Without this, "writes nothing during a restore"
    * passes for a flag that is stuck on, which is the silent late-write loss this plan exists to close.
    */
-  it('CONTROL — a save immediately AFTER the restore completes does write both copies', async () => {
+  it('CONTROL — a save immediately AFTER the restore completes does write an undo point', async () => {
     await workbenchStore.restoreFiles(await incomingMap(), { protect: protectNothing });
     await settle();
 
@@ -597,7 +587,6 @@ describe('a restore is never captured as a user checkpoint', () => {
 
     expect(scheduleSpy).toHaveBeenCalledTimes(1);
     expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
-    expect(writeWorkingCopyFromStore).toHaveBeenCalledTimes(1);
   });
 
   /*

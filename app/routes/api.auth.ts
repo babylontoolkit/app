@@ -12,7 +12,7 @@ import { json, type ActionFunctionArgs } from '@remix-run/cloudflare';
 import { createScopedLogger } from '~/utils/logger';
 import { createRequestClient, isSupabaseConfigured } from '~/lib/.server/supabase/client';
 import { errorResponse } from '~/lib/.server/http';
-import { env } from '~/lib/.server/env';
+import { appUrlForRequest } from '~/lib/.server/platform-urls';
 import { getMonitor, FUNNEL_EVENTS } from '~/lib/.server/monitoring';
 import { safeRedirect, passwordProblem } from '~/lib/auth/safe-redirect';
 
@@ -46,7 +46,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
     }>();
 
     const { client, headers } = await createRequestClient(request, context);
-    const appUrl = env(context, 'APP_URL') || new URL(request.url).origin;
+    const appUrl = appUrlForRequest(request, context);
 
     /*
      * The preserved intent, on the ONE hop that can carry it (§4.5.1).

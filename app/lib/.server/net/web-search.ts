@@ -323,7 +323,7 @@ export async function webSearch(
 
   try {
     const results = await provider.search(q, capped);
-    logger.info(`webSearch(${q}) via ${provider.name} → ${results.length} results`);
+    logger.info(`webSearch via ${provider.name} → ${results.length} results`);
 
     return { ok: true, provider: provider.name, billable: provider.billable, results };
   } catch (error) {
@@ -331,7 +331,7 @@ export async function webSearch(
       return { ok: false, error: 'Search timed out.', maybeCharged: true };
     }
 
-    logger.error(`webSearch(${q}) failed: ${error instanceof Error ? error.message : String(error)}`);
+    logger.error(`webSearch failed: ${error instanceof Error ? error.message : String(error)}`);
 
     return { ok: false, error: error instanceof Error ? error.message : 'Search failed.' };
   }

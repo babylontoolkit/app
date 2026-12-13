@@ -1,48 +1,18 @@
 /**
- * Top up BOTH saved copies for files that arrive AFTER a checkpoint (SPEC §4.5.4c, §4.12, §4.16).
+ * Add files that arrive AFTER a checkpoint to this browser's undo history (SPEC §4.12, §4.16).
  *
- * ## The gap this closes
+ * `checkpointProject` writes the undo point when a generation finishes — the right moment for code, and the
+ * wrong one for everything that lands later: a render arrives about 25 seconds after its turn ended, and an
+ * editor save or a file made in the tree can come minutes later. Each is already in the project folder on
+ * disk (the mirror writes every change). But an undo point is restored as the WHOLE truth
+ * (`protectNothing`), so going back to one without the late file would delete it.
  *
- * `checkpointProject` writes the local checkpoint and the server working copy when a generation
- * finishes — the right moment for code, and the wrong moment for everything that lands later:
+ * The undo point gets a new `seq`, because `unsavedWork` is `localSeq > syncedSeq` (`mount-source.ts`) and
+ * a late file really is not in the repository yet. The history stays short by rewriting the previous
+ * top-up (`amendLocalSnapshot`).
  *
- *   - §4.16 media is **async-enqueue**: the tool returns the destination path immediately and the render
- *     lands ~25s after the generation settled and checkpointed;
- *   - a manual editor save can land minutes later, and used to reach NEITHER copy;
- *   - a file created or deleted from the file tree, likewise.
- *
- * So the checkpoint captured `<img src="/assets/generated/hero.jpg">` and not `hero.jpg`. That alone
- * would be a recovery-only defect — but the local checkpoint is restored with `protectNothing` on every
- * ordinary reload (`useChatHistory.ts`, and `decideLiveSandboxIsTruth` can never open the warm-sandbox
- * escape on the shipped providers), and a `protectNothing` restore DELETES what the incoming map does
- * not have. So the late file was not merely un-backed-up: it was actively removed on the next refresh.
- * That is the owner's report — *"they were created and showing, but a refresh LOSES them"*.
- *
- * ## Why this used to write only the SERVER copy, and why that was the bug
- *
- * This module shipped as `refresh-working-copy.ts`: it read the current local checkpoint purely to
- * BORROW its `seq` and then wrote the server copy under it. §4.5.4c invariant 4 says the working copy is
- * *"written on the same trigger as a local checkpoint — one concept, one moment. A second, independent
- * 'when do we save' rule is how two writers end up disagreeing."* This was exactly that second rule, and
- * the two copies duly disagreed: the server one had the images, the local one did not, and the local one
- * is the one that wins on reload (`selectMountSource` branches on the PRESENCE of a local copy, never on
- * freshness — correct, because `seq` is a per-browser counter). The fix is to make the trigger write
- * both, which restores the invariant rather than deviating from it.
- *
- * ## Why the seq MOVES now
- *
- * The old header argued the seq must be reused, because a late asset "is not a new logical state". True
- * of the working copy in isolation, and false once a real checkpoint is written: `unsavedWork` is
- * `localSeq > syncedSeq` (`mount-source.ts`), so folding a late file into the seq the project was
- * already synced at reports *"everything saved"* while a genuinely unpushed file exists. Allocating a
- * new seq makes `unsavedWork` true for free, which is the truthful answer. The history churn that would
- * otherwise cause is bounded by amending (`amendLocalSnapshot`), not by standing still.
- *
- * ## Coalesced, and never mid-stream
- *
- * Every write is the WHOLE project. A creation commissions up to four images that land seconds apart, and
- * a burst of editor saves is worse — hence a trailing debounce, and hence `planTopUp` returning `defer`
- * while the stream is live (serializing mid-generation is what froze the tab, §4.16).
+ * Every write is the whole project, so a burst becomes one write, and `planTopUp` waits while a stream is
+ * live: serializing in the middle of a generation is what froze the tab.
  */
 import { streamingState } from '~/lib/stores/streaming';
 import { isRestoreInFlight } from '~/lib/stores/restore-flag';
@@ -55,9 +25,7 @@ import {
   listLocalSnapshots,
 } from '~/lib/persistence/local-snapshots';
 import { runCheckpointSerialize } from '~/lib/persistence/checkpoint-run';
-import { notifyRecoveryCopySkipped } from '~/lib/persistence/recovery-copy-notice';
 import { planTopUp, type TopUpCurrentSnapshot } from '~/lib/persistence/top-up-plan';
-import { writeWorkingCopyFromStore } from '~/lib/persistence/working-copy-writer';
 import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('saved-copies-refresh');
@@ -111,7 +79,7 @@ async function readCurrentSnapshotFacts(
   };
 }
 
-/** Top up both saved copies. Best-effort; never throws to the caller. */
+/** Write the late files into the undo history. Best effort; never throws to the caller. */
 async function push(reason: string): Promise<void> {
   const pid = projectIdStore.get();
   const database = db;
@@ -193,93 +161,50 @@ async function push(reason: string): Promise<void> {
       return;
     }
 
-    let snapshot: { seq: number; messageId?: string } | undefined;
-
-    if (outcome.kind === 'ok') {
-      try {
-        const append = () =>
-          createLocalSnapshot(database!, {
-            projectId: pid!,
-            files: outcome.files,
-            messageId: plan.messageId,
-            label: TOP_UP_LABEL,
-            kind: 'top-up',
-          });
-
-        if (plan.action === 'amend') {
-          /*
-           * Rewrite the previous top-up rather than adding another one — otherwise a long editing
-           * session pushes twenty auto-saves through the twenty-slot history and evicts every generation
-           * checkpoint §4.12's undo reaches for.
-           *
-           * The store re-asserts the three guards for itself, because this read and that write are not
-           * one transaction. A refusal means the row moved out from under us (a generation landed, or the
-           * user hit undo), and it is not a failure: appending is always safe, so we fall back to it.
-           */
-          const amended = await amendLocalSnapshot(database!, { snapshotId: plan.snapshotId, files: outcome.files });
-
-          snapshot = amended ? { seq: plan.seq, messageId: plan.messageId } : await append();
-        } else {
-          snapshot = await append();
-        }
-
-        /*
-         * A late file is genuinely unpushed. The seq moved, so the mount-time computation
-         * (`mount-source.ts`) will agree on the next reload — this only brings the CURRENT session's
-         * chip into line with it.
-         */
-        unsavedWork.set(true);
-      } catch (error) {
-        /*
-         * `QuotaExceededError` is a real outcome on a 5–10MB map (`local-snapshots.ts`), not an
-         * exceptional one. It must not take the server copy down with it — that copy is the recovery
-         * path for precisely the browser whose storage is full.
-         */
-        logger.warn(`Local top-up checkpoint failed for ${pid} (${reason}): ${(error as Error)?.message}`);
-      }
-    } else {
+    if (outcome.kind !== 'ok') {
       /*
-       * LOUD, and the local checkpoint is left exactly as it was. Writing a lax map instead is the
-       * deletion described above; writing nothing costs one debounce, because the next edit or delivery
-       * schedules another attempt and the next generation's checkpoint writes the whole project anyway.
+       * The undo history is left exactly as it was. Writing a map with files missing would delete them on
+       * the next undo; writing nothing costs one window, because the next edit schedules another try.
        */
       logger.warn(
         `Top-up serialize failed for ${pid} (${reason}): ${outcome.reason} — ${outcome.detail} ` +
           `(${outcome.attempts} attempt(s)); the existing checkpoint is untouched`,
       );
-    }
 
-    /*
-     * The server copy is written under whichever checkpoint it is a top-up OF: the new one when we
-     * managed to write it, the PREVIOUS one otherwise. The fallback is what this module did before it
-     * wrote local checkpoints at all, so a failed local write degrades to the old behaviour rather than
-     * to nothing — and `selectMountSource` never ranks the two by seq (it consults the working copy as a
-     * BOOLEAN), so the copies carrying different seqs cannot mislead a mount.
-     */
-    const target = snapshot ?? current;
-
-    if (!target) {
       return;
     }
 
-    const result = await writeWorkingCopyFromStore(pid!, target.seq, target.messageId);
+    /*
+     * Rewrite the previous top-up rather than adding another one — otherwise a long editing session pushes
+     * twenty auto-saves through the twenty-slot history and evicts every generation checkpoint undo reaches
+     * for. A refusal means the row moved out from under us (a generation landed, or the user pressed undo);
+     * appending is always safe, so we fall back to it.
+     */
+    const isAmended =
+      plan.action === 'amend' &&
+      (await amendLocalSnapshot(database!, { snapshotId: plan.snapshotId, files: outcome.files }));
 
-    if (result === 'saved') {
-      logger.info(`Saved copies topped up for ${pid} at seq ${target.seq} (${reason})`);
-    } else if (result === 'skipped-too-large') {
-      logger.warn(`Working copy top-up skipped for ${pid}: project exceeds the client budget (${reason})`);
-      notifyRecoveryCopySkipped(pid!);
-    } else if (result === 'failed') {
-      logger.warn(`Working copy top-up failed for ${pid} (${reason})`);
+    if (!isAmended) {
+      await createLocalSnapshot(database!, {
+        projectId: pid!,
+        files: outcome.files,
+        messageId: plan.messageId,
+        label: TOP_UP_LABEL,
+        kind: 'top-up',
+      });
     }
+
+    // A late file is not in the repository yet, and the header must say so in this session too.
+    unsavedWork.set(true);
+    logger.info(`Undo history topped up for ${pid} (${reason})`);
   } catch (error) {
-    /* Best-effort by design (`spec/fail-loud.md`): logged with its reason, never surfaced to the user. */
-    logger.warn(`Saved-copy refresh failed for ${pid} (${reason}): ${(error as Error)?.message}`);
+    // A full browser is the usual cause. The files themselves are on disk, so this is logged, not shown.
+    logger.warn(`Undo top-up failed for ${pid} (${reason}): ${(error as Error)?.message}`);
   }
 }
 
 /**
- * Ask for a top-up of both saved copies. Coalesces bursts into one write.
+ * Ask for the late files to be added to the undo history. Coalesces bursts into one write.
  *
  * Fire-and-forget on purpose: callers are delivery and save paths whose own success must not depend on
  * ours.

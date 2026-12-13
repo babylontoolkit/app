@@ -65,8 +65,8 @@ export function decideSandboxStart(facts: SandboxStartFacts): SandboxStartDecisi
   if (facts.existsAtProvider === false) {
     /*
      * Confirmed gone. Creating is correct AND unavoidable — but note what has already been lost: the
-     * files were in that VM. §4.5.4c's working copy is what refills the new one, which is why that
-     * copy stops being a nicety the moment this provider ships.
+     * files in that VM. The project's folder on the user's computer (§4.5.4d) refills the new one; the
+     * server keeps no copy that could.
      */
     return { action: 'create', reason: 'sandbox-gone' };
   }

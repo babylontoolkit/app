@@ -253,7 +253,7 @@ describe('🔴 carriedReferenceIds — append-only, first-seen, truncating', () 
 /**
  * 🔴 THE AGENT REFERENCE IS WRITTEN IN URLs AND WE SERVE IDs (2026-08-08).
  *
- * Measured across `babylontoolkit/agent`: **90 cross-document references in 12 files**, every one
+ * Measured across `codewrxai/agent`: **90 cross-document references in 12 files**, every one
  * phrased as *"Always reference the Babylon Toolkit Component Reference at
  * https://raw.githubusercontent.com/…"*. Those sentences are correct in VS Code, where the model can
  * fetch. Here the document is right there behind `load_reference` under a name the doc never mentions
@@ -267,14 +267,14 @@ describe('load_reference accepts what the DOCS say, not only what our index says
     ['the id from our index', 'racing-system'],
     [
       'the full raw URL, as quoted in a doc',
-      'https://raw.githubusercontent.com/babylontoolkit/agent/main/training/components/13-RacingSystem.md',
+      'https://raw.githubusercontent.com/codewrxai/agent/main/training/components/13-RacingSystem.md',
     ],
     ['the repo-relative path', 'training/components/13-RacingSystem.md'],
     ['the bare filename', '13-RacingSystem.md'],
     ['the filename without its extension', '13-RacingSystem'],
     [
       'a URL with the prose sentence’s full stop attached',
-      'https://raw.githubusercontent.com/babylontoolkit/agent/main/training/components/13-RacingSystem.md.',
+      'https://raw.githubusercontent.com/codewrxai/agent/main/training/components/13-RacingSystem.md.',
     ],
   ];
 
@@ -301,9 +301,7 @@ describe('load_reference accepts what the DOCS say, not only what our index says
 
   it('reads the store with the canonical id, never the spelling the model used', async () => {
     const context = ctx();
-    await run(context)(
-      'https://raw.githubusercontent.com/babylontoolkit/agent/main/training/components/13-RacingSystem.md',
-    );
+    await run(context)('https://raw.githubusercontent.com/codewrxai/agent/main/training/components/13-RacingSystem.md');
 
     expect(reads).toEqual(['racing-system']);
     expect([...context.loaded]).toEqual(['racing-system']);
@@ -343,7 +341,7 @@ describe('an EXCLUDED document explains itself instead of looking broken', () =>
   });
 
   it('recognises an excluded document by the URL the index gave it', async () => {
-    const url = 'https://raw.githubusercontent.com/babylontoolkit/agent/main/references/classic.md';
+    const url = 'https://raw.githubusercontent.com/codewrxai/agent/main/references/classic.md';
 
     expect(await run(ctx())(url)).toMatch(/ESM-only/);
   });

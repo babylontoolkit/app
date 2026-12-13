@@ -20,7 +20,18 @@ import {
 } from '~/lib/agent-workspace/activity';
 import { chatMetadata, description, projectId, repoStatus, useChatHistory } from '~/lib/persistence';
 import { CREATION_CHECKPOINT_LABEL } from '~/lib/persistence/local-snapshots';
-import { ensureFolderForProject, requireProjectsFolderForWorkspace } from '~/lib/local-project';
+import {
+  createFolderForNewProject,
+  detachFolder,
+  ensureFolderForProject,
+  projectFacts,
+  requireProjectsFolderForWorkspace,
+  saveProjectFacts,
+  type NewProjectFolder,
+} from '~/lib/local-project';
+import { allowShorterChat } from '~/lib/persistence/chat-folder';
+import { forgetPromptDraft, keepPromptDraft, readPromptDraft } from '~/lib/chat/prompt-draft';
+import { catchUpCreationPlan, readCreationPhasesCompleted, readGenerationId } from '~/lib/chat/first-build';
 import {
   ApiError,
   createProject,
@@ -32,6 +43,7 @@ import {
 } from '~/lib/persistence/projects';
 import { chatStore, creationTurnStore } from '~/lib/stores/chat';
 import { isCreationTurn } from '~/lib/chat/creation-turn';
+import { companionTurnBody, recordCompanionFromPart } from '~/lib/chat/game-companion';
 import { liveTurnIdentity } from '~/lib/chat/live-turn-identity';
 import {
   managedTurnStatus,
@@ -45,7 +57,7 @@ import { describeTurnOutcome, KEEP_BUILDING_MESSAGE, type TurnOutcome } from '~/
 import { stripOpaqueContent } from '~/lib/context/opaque-files';
 import { applySettlement, canUseTier, sessionStore } from '~/lib/stores/session';
 import { modelTierStore } from '~/lib/stores/settings';
-import { DEFAULT_MODEL, DEFAULT_PROVIDER, PROMPT_COOKIE_KEY, PROVIDER_LIST } from '~/utils/constants';
+import { DEFAULT_MODEL, DEFAULT_PROVIDER, PROVIDER_LIST } from '~/utils/constants';
 import { cubicEasingFn } from '~/utils/easings';
 import { createScopedLogger, renderLogger } from '~/utils/logger';
 import { BaseChat } from './BaseChat';
@@ -71,13 +83,21 @@ import { createSampler } from '~/utils/sampler';
 import { createProjectFromRegistry } from '~/lib/registry/create-project';
 import { requestSignIn } from '~/lib/stores/auth-gate';
 import { rollbackRegisteredProject } from '~/lib/registry/creation-rollback';
-import { onSandboxFailure, SANDBOX_REQUIRES_PROJECT } from '~/lib/sandbox';
-import { asCreationFailure } from '~/lib/registry/creation-errors';
+import { onSandboxFailure } from '~/lib/sandbox';
+import { asCreationFailure, CreationError, describeFolderFailure } from '~/lib/registry/creation-errors';
 import { waitForMountVisible } from '~/lib/registry/mount';
 import { settleAfterCreation } from '~/lib/registry/settle';
 import { awaitStarterRunning, isInstallFinished } from '~/lib/registry/starter-ready';
 import { settleableStatuses, waitForActionsSettled } from '~/lib/runtime/actions-settled';
-import { decideSeed, deriveProjectTitle, findFallbackEntry, isBlankCanvasStart } from '~/lib/registry/match';
+import { decideSeed, deriveProjectTitle, isBlankCanvasStart } from '~/lib/registry/match';
+import {
+  detectPlatformFromFiles,
+  entriesForPlatform,
+  fallbackEntryFor,
+  platformOfEntry,
+} from '~/lib/registry/platforms';
+import { chosenGamePlatformStore } from '~/lib/stores/game-platform';
+import { bridgeCreationRefusal } from '~/lib/stores/bridge-readiness';
 import { compileWizardPrompt, summarizeSelection, type WizardSelection } from '~/lib/registry/wizard';
 import { projectSeedStore, setProjectSeed } from '~/lib/stores/project';
 import {
@@ -90,8 +110,6 @@ import {
 import {
   advanceCreationPlan,
   advanceCreationPlanTo,
-  parseCreationPhasesCompleted,
-  type CreationPhaseId,
   creationPhaseMessage,
   isCreationPlanComplete,
   newCreationPlan,
@@ -157,34 +175,13 @@ function readTurnOutcome(annotations: unknown[] | undefined): TurnOutcome | null
 }
 
 /**
- * The server's id for the generation that just finished, off the same `agentMeta` annotation.
- *
- * Extracted so the repair watch and the creation plan read it through ONE rule. They ask for the same
- * fact for different reasons — a repair must NAME what it repairs, a phase record is the join to what
- * that phase COST — and two inline `annotations.find` copies is the shape of drift this file already
- * carries several notes about.
+ * The first build has used the user's first request, so the folder stops keeping it. A failure costs nothing:
+ * the request is only ever read while the project still owes its first build.
  */
-/**
- * The phases a MANAGED first build completed in its one turn (`agentMeta.creationPhasesCompleted`,
- * managed-agents-engine T9). `null` on the legacy engine (it never writes the field) and on any managed
- * turn that did not finish a first build — so legacy behaviour is byte-identical.
- */
-function readCreationPhasesCompleted(annotations: unknown[] | undefined): CreationPhaseId[] | null {
-  const meta = annotations?.find(
-    (a): a is { type: string; value?: { creationPhasesCompleted?: unknown } } =>
-      Boolean(a) && typeof a === 'object' && (a as { type?: unknown }).type === 'agentMeta',
-  );
-
-  return parseCreationPhasesCompleted(meta?.value?.creationPhasesCompleted);
-}
-
-function readGenerationId(annotations: unknown[] | undefined): string | undefined {
-  const meta = annotations?.find(
-    (a): a is { type: string; value?: { generationId?: string } } =>
-      Boolean(a) && typeof a === 'object' && (a as { type?: unknown }).type === 'agentMeta',
-  );
-
-  return meta?.value?.generationId;
+function forgetFirstRequest(projectId: string): void {
+  saveProjectFacts(projectId, { buildBrief: undefined }).catch((error) => {
+    logger.warn('Could not remove the first request from the project folder', error);
+  });
 }
 
 /**
@@ -276,18 +273,27 @@ const processSampledMessages = createSampler(
     const { messages, initialMessages, isLoading, parseMessages, storeMessageHistory } = options;
     parseMessages(messages, isLoading);
 
-    if (messages.length > initialMessages.length) {
+    // A resumed or retried reply replaces the last message, so a longer list is not the only sign of something new.
+    if (isLoading || messages.length > initialMessages.length) {
       storeMessageHistory(messages).catch((error) => toast.error(error.message));
     }
   },
   50,
 );
 
+/**
+ * How a creation attempt ended: `created` — the project exists; `refused` — declined ON PURPOSE before
+ * anything was made (the bridge gate, a 409 BRIDGE_REQUIRED, a 402, a sign-in, a cancelled projects
+ * folder), so the caller must stop and leave the user on the landing page; `failed` — an unexpected
+ * creation failure, already reported.
+ */
+type StartProjectOutcome = 'created' | 'refused' | 'failed';
+
 interface ChatProps {
   initialMessages: Message[];
   storeMessageHistory: (messages: Message[]) => Promise<void>;
 
-  /** Snapshot the project to the server once a generation has finished (§4.5.5). */
+  /** Save the conversation and take an undo point, once a generation has finished (§4.5.5). */
   checkpointProject: (messageId: string, options?: { label?: string; finalMessage?: Message }) => Promise<void>;
   importChat: (description: string, messages: Message[]) => Promise<void>;
   exportChat: () => void;
@@ -311,11 +317,24 @@ export const ChatImpl = memo(
 
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const [chatStarted, setChatStarted] = useState(initialMessages.length > 0);
+
+    /** The landing page's exit animation in flight, so a refused creation can wait for it before undoing it. */
+    const landingExitRef = useRef<Promise<void> | null>(null);
     const [uploadedFiles, setUploadedFiles] = useState<File[]>([]);
     const [imageDataList, setImageDataList] = useState<string[]>([]);
     const [searchParams, setSearchParams] = useSearchParams();
     const [fakeLoading, setFakeLoading] = useState(false);
     const files = useStore(workbenchStore.files);
+
+    /*
+     * The open project's platform, read from which viewer folder its files carry — for the ThreeJS bridge
+     * note. Null until files are known (an empty map would read as the legacy BabylonJS).
+     */
+    const openProjectPlatform = useMemo(() => {
+      const paths = Object.keys(files);
+
+      return chatStarted && paths.length > 0 ? detectPlatformFromFiles(paths) : null;
+    }, [chatStarted, files]);
 
     /*
      * The map the SERVER sees. Opaque bodies (the 218KB lockfile, the vendor shims) are stripped:
@@ -333,7 +352,7 @@ export const ChatImpl = memo(
       (project) => project.id === supabaseConn.selectedProjectId,
     );
     const supabaseAlert = useStore(workbenchStore.supabaseAlert);
-    const { activeProviders, promptId, contextOptimizationEnabled, useAssetLibrary, toolkitSystems } = useSettings();
+    const { activeProviders, promptId, contextOptimizationEnabled } = useSettings();
     const [llmErrorAlert, setLlmErrorAlert] = useState<LlmErrorAlertType | undefined>(undefined);
 
     /*
@@ -386,20 +405,21 @@ export const ChatImpl = memo(
      * before that id is minted (it is minted at first save) — so on that engine it is minted here and
      * recorded where the save will find it (managed-agents-engine T6).
      */
-    const liveTurnBody = useCallback(
-      () =>
-        withManagedChatId(
-          sessionStore.get().agentEngine,
-          liveTurnIdentity({ projectId: activeProjectId, chatId: activeServerChatId }),
-          () => {
-            const serverChatId = mintServerChatId();
-            chatMetadata.set({ ...chatMetadata.get(), serverChatId });
+    const liveTurnBody = useCallback(() => {
+      const identity = withManagedChatId(
+        sessionStore.get().agentEngine,
+        liveTurnIdentity({ projectId: activeProjectId, chatId: activeServerChatId }),
+        () => {
+          const serverChatId = mintServerChatId();
+          chatMetadata.set({ ...chatMetadata.get(), serverChatId });
 
-            return serverChatId;
-          },
-        ),
-      [activeProjectId, activeServerChatId],
-    );
+          return serverChatId;
+        },
+      );
+
+      // The game's companion project (§4.17), for the same reason: it may have been recorded a moment ago.
+      return { ...identity, ...companionTurnBody(identity.projectId) };
+    }, [activeProjectId, activeServerChatId]);
 
     /*
      * The MODEL TIER (§4.6.1a): the user's stored choice, NARROWED by live eligibility.
@@ -516,12 +536,12 @@ export const ChatImpl = memo(
       /*
        * 🔴 THE ROW IS THE SOURCE, `localStorage` IS THE CACHE (migration 0016).
        *
-       * A project created on another device — or in a browser whose storage was cleared — has no local
-       * mode, and until this existed that meant no handoff card at all. The local read stays FIRST and
-       * synchronous so the common case still paints without a round trip; this only fills a gap, and it
-       * re-checks the project id on arrival because an SPA navigate can land on a different project
-       * while the request is in flight. The row's presence alone means "created, never built" — the
-       * brief it used to carry is retired (owner, 2026-08-08).
+       * A project created in a browser whose storage was cleared has no local mode, and until this existed that
+       * meant no handoff card at all. The local read stays FIRST and synchronous so the common case still
+       * paints without a round trip; this only fills a gap, and it re-checks the project id on arrival because
+       * an SPA navigate can land on a different project while the request is in flight. The row's presence
+       * alone means "created, never built". The user's request is not on it: it is in the project's folder, and
+       * the effect below adds it.
        */
       if (!activeProjectId || local) {
         return;
@@ -529,9 +549,7 @@ export const ChatImpl = memo(
 
       getProject(activeProjectId)
         .then((project) => {
-          const handoff = (
-            project as { creationHandoff?: { userPrompt?: string; plan?: unknown; blankCanvas?: unknown } }
-          ).creationHandoff;
+          const handoff = project.creationHandoff;
 
           if (!handoff || projectId.get() !== activeProjectId || newProjectModeStore.get()) {
             return;
@@ -550,7 +568,7 @@ export const ChatImpl = memo(
            */
           /*
            * 🔴 AND THE BLANK-CANVAS FLAG, or this path re-phases the one project that must never be
-           * phased (owner, 2026-08-14). It shipped carrying `userPrompt` and `plan` only — so a Blank
+           * phased (owner, 2026-08-14). It once shipped without the flag — so a Blank
            * Canvas project opened on a second device, or in a browser whose storage was cleared, came
            * back with the flag missing and built a landing page and artwork nobody asked for.
            *
@@ -564,7 +582,6 @@ export const ChatImpl = memo(
            */
           enterNewProjectMode({
             projectId: activeProjectId,
-            userPrompt: handoff.userPrompt,
             plan: parseCreationPlan(handoff.plan),
             blankCanvas: handoff.blankCanvas === true ? true : undefined,
           });
@@ -573,6 +590,52 @@ export const ChatImpl = memo(
           logger.warn('Could not read the creation handoff for this project', error);
         });
     }, [activeProjectId]);
+
+    const openNewProjectMode = useStore(newProjectModeStore);
+    const firstRequest = useStore(projectFacts)?.buildBrief;
+
+    /* The user's first request is kept in the project's folder, and the folder wins over this browser's copy. */
+    useEffect(() => {
+      const isOpenProject = openNewProjectMode?.projectId && openNewProjectMode.projectId === activeProjectId;
+
+      if (!isOpenProject || !firstRequest || openNewProjectMode.userPrompt === firstRequest) {
+        return;
+      }
+
+      enterNewProjectMode({ ...openNewProjectMode, userPrompt: firstRequest });
+    }, [activeProjectId, firstRequest, openNewProjectMode]);
+
+    /*
+     * A FIRST BUILD THAT ENDED WITH NO TAB OPEN. `onFinish` never ran for it here, so the plan would stay on
+     * the step it had reached when the tab closed. The restored reply says which steps it completed. The server
+     * normally knows already (`recordManagedBuildPhases`); writing it again changes nothing there.
+     */
+    useEffect(() => {
+      const plan = openNewProjectMode?.plan;
+
+      if (!activeProjectId || !plan || openNewProjectMode.projectId !== activeProjectId) {
+        return;
+      }
+
+      const caughtUp = catchUpCreationPlan(plan, initialMessages);
+
+      if (!caughtUp) {
+        return;
+      }
+
+      const isComplete = isCreationPlanComplete(caughtUp);
+
+      if (isComplete) {
+        exitNewProjectMode(activeProjectId);
+        forgetFirstRequest(activeProjectId);
+      } else {
+        updateCreationPlan(activeProjectId, caughtUp);
+      }
+
+      saveCreationHandoff(activeProjectId, isComplete ? null : { plan: caughtUp }).catch((error) => {
+        logger.warn('Could not record the build steps that finished while this tab was closed', error);
+      });
+    }, [activeProjectId, initialMessages, openNewProjectMode]);
 
     const mcpSettings = useMCPStore((state) => state.settings);
 
@@ -691,6 +754,9 @@ export const ChatImpl = memo(
     const phaseRetriesRef = useRef<{ index: number; attempts: number }>({ index: -1, attempts: 0 });
     const retryingPhaseRef = useRef(false);
 
+    /** What the user was typing before this page was loaded. Read once, when the chat is first drawn. */
+    const [initialDraft] = useState(readPromptDraft);
+
     const {
       messages,
       isLoading,
@@ -737,28 +803,13 @@ export const ChatImpl = memo(
         /*
          * Which chat this generation belongs to. Was NEVER SENT: the route read `body.chatId` and the
          * client never supplied it, so every `generations` row recorded `chatId: null` — a 427-credit
-         * generation the audit trail could not attribute to a conversation — and the server had no key
-         * to write a recovery transcript against (`transcript-recovery.ts`).
+         * generation the audit trail could not attribute to a conversation.
          */
         chatId: activeServerChatId,
 
         promptId,
         contextOptimization: contextOptimizationEnabled,
         chatMode,
-
-        /*
-         * The "Use Asset Library" preference (§4.4d, Control Panel → Features, default ON). The
-         * proxy omits the pinned Synty library block when this is false; only an explicit false opts
-         * out, so a stale bundle that never sends the field keeps the shipped default.
-         */
-        useAssetLibrary,
-
-        /*
-         * The "Toolkit systems" preference (§4.4e, Control Panel → Features, default 'auto'). The proxy
-         * pushes an override block only for 'prefer'/'own'; 'auto' — and anything it does not recognise,
-         * including a stale bundle that omits the field — pushes nothing and costs no tokens.
-         */
-        toolkitSystems,
 
         /*
          * The whole file tree was replaced since the last turn (§4.13a — a branch switch, a discard,
@@ -1055,6 +1106,11 @@ export const ChatImpl = memo(
 
               if (complete) {
                 exitNewProjectMode(planProjectId);
+
+                if (planProjectId) {
+                  forgetFirstRequest(planProjectId);
+                }
+
                 armedPhaseRef.current = null;
                 setArmedPhase(null);
                 celebrateBuild();
@@ -1087,6 +1143,11 @@ export const ChatImpl = memo(
 
           if (isCreationPlanComplete(advanced)) {
             exitNewProjectMode(planProjectId);
+
+            if (planProjectId) {
+              forgetFirstRequest(planProjectId);
+            }
+
             armedPhaseRef.current = null;
             setArmedPhase(null);
             creationCompleteRef.current = true;
@@ -1121,8 +1182,8 @@ export const ChatImpl = memo(
          * stopped moving (SPEC §4.5.5: "auto-snapshot after each applied generation").
          *
          * Not inside `storeMessageHistory`: that runs on every mutation of the message array, which
-         * while streaming is several times a second. Uploading a 5.9MB project on each of those ticks
-         * produced 160 checkpoints for a single message and visibly starved the stream the user was
+         * while streaming is several times a second. A copy of a 5.9MB project on each of those ticks
+         * made 160 checkpoints for a single message and visibly starved the stream the user was
          * waiting on.
          */
         // `message` is the FINISHED one — the sampled copy lags it (`final-message.ts`).
@@ -1176,7 +1237,7 @@ export const ChatImpl = memo(
         logger.debug('Finished streaming');
       },
       initialMessages,
-      initialInput: Cookies.get(PROMPT_COOKIE_KEY) || '',
+      initialInput: initialDraft,
     });
 
     /*
@@ -1257,6 +1318,7 @@ export const ChatImpl = memo(
         const next = resumeAction(messages.at(-1)?.role, userText, messages.at(-1)?.id);
 
         if (next.kind === 'reload') {
+          allowShorterChat(activeServerChatId);
           reload({ body: { ...liveTurnBody(), managedResume: true } });
         } else {
           append({ role: 'user', content: next.content }, { body: { ...liveTurnBody(), managedResume: true } });
@@ -1302,6 +1364,7 @@ export const ChatImpl = memo(
         const next = resumeAction(messages.at(-1)?.role, userText, messages.at(-1)?.id);
 
         if (next.kind === 'reload') {
+          allowShorterChat(activeServerChatId);
           reload({ body: { ...liveTurnBody(), managedResume: true } });
         } else {
           append({ role: 'user', content: next.content }, { body: { ...liveTurnBody(), managedResume: true } });
@@ -1515,6 +1578,12 @@ export const ChatImpl = memo(
          */
         if (call.type === 'bridge-consent' || call.type === 'bridge-job') {
           updateBridgeFromPart(part);
+          continue;
+        }
+
+        // The game's companion project, recorded by a bridge job: written into its folder once.
+        if (call.type === 'bridge-companion') {
+          recordCompanionFromPart(part);
           continue;
         }
 
@@ -1741,8 +1810,6 @@ export const ChatImpl = memo(
      * A new chat on an EXISTING project has `activeProjectId` and no mode — premium stays available,
      * because its first message is an edit.
      */
-    const openNewProjectMode = useStore(newProjectModeStore);
-
     useEffect(() => {
       creationTurnStore.set(isCreationTurn({ activeProjectId, messages, newProjectMode: openNewProjectMode }));
     }, [messages, activeProjectId, openNewProjectMode]);
@@ -2041,14 +2108,56 @@ export const ChatImpl = memo(
         return;
       }
 
-      await Promise.all([
-        animate('#examples', { opacity: 0, display: 'none' }, { duration: 0.1 }),
-        animate('#intro', { opacity: 0, flex: 1 }, { duration: 0.2, ease: cubicEasingFn }),
-      ]);
+      const exit = (async () => {
+        await Promise.all([
+          animate('#examples', { opacity: 0, display: 'none' }, { duration: 0.1 }),
+          animate('#intro', { opacity: 0, flex: 1 }, { duration: 0.2, ease: cubicEasingFn }),
+        ]);
 
-      chatStore.setKey('started', true);
+        chatStore.setKey('started', true);
 
-      setChatStarted(true);
+        setChatStarted(true);
+      })();
+
+      landingExitRef.current = exit;
+      await exit;
+    };
+
+    /**
+     * Brings the landing page back after a creation was refused on purpose (the bridge gate, a 409, a 402,
+     * a sign-in, a cancelled folder): nothing was made, so the user stays where they were — the intro, the
+     * examples and the pill — with their typed prompt still in the box. Waits for an exit animation still
+     * in flight, or it would mark the chat started again after this ran.
+     */
+    const returnToLanding = async () => {
+      await landingExitRef.current;
+      landingExitRef.current = null;
+
+      chatStore.setKey('started', false);
+      setChatStarted(false);
+      await restoreLandingElements();
+    };
+
+    /**
+     * Undoes the exit animation's inline styles. React may never have unmounted the intro and the examples
+     * (the started → not-started flip can land in one render), so they would otherwise stay faded out.
+     */
+    const restoreLandingElements = async () => {
+      const restorers: Array<ReturnType<typeof animate>> = [];
+
+      const intro = document.getElementById('intro');
+
+      if (intro) {
+        // `flex` is not animatable (motion warns on a keyword value), so it is set directly; only opacity fades.
+        intro.style.flex = '0 1 auto';
+        restorers.push(animate('#intro', { opacity: 1 }, { duration: 0.2, ease: cubicEasingFn }));
+      }
+
+      if (document.getElementById('examples')) {
+        restorers.push(animate('#examples', { opacity: 1, display: 'flex' }, { duration: 0.1 }));
+      }
+
+      await Promise.all(restorers);
     };
 
     // Helper function to create message parts array from text and images
@@ -2153,9 +2262,39 @@ export const ChatImpl = memo(
        * path passes `inferred`. See `ProjectSeed.seedSource`.
        */
       seedSource?: 'explicit' | 'inferred';
-    }): Promise<boolean> => {
+    }): Promise<StartProjectOutcome> => {
       const { entry, prompt, visiblePrompt, matched, seedSource = 'explicit' } = options;
       const title = prompt ? deriveProjectTitle(prompt, entry.title) : entry.title;
+
+      /*
+       * 🔴 THE GAME PLATFORM IS THE PILL'S, READ ONCE HERE (`game-platform-pill` T5). Every entry path
+       * resolves its entry within it before calling — the cards and the tour list only that platform's
+       * entries, and Path A and the vague offer's "Blank scene" seed its fallback row — so the entry
+       * and the pill agree. Should they ever not (a re-seed from a list loaded before the pill moved),
+       * the ENTRY's platform is the one created: its starter and its scaffolded class must match, and a
+       * BabylonJS genre class copied into a ThreeJS starter would be a broken project.
+       */
+      const chosenPlatform = chosenGamePlatformStore.get();
+      const platform = platformOfEntry(entry);
+
+      if (platform !== chosenPlatform) {
+        logger.warn(`Creating "${entry.id}" on its own platform ${platform}; the pill reads ${chosenPlatform}.`);
+      }
+
+      /*
+       * THE CREATION GATE (validate-desktop-client-bridge T5) — before the projects-folder prompt, the row,
+       * the charge or a single write. A Unity Engine or Unreal Engine game is a build of a companion
+       * project made through the Desktop Client Bridge, so those two are refused (with the reason) while it
+       * cannot; the server refuses the same create with 409 BRIDGE_REQUIRED should this be bypassed.
+       */
+      const bridgeRefusal = await bridgeCreationRefusal(platform);
+
+      if (bridgeRefusal) {
+        setFakeLoading(false);
+        toast.error(bridgeRefusal);
+
+        return 'refused';
+      }
 
       /*
        * 🔴 THE PROJECTS FOLDER IS ASKED FOR HERE — before the project row, before a credit is debited,
@@ -2168,13 +2307,13 @@ export const ChatImpl = memo(
        * sandbox this whole feature exists to get out of.
        *
        * A cancel unwinds like every other creation refusal above it (401, 402, no-sandbox): nothing was
-       * made, so there is nothing to roll back — just stop being busy and report `false`.
+       * made, so there is nothing to roll back — just stop being busy and report `refused`.
        */
       if ((await requireProjectsFolderForWorkspace('create')) === 'cancelled') {
         setFakeLoading(false);
         toast.info('No project was created. You can choose a projects folder any time in Settings.');
 
-        return false;
+        return 'refused';
       }
 
       // ================= PHASE 1 — CREATE THE PROJECT. Nothing below may be skipped or deferred. ====
@@ -2188,27 +2327,29 @@ export const ChatImpl = memo(
        * write the starter INTO until the project exists. Registration used to happen after the mount —
        * correct when the runtime was a tab-local WebContainer that needed nothing, impossible now.
        *
-       * If it fails the outcome depends on the runtime, and both answers are honest:
-       *   - WebContainer: exactly as before — a local-only project, mounted and usable, that says so.
-       *   - a server sandbox: there is nowhere to put the files, so this is a real creation failure and
-       *     is reported as one rather than mounting into whatever VM happened to be connected.
+       * If it fails there is no project, on any runtime (owner, 2026-12-12): a new project needs an active
+       * account that paid for it, and the server serves the private starter only to a registered project.
        */
-      let registeredProjectId: string | undefined;
+      let registeredProjectId: string;
+      let createdAt = new Date().toISOString();
 
       try {
-        const project = await createProject({ name: title, templateId: entry.id });
+        const project = await createProject({ templateId: entry.id, platform });
         registeredProjectId = project.id;
+        createdAt = project.createdAt;
         projectId.set(project.id);
 
+        // The workspace is the new project's from here, so nothing may reach the folder of one opened before it.
+        detachFolder();
+
         /*
-         * 🔴 MINT THE SERVER CHAT ID HERE — before the generation, not at first save (§4.5.4c, §4.6).
+         * 🔴 MINT THE SERVER CHAT ID HERE — before the generation, not at first save (§4.6).
          *
          * It used to be minted by `mintUrlId`, called from `storeMessageHistory` — which runs AFTER
          * the request has already gone out. The AI SDK refreshes its body from committed render
          * state, so a creation sent `chatId: undefined`, and that is the id everything downstream
          * keys on: the `generations` row recorded no chat (a 427-credit generation the audit trail
-         * could not attribute), and `recoverTranscript` returned early because it had no key to
-         * write against.
+         * could not attribute).
          *
          * That left the CREATION turn — the most expensive in the product, measured at 646 credits —
          * as the least protected: no chat id, and no checkpoint yet either, so a crash meant charged,
@@ -2249,13 +2390,8 @@ export const ChatImpl = memo(
         /*
          * 🔴 A REFUSAL IS NOT AN OUTAGE, and the difference decides whether creation may continue.
          *
-         * The fallback below exists for §1.3 principle 0 — an unreachable server must not stop someone
-         * building — and it is correct for a 500 or a dropped connection. But a 402 is the platform
-         * deliberately declining (the flat creation charge, §4.4a): degrading past it hands a user with
-         * no credits a fully working project for free on the WebContainer provider, and tells them the
-         * server was unreachable, which is false. Both halves are wrong, and neither throws.
-         *
-         * So a 402 stops creation on EVERY provider, and it is reported as what it is — the server's own
+         * Both stop the creation, but a 402 is the platform deliberately declining (the flat creation
+         * charge, §4.4a), so it is reported as what it is — the server's own
          * message names the price and the balance, so it is the whole alert rather than a "Details:" tail
          * under a headline blaming infrastructure.
          */
@@ -2286,8 +2422,19 @@ export const ChatImpl = memo(
 
           if (opened) {
             setFakeLoading(false);
-            return false;
+            return 'refused';
           }
+        }
+
+        /*
+         * An unverified account (403) or the server's creation gate (409 BRIDGE_REQUIRED): nothing was made,
+         * and the server's sentence says why.
+         */
+        if (error instanceof ApiError && (error.statusCode === 403 || error.statusCode === 409)) {
+          toast.error(error.message);
+          setFakeLoading(false);
+
+          return 'refused';
         }
 
         if (error instanceof ApiError && error.statusCode === 402) {
@@ -2300,33 +2447,99 @@ export const ChatImpl = memo(
           });
           setFakeLoading(false);
 
-          return false;
+          return 'refused';
         }
 
-        if (SANDBOX_REQUIRES_PROJECT) {
-          const message = 'We could not create your project on the server, so there is no workspace to build in.';
-          toast.error(message);
-          setLlmErrorAlert({
-            type: 'error',
-            title: 'No project was created',
-            description: `${message}\n\nDetails: ${(error as Error).message}`,
-            errorType: 'network',
-          });
-          setFakeLoading(false);
+        const message = 'We could not create your project on the server. Please try again.';
+        toast.error(message);
+        setLlmErrorAlert({
+          type: 'error',
+          title: 'No project was created',
+          description: `${message}\n\nDetails: ${(error as Error).message}`,
+          errorType: 'network',
+        });
+        setFakeLoading(false);
 
-          return false;
-        }
-
-        toast.warn('This project is saved on this device only — we could not reach the server.');
+        return 'failed';
       }
 
+      /*
+       * 🔴 THE USER'S OWN WORDS ARE PERSISTED HERE, BECAUSE NOTHING ELSE PERSISTS THEM.
+       *
+       * They used to live only in the in-memory `projectSeedStore` with the `cachedPrompt` cookie
+       * quietly covering the gap — and that cookie is exactly what made the prompt reappear in the
+       * chat box like leftover state, and what leaked it onto the NEXT visit to the landing page. The
+       * handoff card shows these words and its actions send or edit them, so a reload mid-decision
+       * must not lose the one prompt in the product the user did not just type.
+       *
+       * On the wizard path `prompt` is the COMPILED selections (genre + vibe + mechanics + twist) and
+       * `visiblePrompt` the short summary. With no hidden channel left, the compiled text IS the
+       * carried prompt — the choices the user explicitly made must reach the model, and showing them
+       * on the card is a quotation of an offer they accepted, not machine words in their mouth.
+       */
+      const handoff = {
+        userPrompt:
+          (prompt && visiblePrompt && prompt !== visiblePrompt
+            ? prompt
+            : draftTextForSeed({ prompt, visiblePrompt })) || undefined,
+
+        /*
+         * 🔴 An explicitly chosen Blank Canvas is NOT phased (owner, 2026-08-14) — see
+         * `isBlankCanvasStart`, which needs the seed SOURCE as well as the entry because every typed
+         * prompt lands on that same fallback row. Recorded here, at the one moment both facts are in
+         * hand: `projectSeedStore` is in-memory and gone on reload, and the send that reads this can
+         * happen days later.
+         */
+        ...(isBlankCanvasStart({ isFallbackEntry: Boolean(entry.is_fallback), seedSource })
+          ? { blankCanvas: true as const }
+          : {}),
+      };
+      const { userPrompt, ...serverHandoff } = handoff;
+
+      /*
+       * 🔴 AND ON THE PROJECT ROW, because "created but never built" is a fact about the PROJECT
+       * (migration 0016). Held only in this browser it was a fact about a DEVICE: an unbuilt project
+       * opened elsewhere showed no handoff card. The user's words are left out: they are kept in the
+       * project's folder, below. Sent now, so a project whose tab closes during the creation still offers its
+       * first build when it is opened again. Fire-and-forget: it must not take the creation down.
+       */
+      void saveCreationHandoff(registeredProjectId, serverHandoff).catch((error) => {
+        logger.error('Could not store the creation handoff on the project', error);
+      });
+
+      /*
+       * 🔴 THE PROJECT GETS ITS FOLDER NOW, before a byte of the starter is fetched (§4.5.4d, owner 2026-12-12).
+       *
+       * The credits are taken and the folder is the project's only home, so from this line on a closed tab loses
+       * nothing: the dashboard lists the project by its name, and opening it fetches the same starter again
+       * (`unfinishedFiles`). A folder that cannot be written ends the creation like a starter that never came.
+       */
+      let newFolder: NewProjectFolder | undefined;
       let created: Awaited<ReturnType<typeof createProjectFromRegistry>>;
 
       try {
-        created = await createProjectFromRegistry({ entry, title, projectId: registeredProjectId, seedSource });
+        newFolder = await createFolderForNewProject(registeredProjectId, {
+          name: title,
+          platform,
+          templateId: entry.id,
+          createdAt,
+          buildBrief: userPrompt,
+          unfinishedFiles: { from: 'starter', title },
+        }).catch((folderError: unknown) => {
+          throw new CreationError(describeFolderFailure(folderError));
+        });
+
+        created = await createProjectFromRegistry({
+          entry,
+          title,
+          projectId: registeredProjectId,
+          seedSource,
+          platform,
+          folder: newFolder,
+        });
       } catch (error) {
         /*
-         * The only genuinely fatal outcome: the starter never arrived, or it did not land on disk.
+         * The only genuinely fatal outcome: the starter never arrived, or the project could not be written.
          * There is no project, so there is nothing to salvage and nothing to prompt against.
          *
          * Say WHICH of those it was and what to do about it (`creation-errors.ts`). The message this
@@ -2347,7 +2560,8 @@ export const ChatImpl = memo(
          * Fire-and-forget: it never rejects, and nothing below depends on the row being gone (T3b).
          */
         const orphanId = registeredProjectId;
-        registeredProjectId = undefined;
+
+        void newFolder?.discard();
 
         void rollbackRegisteredProject({
           projectId: orphanId,
@@ -2371,7 +2585,7 @@ export const ChatImpl = memo(
         });
         setFakeLoading(false);
 
-        return false;
+        return 'failed';
       }
 
       const { assistantMessage, className, mustBeVisible } = created;
@@ -2385,7 +2599,14 @@ export const ChatImpl = memo(
         // The rest of the splash's story: the mount-visibility wait below.
         bootProgress.set({ step: 'creating-finalize' });
 
-        setProjectSeed({ entry, className, title, prompt, visiblePrompt, matched, seedSource });
+        /*
+         * The workspace runs, so every change in it is written to the project's folder from here. Not awaited: the
+         * starter is there already, and it is done long before the workspace is shown. A disk that stops taking
+         * files says so, and never makes a created project read as not created.
+         */
+        void ensureFolderForProject(registeredProjectId);
+
+        setProjectSeed({ entry, className, title, prompt, visiblePrompt, matched, seedSource, platform });
 
         /*
          * The project exists and has never been built in — enter New Project mode so the handoff card
@@ -2393,52 +2614,8 @@ export const ChatImpl = memo(
          * back to a project that knows what it is. There is no creation brief anymore (owner,
          * 2026-08-08): the first build turn sends only the user's own words, and the baked system
          * prompt owns the landing/chrome/play-contract rules.
-         *
-         * 🔴 THE USER'S OWN WORDS ARE PERSISTED HERE, BECAUSE NOTHING ELSE PERSISTS THEM.
-         *
-         * They used to live only in the in-memory `projectSeedStore` with the `cachedPrompt` cookie
-         * quietly covering the gap — and that cookie is exactly what made the prompt reappear in the
-         * chat box like leftover state, and what leaked it onto the NEXT visit to the landing page. The
-         * handoff card shows these words and its actions send or edit them, so a reload mid-decision
-         * must not lose the one prompt in the product the user did not just type.
-         *
-         * On the wizard path `prompt` is the COMPILED selections (genre + vibe + mechanics + twist) and
-         * `visiblePrompt` the short summary. With no hidden channel left, the compiled text IS the
-         * carried prompt — the choices the user explicitly made must reach the model, and showing them
-         * on the card is a quotation of an offer they accepted, not machine words in their mouth.
          */
-        const handoff = {
-          userPrompt:
-            (prompt && visiblePrompt && prompt !== visiblePrompt
-              ? prompt
-              : draftTextForSeed({ prompt, visiblePrompt })) || undefined,
-
-          /*
-           * 🔴 An explicitly chosen Blank Canvas is NOT phased (owner, 2026-08-14) — see
-           * `isBlankCanvasStart`, which needs the seed SOURCE as well as the entry because every typed
-           * prompt lands on that same fallback row. Recorded here, at the one moment both facts are in
-           * hand: `projectSeedStore` is in-memory and gone on reload, and the send that reads this can
-           * happen days later on another device.
-           */
-          ...(isBlankCanvasStart({ isFallbackEntry: Boolean(entry.is_fallback), seedSource })
-            ? { blankCanvas: true }
-            : {}),
-        };
-
-        enterNewProjectMode({ projectId: registeredProjectId ?? '', ...handoff });
-
-        /*
-         * 🔴 AND ON THE PROJECT ROW, because "created but never built" is a fact about the PROJECT
-         * (migration 0016). Held only in this browser it was a fact about a DEVICE: an unbuilt project
-         * opened elsewhere showed no handoff card and lost the carried prompt. Fire-and-forget for the
-         * same reason the checkpoint below is: the project exists and runs, and the safety net must not
-         * take it down. An unregistered project has no row to write to.
-         */
-        if (registeredProjectId) {
-          void saveCreationHandoff(registeredProjectId, handoff).catch((error) => {
-            logger.error('Could not store the creation handoff on the project', error);
-          });
-        }
+        enterNewProjectMode({ projectId: registeredProjectId, ...handoff });
 
         /*
          * 🔴 ONE MESSAGE, AND IT IS NOT THE USER'S (owner rule, 2026-07-29 — creation is a clone).
@@ -2600,7 +2777,7 @@ export const ChatImpl = memo(
          * `CreationHandoffCard`, and reach the box only if the user presses Edit or X.
          *
          * `clearDraftPrompt()` still runs, and it is not a leftover: the landing-page draft is still
-         * sitting in the input and in a cookie, plus a debounced write that fires up to a second later
+         * sitting in the input and in this browser's storage, plus a debounced write that fires up to a second later
          * — so clearing it here is the only thing that stops the old text being in the box behind the
          * card.
          */
@@ -2620,52 +2797,23 @@ export const ChatImpl = memo(
          */
 
         /*
-         * 🔴 CHECKPOINT THE FRESH PROJECT — nothing else will (found live, 2026-07-29).
+         * 🔴 CHECKPOINT THE FRESH PROJECT — nothing else will (found live, 2026-07-29), because creation runs no
+         * generation and a checkpoint is otherwise taken at the end of one. Two jobs:
          *
-         * This call does TWO jobs, and for most of its life only one of them was written down.
+         *   1. It saves the conversation, so a project that was created and not built yet has a chat to list.
+         *   2. It is the BASELINE: the stock starter before a single credit of generation has been spent — the
+         *      one state a user can always be returned to, and the anchor "discard my changes" means something
+         *      against.
          *
-         * **The transcript** (why it was added). The server copy of a conversation is written by
-         * `checkpointProject` at the END of a generation, and creation no longer runs one. So a
-         * created-but-not-yet-built project uploaded NOTHING: `/api/chats` returned `[]`, the sidebar
-         * read "No previous conversations" next to an open chat, and the dashboard card said "No chats
-         * yet" — on a device that was looking straight at the project. §4.5.6's rule is that the sidebar
-         * lists the ACCOUNT's chats, so a project created on a laptop simply did not exist on the
-         * desktop until its first build landed. The old flow hid this: creation ended by firing a
-         * generation, and that generation's checkpoint uploaded the transcript as a side effect.
-         * Removing the generation removed the upload with it — a dependency nobody had written down.
-         *
-         * 🔴 **The BASELINE** (why it must keep happening). `checkpointProject` also writes a LOCAL
-         * checkpoint of the files, and here that is the stock starter before a single credit of
-         * generation has been spent — the one state a user can always be returned to, and the anchor
-         * "discard my changes" means something against. That was pure luck: this call was reasoned
-         * about entirely as a transcript fix, so an optimisation that uploaded only the chat would have
-         * deleted the baseline with nothing failing and nothing saying so.
-         *
-         * `CREATION_CHECKPOINT_LABEL` is what makes it non-incidental — it names the row in §4.12's
-         * restore UI (which otherwise names checkpoints after the message they follow, and creation has
-         * no message), and it gives `creation-checkpoint.spec.ts` something to assert that a
-         * `toHaveBeenCalled` on a mock cannot.
-         *
-         * Fire-and-forget with the same posture as the post-generation call: this is the safety net,
-         * and a net that fails must never take the thing it was protecting down with it. It cannot
-         * fail silently — every branch inside `checkpointProject` is loud.
+         * `CREATION_CHECKPOINT_LABEL` names the row in §4.12's restore UI (which otherwise names checkpoints
+         * after the message they follow, and creation has no message). Not awaited, and it cannot fail
+         * silently — every branch inside `checkpointProject` is loud.
          */
         void checkpointProject(setupMessageId, { label: CREATION_CHECKPOINT_LABEL }).catch((error) => {
           logger.error('Could not checkpoint the freshly created project', error);
         });
 
-        /*
-         * 🔴 PUT THE PROJECT ON THE USER'S DISK, from jump street (§4.5.4d, owner 2026-09-15). The
-         * starter is mounted and verified; if this browser has a projects folder, the project gets
-         * `<folder>/Apps/<slug>/` now and every later change is written through. Fire-and-forget with the
-         * same posture as the checkpoint above: the disk is the extra copy, and a disk that cannot be
-         * written (it says so, loudly) must never make a created project read as not created.
-         */
-        if (registeredProjectId) {
-          void ensureFolderForProject(registeredProjectId, title);
-        }
-
-        return true;
+        return 'created';
       } catch (error) {
         /*
          * 🔴 POST-CREATE FAILED, THE PROJECT DID NOT. Returns `true` deliberately — the starter is
@@ -2679,7 +2827,7 @@ export const ChatImpl = memo(
         toast.warn('Your project was created, but the last setup step did not finish. It is safe to keep working.');
         setFakeLoading(false);
 
-        return true;
+        return 'created';
       }
     };
 
@@ -2690,9 +2838,15 @@ export const ChatImpl = memo(
      * refusal, or a post-create failure. A stale phase would leave a full-screen overlay squatting
      * on a usable chat, which is worse than the blank screen it replaces.
      */
-    const startProject = async (options: Parameters<typeof runStartProject>[0]): Promise<boolean> => {
+    const startProject = async (options: Parameters<typeof runStartProject>[0]): Promise<StartProjectOutcome> => {
       try {
-        return await runStartProject(options);
+        const outcome = await runStartProject(options);
+
+        if (outcome === 'refused') {
+          await returnToLanding();
+        }
+
+        return outcome;
       } finally {
         bootProgress.set({ step: 'idle' });
       }
@@ -2763,7 +2917,9 @@ export const ChatImpl = memo(
         return;
       }
 
-      const fallback = findFallbackEntry(registryEntries);
+      /* The blank scene of the pill's platform — the served registry first, the bundled one if it has not loaded. */
+      const platform = chosenGamePlatformStore.get();
+      const fallback = fallbackEntryFor(platform, registryEntries) ?? fallbackEntryFor(platform);
 
       if (!fallback) {
         return;
@@ -2783,35 +2939,31 @@ export const ChatImpl = memo(
       await startProject({ entry, prompt: seed?.prompt });
     };
 
-    /**
-     * Debounced function to cache the prompt in cookies.
-     * Caches the trimmed value of the textarea input after a delay to optimize performance.
-     */
+    /** Keep the draft in this browser once the typing pauses. */
     const debouncedCachePrompt = useCallback(
       debounce((event: React.ChangeEvent<HTMLTextAreaElement>) => {
-        const trimmedValue = event.target.value.trim();
-        Cookies.set(PROMPT_COOKIE_KEY, trimmedValue, { expires: 30 });
+        keepPromptDraft(event.target.value);
       }, 1000),
       [],
     );
 
     /**
      * Forget the draft prompt EVERYWHERE it lives: the pending debounced write (which would
-     * otherwise fire up to 1s AFTER this and resurrect the text), the cookie that seeds
+     * otherwise fire up to 1s AFTER this and resurrect the text), the stored draft that seeds
      * `initialInput` on the next mount, and the controlled input itself. Observed live: `/clear`
      * left "/clear" sitting in the chat box with the slash menu open on the freshly cleared chat —
-     * the SPA remount read the cookie straight back.
+     * the SPA remount read the draft straight back.
      */
     const clearDraftPrompt = () => {
       debouncedCachePrompt.cancel();
-      Cookies.remove(PROMPT_COOKIE_KEY);
+      forgetPromptDraft();
       setInput('');
     };
 
     /**
      * Move the handoff card's text into the chat box (§4.4a).
      *
-     * The ordering hazard — clear first, because the pending debounced cookie write fires up to a
+     * The ordering hazard — clear first, because the pending debounced write fires up to a
      * second LATER and would resurrect the old draft — lives in `applyCreationDraft`, which is why
      * both call sites go through it rather than writing three statements each.
      *
@@ -2836,14 +2988,14 @@ export const ChatImpl = memo(
              * surfaces them. Silently unreachable, and it is the one prompt in the product the user did
              * not just type and cannot retype from memory.
              *
-             * This is NOT the cookie write that was removed from creation. That one fired without the
+             * This is NOT the write that was removed from creation. That one fired without the
              * user asking, which is what leaked one project's prompt onto the next visit to the landing
              * page; this one is the user having taken the text into their box, where the debounced write
              * would have persisted it anyway had they typed it themselves. Written directly rather than
              * debounced: a reload inside the debounce window is exactly the case being fixed.
              */
             handleInputChange({ target: { value } } as React.ChangeEvent<HTMLTextAreaElement>);
-            Cookies.set(PROMPT_COOKIE_KEY, value.trim(), { expires: 30 });
+            keepPromptDraft(value);
           },
           focusDraft: (caret) => {
             /*
@@ -3083,7 +3235,15 @@ export const ChatImpl = memo(
          * straight to a generation is one with nothing in it to act on — and that one is offered the
          * wizard, never forced into it.
          */
-        const decision = decideSeed(finalMessageContent, registryEntries);
+        const decision = decideSeed(
+          finalMessageContent,
+
+          /*
+           * Only the pill's platform's entries, so the fallback a typed prompt lands on is THAT platform's
+           * Blank Canvas. The platform is never inferred from the words — `decideSeed` is unchanged.
+           */
+          entriesForPlatform(registryEntries, chosenGamePlatformStore.get()),
+        );
 
         if (decision.kind === 'vague') {
           setVaguePrompt(finalMessageContent);
@@ -3092,7 +3252,7 @@ export const ChatImpl = memo(
           return;
         }
 
-        const seeded = await startProject({
+        const seeded: StartProjectOutcome = await startProject({
           entry: decision.entry,
           prompt: finalMessageContent,
           matched: decision.kind === 'matched' ? decision.matched : undefined,
@@ -3105,11 +3265,25 @@ export const ChatImpl = memo(
           seedSource: 'inferred',
         });
 
-        if (seeded) {
+        if (seeded === 'created') {
           return;
         }
 
-        // Creation failed — fall through and let the user's message run against an empty workspace.
+        /*
+         * Refused on purpose (the bridge gate, a 409/402, a sign-in, a cancelled folder): nothing was made
+         * and the refusal already said why. STOP — the landing page is back and the typed prompt is put
+         * back in the box (the composer clears it on send). Falling through here sent the prompt to the agent with no project (T5 fix round 1).
+         */
+        if (seeded === 'refused') {
+          setInput(messageContent);
+
+          // Re-cache the draft too: the composer's clear queued an empty one.
+          debouncedCachePrompt({ target: { value: messageContent } } as React.ChangeEvent<HTMLTextAreaElement>);
+
+          return;
+        }
+
+        // Creation failed unexpectedly — fall through and let the user's message run against an empty workspace.
         const userMessageText = `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${finalMessageContent}`;
         const attachments = uploadedFiles.length > 0 ? await filesToAttachments(uploadedFiles) : undefined;
 
@@ -3215,7 +3389,7 @@ export const ChatImpl = memo(
          * words per phase would pay for them again on every turn in an UNCACHED history, forever.
          */
         /*
-         * 🔴 RESUME, NEVER RESTART. A plan already in flight (a reload mid-build, or a device switch)
+         * 🔴 RESUME, NEVER RESTART. A plan already in flight (a reload mid-build)
          * is continued from wherever the ROW says it got to; only a project with no plan starts a new
          * one. `newCreationPlan()` unconditionally here would silently rewind `next` to 0 and re-run
          * every phase the user has already paid for, overwriting files that were correct — the exact
@@ -3239,6 +3413,7 @@ export const ChatImpl = memo(
          */
         if (newProjectMode.projectId && newProjectMode.blankCanvas) {
           exitNewProjectMode(newProjectMode.projectId);
+          forgetFirstRequest(newProjectMode.projectId);
 
           void saveCreationHandoff(newProjectMode.projectId, null).catch((error) => {
             logger.error('Could not clear the creation handoff', error);
@@ -3346,6 +3521,7 @@ export const ChatImpl = memo(
 
       // A failed turn's message is dropped before the retry is posted.
       if (error != null) {
+        allowShorterChat(activeServerChatId);
         setMessages(messages.slice(0, -1));
       }
 
@@ -3518,6 +3694,7 @@ export const ChatImpl = memo(
         supabaseAlert={supabaseAlert}
         clearSupabaseAlert={() => workbenchStore.clearSupabaseAlert()}
         deployAlert={deployAlert}
+        openProjectPlatform={openProjectPlatform}
         clearDeployAlert={() => workbenchStore.clearDeployAlert()}
         llmErrorAlert={llmErrorAlert}
         clearLlmErrorAlert={clearApiErrorAlert}

@@ -2,21 +2,22 @@
  * The Assets tab (SPEC §4.9).
  *
  * Two sections: the STORE catalog (hosted scenes, interactive prefabs, packs — read from
- * `/api/assets/catalog`) and MY UPLOADS for the current project (models/textures/audio, validated and
- * introspected server-side). Uploading a model runs the §4.9 introspection on the server, so the agent
- * learns the asset's real components; the tab just surfaces whether that happened ("components read").
+ * `/api/assets/catalog`) and YOUR UPLOADS for the current project (models/textures/audio).
  *
- * Uploads are read in the browser as base64 and POSTed — the same wire format snapshots and share
- * builds use, so binaries stay byte-faithful. All validation (type, size, quota, structure) is on the
- * server; the client cap here is only a courtesy to reject the obviously-too-big before the round trip.
+ * An upload never leaves the computer: `addAssetToProject` checks the file here and writes it into the open
+ * project, so the list is simply the project's own uploads folder. A model is read for Toolkit components on
+ * the way in, and the tab surfaces whether that happened ("components read").
  */
 import { useEffect, useState } from 'react';
 import { useStore } from '@nanostores/react';
 import { toast } from 'react-toastify';
 import { projectId as projectIdStore } from '~/lib/persistence';
-import { bytesToBase64 } from '~/lib/binary/binary-files';
+import { addAssetToProject, removeUploadedAsset, uploadedAssets } from '~/lib/assets/add-to-project';
 import { introspectStoreAssetUrl } from '~/lib/assets/store-introspect';
-import { addAssetNote } from '~/lib/stores/assetNotes';
+import { MAX_ASSET_FILE_BYTES } from '~/lib/assets/validate';
+import { addAssetNote, assetNotesAtom, hasAssetNote } from '~/lib/stores/assetNotes';
+import { isRestoreInFlight } from '~/lib/stores/restore-flag';
+import { workbenchStore } from '~/lib/stores/workbench';
 
 interface CatalogScene {
   id: string;
@@ -45,20 +46,11 @@ interface Catalog {
   packs: CatalogPack[];
 }
 
-interface UserAsset {
-  id: string;
-  filename: string;
-  kind: string;
-  byteSize: number;
-  hasComponents: boolean;
-}
-
-const CLIENT_MAX_BYTES = 50 * 1024 * 1024;
-
 export function AssetsTab() {
   const activeProjectId = useStore(projectIdStore);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
-  const [assets, setAssets] = useState<UserAsset[]>([]);
+  const assets = uploadedAssets(useStore(workbenchStore.files));
+  const assetNotes = useStore(assetNotesAtom);
   const [uploading, setUploading] = useState(false);
   const [addingId, setAddingId] = useState<string | null>(null);
 
@@ -69,26 +61,18 @@ export function AssetsTab() {
       .catch(() => undefined);
   }, []);
 
-  const loadAssets = () => {
-    if (!activeProjectId) {
-      return;
-    }
-
-    fetch(`/api/projects/${activeProjectId}/assets`)
-      .then((r) => (r.ok ? r.json() : { assets: [] }))
-      .then((data) => setAssets((data as { assets: UserAsset[] }).assets ?? []))
-      .catch(() => undefined);
-  };
-
-  useEffect(loadAssets, [activeProjectId]);
-
   const onUpload = async (file: File) => {
     if (!activeProjectId) {
       toast.error('Open a project first.');
       return;
     }
 
-    if (file.size > CLIENT_MAX_BYTES) {
+    if (isRestoreInFlight()) {
+      toast.error('Your project is still opening. Try again in a moment.');
+      return;
+    }
+
+    if (file.size > MAX_ASSET_FILE_BYTES) {
       toast.error('That file is larger than 50 MB.');
       return;
     }
@@ -96,21 +80,16 @@ export function AssetsTab() {
     setUploading(true);
 
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const response = await fetch(`/api/projects/${activeProjectId}/assets`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename: file.name, base64: bytesToBase64(bytes) }),
-      });
+      const result = await addAssetToProject(file.name, new Uint8Array(await file.arrayBuffer()));
 
-      const data = (await response.json()) as { ok?: boolean; message?: string; asset?: { hasComponents?: boolean } };
-
-      if (response.ok && data.ok) {
-        toast.success(data.asset?.hasComponents ? 'Uploaded — components read for the agent.' : 'Uploaded.');
-        loadAssets();
+      if (result.ok) {
+        const components = result.hasComponents ? ' — components read for the agent' : '';
+        toast.success(`Added to your project at ${result.destPath}${components}.`);
       } else {
-        toast.error(data.message ?? 'Upload failed.');
+        toast.error(result.message);
       }
+    } catch (error) {
+      toast.error(`Could not add the file to your project: ${(error as Error).message}`);
     } finally {
       setUploading(false);
     }
@@ -191,19 +170,11 @@ export function AssetsTab() {
     }
   };
 
-  const onDelete = async (assetId: string) => {
-    if (!activeProjectId) {
-      return;
-    }
-
-    const response = await fetch(`/api/projects/${activeProjectId}/assets`, {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ assetId }),
-    });
-
-    if (response.ok) {
-      loadAssets();
+  const onDelete = async (destPath: string) => {
+    try {
+      await removeUploadedAsset(destPath);
+    } catch (error) {
+      toast.error(`Could not remove the file: ${(error as Error).message}`);
     }
   };
 
@@ -212,7 +183,8 @@ export function AssetsTab() {
       <section>
         <h3 className="text-sm font-semibold text-bolt-elements-textPrimary">Your uploads</h3>
         <p className="text-xs text-bolt-elements-textSecondary mt-0.5">
-          Add your own models (.glb/.gltf), textures, or audio. The agent reads a model's components automatically.
+          Add your own models (.glb/.gltf), textures, or audio. They go straight into your project. The agent reads a
+          model's components automatically.
         </p>
 
         {!activeProjectId ? (
@@ -235,25 +207,27 @@ export function AssetsTab() {
               {assets.length === 0 ? (
                 <div className="text-sm text-bolt-elements-textSecondary">No uploads yet.</div>
               ) : (
-                assets.map((a) => (
+                assets.map((asset) => (
                   <div
-                    key={a.id}
+                    key={asset.destPath}
                     className="flex items-center gap-2 px-3 py-2 rounded-md border border-bolt-elements-borderColor"
                   >
                     <span className="i-ph:file-3d text-bolt-elements-textSecondary" />
-                    <span className="text-sm text-bolt-elements-textPrimary flex-1 truncate">{a.filename}</span>
-                    {a.hasComponents && (
+                    <span className="text-sm text-bolt-elements-textPrimary flex-1 truncate">{asset.filename}</span>
+                    {hasAssetNote(assetNotes, asset.destPath) && (
                       <span className="text-xs px-1.5 py-0.5 rounded bg-green-500/10 text-green-600 dark:text-green-400">
                         components read
                       </span>
                     )}
-                    <span className="text-xs text-bolt-elements-textTertiary">
-                      {(a.byteSize / 1024 / 1024).toFixed(1)} MB
-                    </span>
+                    {asset.byteSize !== undefined && (
+                      <span className="text-xs text-bolt-elements-textTertiary">
+                        {(asset.byteSize / 1024 / 1024).toFixed(1)} MB
+                      </span>
+                    )}
                     <button
                       className="i-ph:trash text-bolt-elements-textTertiary hover:text-red-500"
-                      onClick={() => onDelete(a.id)}
-                      title="Remove"
+                      onClick={() => void onDelete(asset.destPath)}
+                      title="Remove from your project"
                     />
                   </div>
                 ))

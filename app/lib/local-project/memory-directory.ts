@@ -3,8 +3,8 @@
  *
  * 🔴 It performs the destructive half of every operation for real: `createWritable().close()`
  * replaces the bytes and bumps `lastModified`, `removeEntry` deletes, a missing entry throws the DOM's
- * `NotFoundError`. A double that stubs `write` proves nothing about a mirror (the working-copy detach
- * bug survived exactly such a stub — `working-copy-detach.spec.ts`). Not imported by app code.
+ * `NotFoundError`. A double that stubs `write` proves nothing about a mirror (a bug that
+ * detached every binary's bytes survived exactly such a stub). Not imported by app code.
  */
 import type { LocalDirectoryHandle, LocalFileHandle, LocalPermission, LocalWritable } from './types';
 

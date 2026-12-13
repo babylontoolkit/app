@@ -1,36 +1,43 @@
 /**
  * The client half of Share (SPEC §4.8).
  *
- * Publishing is: run `npm run build` in the user's WebContainer (the server NEVER executes user code,
- * §5), read the resulting `dist/` as a byte-faithful `SerializedFileMap`, and POST it to
- * `/api/projects/:id/publish`. The server re-runs the publishing checklist on those exact bytes and,
- * if nothing is blocking, uploads them and mints the share id.
+ * Publishing is: run `npm run build` in the user's sandbox (the server NEVER executes user code, §5), read the
+ * resulting `dist/` as a byte-faithful `SerializedFileMap`, and send it with the game's card. The build is all
+ * that leaves the computer: no project file travels, and source maps are left behind because they carry the
+ * source (`~/lib/share/source-maps`).
  *
  * The build-and-read machinery is the SAME one the deploy buttons use (`useVercelDeploy`) — a `build`
  * action through the artifact runner, then a recursive read of the output directory as bytes. Reusing
  * it is deliberate: the binary-faithfulness (base64 for every image/font/wasm) is already proven there,
  * and a share that shipped corrupted assets would be worse than no share (§4.8).
  *
- * This hook owns only the async flow and its states; the dialog renders them. It surfaces the two
- * non-success outcomes the checklist produces — a blocking refusal (a secret) and warnings the user may
- * accept — so the dialog can show them rather than a generic failure.
+ * This hook owns the async flow; the dialog renders its outcomes. `project-game.ts` owns the tie between the
+ * project's folder and its game.
  */
 import { useState } from 'react';
 import { toast } from 'react-toastify';
-import { useStore } from '@nanostores/react';
 import { sandbox } from '~/lib/sandbox';
 import { workbenchStore } from '~/lib/stores/workbench';
-import { projectId as projectIdStore } from '~/lib/persistence';
 import { path } from '~/utils/path';
 import { bytesToBase64, isBinaryPath } from '~/lib/binary/binary-files';
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
 import type { ActionCallbackData } from '~/lib/runtime/message-parser';
 import type { ChecklistFinding } from '~/types/share';
 import { buildOutputCandidates } from '~/lib/sandbox/build-output';
+import { ActionRunner } from '~/lib/runtime/action-runner';
 import { SHARE_BUILD_COMMAND } from '~/lib/runtime/build-command';
 import { streamingState } from '~/lib/stores/streaming';
 import { decidePublishReadiness } from '~/lib/chat/publish-readiness';
 import { describeBuildFailure } from '~/lib/share/build-failure';
+import {
+  checkRepository,
+  publishGame,
+  PublishedGameError,
+  type GameCardFields,
+} from '~/lib/share/published-games-client';
+import { isSourceMap } from '~/lib/share/source-maps';
+import type { PublishedGameCard } from '~/types/published-game';
+import { rememberProjectGame } from './project-game';
 
 /**
  * A build that failed, carrying the compiler log.
@@ -49,46 +56,46 @@ class BuildFailedError extends Error {
 }
 
 export interface PublishOptions {
-  title?: string;
-  description?: string;
-  submitToGallery?: boolean;
+  projectId: string;
+  card: GameCardFields;
+
+  /** The game to update. Absent = a new game. */
+  game?: PublishedGameCard;
+
+  /** The largest build the server takes, in MB, so an oversized one is refused before it is sent. */
+  maxBuildMb: number;
 
   /** Set once the user has seen and accepted non-blocking warnings. */
   acknowledgeWarnings?: boolean;
 }
 
-/**
- * On `published`, `remixBlockedReason` is set when the game published fine but its source could not be
- * stored — too large, or absent (§4.8). The publish deliberately still succeeds; what changed is that
- * the user is TOLD. It used to be a line in a server log, so a public, playable, permanently
- * un-remixable game looked identical to a healthy one until a stranger clicked Remix and got an empty
- * editor.
- */
 export type ShareOutcome =
   | {
       status: 'published';
-      shareId: string;
+      game: PublishedGameCard;
 
       /**
-       * The public URL, exactly as the server minted it (`shareUrl`, from `SHARE_DOMAIN`). Absolute in
-       * production, a relative `/app/<id>` in local dev — either way a finished string this client
-       * renders and never rebuilds. See `ShareDialog`'s `existingShareUrl` for why it cannot be
-       * computed here.
+       * Set when the game is online but the project's folder could not write down which game it is. The user
+       * must be told: the next publish would make a second game.
        */
-      url?: string;
-      remixBlockedReason?: string;
+      linkProblem?: string;
     }
   | { status: 'blocked'; findings: ChecklistFinding[] }
   | { status: 'needs-acknowledgement'; findings: ChecklistFinding[] }
+
+  /** The repository address was refused. Shown beside its field; nothing was built or sent. */
+  | { status: 'repository-refused'; message: string }
 
   /**
    * `detail` is the build log when the build is what failed — the compiler's own words, which name
    * the file and line. It is ADDITIVE: `message` always stands alone, so a surface that renders only
    * the message is still correct, merely less useful.
    */
-  | { status: 'error'; message: string; detail?: string };
+  | { status: 'error'; message: string; detail?: string; buildFailed?: boolean };
 
-/** Read a built output directory into a byte-faithful SerializedFileMap (the publish route's input). */
+const BYTES_PER_MB = 1024 * 1024;
+
+/** Read a built output directory into a byte-faithful SerializedFileMap, without its source maps. */
 async function readDist(finalBuildPath: string): Promise<SerializedFileMap> {
   const container = await sandbox;
   const files: SerializedFileMap = {};
@@ -103,13 +110,11 @@ async function readDist(finalBuildPath: string): Promise<SerializedFileMap> {
         const bytes = await container.fs.readFile(fullPath);
         const relative = fullPath.replace(finalBuildPath, '').replace(/^\/+/, '');
         const binary = isBinaryPath(fullPath);
+        const content = binary ? bytesToBase64(bytes) : new TextDecoder().decode(bytes);
 
-        files[relative] = {
-          type: 'file',
-          isBinary: binary,
-          content: binary ? bytesToBase64(bytes) : new TextDecoder().decode(bytes),
-          size: bytes.byteLength,
-        };
+        if (!isSourceMap(relative, binary ? undefined : content)) {
+          files[relative] = { type: 'file', isBinary: binary, content, size: bytes.byteLength };
+        }
       } else if (entry.isDirectory()) {
         await walk(fullPath);
       }
@@ -132,22 +137,20 @@ async function readDist(finalBuildPath: string): Promise<SerializedFileMap> {
 async function buildProject(): Promise<string> {
   const artifact = workbenchStore.firstArtifact;
 
-  if (!artifact) {
-    throw new Error('No active project to build.');
-  }
-
+  // A project opened from its folder, with no reply of the agent in the chat, has no runner of its own.
+  const runner = artifact?.runner ?? new ActionRunner(sandbox, () => workbenchStore.boltTerminal);
   const actionId = 'share-build-' + Date.now();
   const actionData: ActionCallbackData = {
     messageId: 'share build',
-    artifactId: artifact.id,
+    artifactId: artifact?.id ?? 'share build',
     actionId,
     action: { type: 'build' as const, content: SHARE_BUILD_COMMAND },
   };
 
-  artifact.runner.addAction(actionData);
-  await artifact.runner.runAction(actionData);
+  runner.addAction(actionData);
+  await runner.runAction(actionData);
 
-  const buildOutput = artifact.runner.buildOutput;
+  const buildOutput = runner.buildOutput;
 
   if (!buildOutput || buildOutput.exitCode !== 0) {
     /*
@@ -180,16 +183,82 @@ async function buildProject(): Promise<string> {
   throw new Error('Could not find the build output directory.');
 }
 
+/** Refuse an oversized build here: sending it only to have it refused could take minutes. */
+function assertFits(dist: SerializedFileMap, maxBuildMb: number): void {
+  const bytes = Object.values(dist).reduce(
+    (total, dirent) => total + (dirent?.type === 'file' ? (dirent.size ?? 0) : 0),
+    0,
+  );
+
+  if (bytes > maxBuildMb * BYTES_PER_MB) {
+    throw new Error(
+      `Your finished game is ${(bytes / BYTES_PER_MB).toFixed(1)} MB. The limit is ${maxBuildMb} MB, so make its ` +
+        'models, textures or audio smaller and try again.',
+    );
+  }
+}
+
+/** The address to publish with: checked before the build, which takes minutes. */
+async function checkedCard({ card, game }: PublishOptions): Promise<GameCardFields> {
+  if (!card.repositoryUrl || card.repositoryUrl === game?.repositoryUrl) {
+    return card;
+  }
+
+  return { ...card, repositoryUrl: await checkRepository(card.repositoryUrl) };
+}
+
+/** Write the game into the project's folder. Returns why it could not, if it could not. */
+async function describeLinkProblem(projectId: string, shareId: string): Promise<string | undefined> {
+  try {
+    await rememberProjectGame(projectId, shareId);
+
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : 'The project folder could not be written.';
+  }
+}
+
+/** Build, send and link. Throws for everything that is not an answer of the checklist. */
+async function buildAndPublish(options: PublishOptions): Promise<ShareOutcome> {
+  const card = await checkedCard(options);
+  const dist = await readDist(await buildProject());
+
+  assertFits(dist, options.maxBuildMb);
+
+  const answer = await publishGame({
+    ...card,
+    dist,
+    shareId: options.game?.shareId,
+    acknowledgeWarnings: options.acknowledgeWarnings,
+  });
+
+  if (answer.status !== 'published') {
+    return answer;
+  }
+
+  return { ...answer, linkProblem: await describeLinkProblem(options.projectId, answer.game.shareId) };
+}
+
+function outcomeOfFailure(error: unknown): ShareOutcome {
+  if (error instanceof PublishedGameError && error.field === 'repositoryUrl') {
+    return { status: 'repository-refused', message: error.message };
+  }
+
+  const buildFailed = error instanceof BuildFailedError;
+
+  return {
+    status: 'error',
+    message: error instanceof Error ? error.message : 'Publishing failed.',
+    detail: buildFailed ? error.detail : undefined,
+    buildFailed,
+  };
+}
+
+/** Publish the open project. `isPublishing` covers the check, the build and the upload. */
 export function useShareGame() {
   const [isPublishing, setIsPublishing] = useState(false);
-  const activeProjectId = useStore(projectIdStore);
 
   const publish = async (options: PublishOptions): Promise<ShareOutcome> => {
-    if (!activeProjectId) {
-      toast.error('Save your project before sharing it.');
-      return { status: 'error', message: 'No active project.' };
-    }
-
     /*
      * Refuse to build while a generation is streaming or file actions are still applying (T17):
      * publishing mid-write ships a half-written game with a green "Build Completed" over it.
@@ -204,86 +273,20 @@ export function useShareGame() {
 
     if (!readiness.ready) {
       toast.warn(readiness.reason);
+
       return { status: 'error', message: readiness.reason ?? 'The project is still being written.' };
     }
 
     setIsPublishing(true);
 
     try {
-      const buildPath = await buildProject();
-      const dist = await readDist(buildPath);
-
-      /*
-       * The SOURCE travels too, so the game can be remixed (§4.8, §4.5.4b).
-       *
-       * Under repo-primary persistence the platform holds no copy of anyone's project, and the owner's
-       * repo is private — so this is the only moment a remixable copy can exist, and this browser is
-       * the only party that has one. Without it, remixing a shared game silently produces an empty
-       * project. The server strips the `.env` family (`buildRemixSeed`) before storing any of it.
-       */
-      const source = await workbenchStore.serializeFiles();
-
-      const response = await fetch(`/api/projects/${activeProjectId}/publish`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dist, source, ...options }),
-      });
-
-      const data = (await response.json()) as {
-        shareId?: string;
-        url?: string;
-        remixable?: boolean;
-        remixBlockedReason?: string;
-        findings?: ChecklistFinding[];
-        needsAcknowledgement?: boolean;
-        message?: string;
-      };
-
-      if (response.status === 201 && data.shareId) {
-        return {
-          status: 'published',
-          shareId: data.shareId,
-          url: data.url,
-          remixBlockedReason: data.remixBlockedReason,
-        };
-      }
-
-      // A secret — a refusal, not a warning (§4.8).
-      if (response.status === 422 && data.findings) {
-        return { status: 'blocked', findings: data.findings };
-      }
-
-      // Debug overlays etc — the user must see them once, then may proceed.
-      if (response.status === 409 && data.needsAcknowledgement) {
-        return { status: 'needs-acknowledgement', findings: data.findings ?? [] };
-      }
-
-      return { status: 'error', message: data.message ?? 'Publishing failed. Please try again.' };
+      return await buildAndPublish(options);
     } catch (error) {
-      return {
-        status: 'error',
-        message: error instanceof Error ? error.message : 'Publishing failed.',
-        detail: error instanceof BuildFailedError ? error.detail : undefined,
-      };
+      return outcomeOfFailure(error);
     } finally {
       setIsPublishing(false);
     }
   };
 
-  const unpublish = async (): Promise<boolean> => {
-    if (!activeProjectId) {
-      return false;
-    }
-
-    setIsPublishing(true);
-
-    try {
-      const response = await fetch(`/api/projects/${activeProjectId}/publish`, { method: 'DELETE' });
-      return response.ok;
-    } finally {
-      setIsPublishing(false);
-    }
-  };
-
-  return { isPublishing, publish, unpublish, canShare: Boolean(activeProjectId) };
+  return { isPublishing, publish };
 }

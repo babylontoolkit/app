@@ -43,7 +43,13 @@ const noRollback = vi.hoisted(() =>
   }),
 );
 
-vi.mock('~/lib/registry/import-project', () => ({ openImportWorkspace, NO_ROLLBACK: noRollback }));
+vi.mock('~/lib/registry/import-project', () => ({
+  openImportWorkspace,
+  NO_ROLLBACK: noRollback,
+
+  // The platform update is best-effort and its own subject (game-platform-pill `project-platform.spec.ts`).
+  recordImportPlatform: vi.fn(async () => 'babylonjs'),
+}));
 
 const clone = vi.hoisted(() => vi.fn());
 
@@ -142,7 +148,7 @@ describe('a clone that fails leaves no orphan behind', () => {
 
     await expect(result.current.gitClone(URL_OK)).rejects.toThrow(/Repository not found/);
 
-    expect(openImportWorkspace).toHaveBeenCalledWith({ name: 'blank-canvas' });
+    expect(openImportWorkspace).toHaveBeenCalledWith(expect.objectContaining({ name: 'blank-canvas' }));
     expect(workspaceRollback).toHaveBeenCalledTimes(1);
   });
 

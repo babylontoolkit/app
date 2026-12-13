@@ -1,7 +1,7 @@
 /**
  * Template mount endpoint (SPEC §4.4).
  *
- *   GET /api/github-template?repo=owner/repo[&fallback=1]  → TemplateFile[]
+ *   GET /api/github-template?repo=owner/repo&projectId=<id>[&fallback=1]  → TemplateFile[]
  *
  * The fetching itself lives in `templates/fetch.ts`; the decision of WHAT to serve lives in
  * `templates/pin.ts`. This route is the wiring between them, and its response header
@@ -13,29 +13,43 @@
  * newer one. Creation therefore has no runtime GitHub dependency, and a bad push to `main` cannot reach
  * users without someone choosing it.
  *
+ * **Only the four game platform starters** (`game-registry.json` `platforms`): any other repo is a 400
+ * before storage or GitHub is touched, and every snapshot is validated against ITS platform's
+ * framework folder — a ThreeTemplate snapshot needs `src/three/`, never `src/babylon/`. Each repo
+ * keeps its own pin, last-known-good copy and auto-pin, because every key below is repo-keyed.
+ *
  * ⚠️ **Verified callers only** (SPEC §5, `spec/spend-holes.md`). `repo` is caller-chosen and the live
  * path spends on the PLATFORM GitHub token and writes up to three objects to our storage per request —
  * so anonymously it was an unbounded zipball-download + S3-write loop on the owner's bill. Its one
  * caller is project creation, which already requires an account.
+ *
+ * 🔴 **And only for a project that paid for it** (owner, 2026-12-12). The starters are private codewrx
+ * repositories, so the caller names a project they own, created from this platform's template. An import or
+ * a remix is free and gets no template; otherwise claiming to be an import would hand it out unpaid.
  */
 import { json } from '@remix-run/cloudflare';
-import { denyUnlessVerified } from '~/lib/.server/http';
+import { errorResponse } from '~/lib/.server/http';
+import { requireVerifiedUser } from '~/lib/.server/supabase/auth';
+import { requireOwnedProject } from '~/lib/.server/projects/ownership';
+import { isTemplateProject } from '~/lib/.server/billing/project-account';
 import { getObjectStore } from '~/lib/.server/storage';
-import { getPlatformConfig } from '~/lib/.server/agent/config';
-import { isTemplatePinningEnabled } from '~/lib/.server/templates/config';
-import { fetchTemplateFiles, resolveGitHubToken, resolveTemplateRef } from '~/lib/.server/templates/fetch';
+import { getTemplateGitHubToken, isTemplatePinningEnabled } from '~/lib/.server/templates/config';
+import { fetchTemplateFiles, resolveTemplateRef } from '~/lib/.server/templates/fetch';
 import { loadLastKnownGood, saveLastKnownGood, validateTemplateFiles } from '~/lib/.server/templates/last-known-good';
 import { decideTemplateSource, loadSnapshot, readPin, saveSnapshot, writePin } from '~/lib/.server/templates/pin';
+import { findPlatformByRepo, LEGACY_GAME_PLATFORM } from '~/lib/registry/platforms';
 
 export async function loader({ request, context }: { request: Request; context: any }) {
-  const denied = await denyUnlessVerified(request, context);
+  let user: Awaited<ReturnType<typeof requireVerifiedUser>>;
 
-  if (denied) {
-    return denied;
+  try {
+    user = await requireVerifiedUser(request, context);
+  } catch (error) {
+    return errorResponse(error);
   }
 
   const url = new URL(request.url);
-  const repo = url.searchParams.get('repo');
+  const requestedRepo = url.searchParams.get('repo');
 
   /**
    * `?fallback=1` — the client detected a broken mount and is asking for the last-known-good snapshot
@@ -44,9 +58,34 @@ export async function loader({ request, context }: { request: Request; context: 
    */
   const preferFallback = url.searchParams.get('fallback') === '1';
 
-  if (!repo) {
+  if (!requestedRepo) {
     return json({ error: 'Repository name is required' }, { status: 400 });
   }
+
+  const platform = findPlatformByRepo(requestedRepo);
+
+  if (!platform) {
+    return json({ error: `${requestedRepo} is not a game platform starter` }, { status: 400 });
+  }
+
+  const projectId = url.searchParams.get('projectId');
+
+  if (!projectId) {
+    return json({ error: 'A project is required to load its starter template' }, { status: 400 });
+  }
+
+  try {
+    const project = await requireOwnedProject(user, projectId, context);
+
+    if (!isTemplateProject(project) || (project.platform ?? LEGACY_GAME_PLATFORM) !== platform.id) {
+      return json({ error: 'This project was not created from that starter template' }, { status: 403 });
+    }
+  } catch (error) {
+    return errorResponse(error);
+  }
+
+  // The table's spelling, so a differently-cased request can never split one repo's pin in two.
+  const repo = platform.starter_repo;
 
   const store = getObjectStore(context);
   const pinningEnabled = isTemplatePinningEnabled(context);
@@ -83,9 +122,7 @@ export async function loader({ request, context }: { request: Request; context: 
   }
 
   try {
-    const githubToken = resolveGitHubToken(
-      getPlatformConfig(context).githubToken || process.env.GITHUB_TOKEN || process.env.VITE_GITHUB_ACCESS_TOKEN,
-    );
+    const githubToken = getTemplateGitHubToken(context);
 
     const resolved = await resolveTemplateRef(repo, undefined, githubToken);
     const files = await fetchTemplateFiles(repo, resolved.sha, { githubToken, context });
@@ -95,7 +132,7 @@ export async function loader({ request, context }: { request: Request; context: 
      * zip, or a missing vendored framework when submodule resolution fails. Treat that exactly like a
      * failed fetch: serve the last-known-good snapshot rather than mounting a dead project.
      */
-    const check = validateTemplateFiles(files);
+    const check = validateTemplateFiles(files, platform);
 
     if (!check.ok) {
       const cached = await loadLastKnownGood(store, repo);

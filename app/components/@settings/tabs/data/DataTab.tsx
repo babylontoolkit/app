@@ -196,6 +196,9 @@ export function DataTab() {
       if (file) {
         handleImportChats(file);
       }
+
+      // The same file can be chosen again after a refusal.
+      event.target.value = '';
     },
     [handleImportChats],
   );
@@ -242,9 +245,9 @@ export function DataTab() {
       <ConfirmationDialog
         isOpen={showDeleteInlineConfirm}
         onClose={() => setShowDeleteInlineConfirm(false)}
-        title="Delete All Chats?"
-        description="This will permanently delete all your chat history. This action cannot be undone."
-        confirmLabel="Delete All"
+        title="Clear Chats From This Browser?"
+        description="This removes the copies of your chats kept in this browser. The chats in your project folders are not deleted."
+        confirmLabel="Clear Chats"
         cancelLabel="Cancel"
         variant="destructive"
         isLoading={isDeleting}
@@ -297,7 +300,7 @@ export function DataTab() {
                     Export All Chats
                   </CardTitle>
                 </div>
-                <CardDescription>Export all your chats to a JSON file.</CardDescription>
+                <CardDescription>Export the chats kept in this browser to a JSON file.</CardDescription>
               </CardHeader>
               <CardFooter>
                 <motion.div whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }} className="w-full">
@@ -398,7 +401,7 @@ export function DataTab() {
                     Import Chats
                   </CardTitle>
                 </div>
-                <CardDescription>Import chats from a JSON file.</CardDescription>
+                <CardDescription>Add chats from a JSON file to the project that is open.</CardDescription>
               </CardHeader>
               <CardFooter>
                 <motion.div whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }} className="w-full">
@@ -436,10 +439,10 @@ export function DataTab() {
                     <div className="i-ph-trash-duotone w-5 h-5" />
                   </motion.div>
                   <CardTitle className="text-lg group-hover:text-bolt-elements-item-contentAccent transition-colors">
-                    Delete All Chats
+                    Clear Chats
                   </CardTitle>
                 </div>
-                <CardDescription>Delete all your chat history.</CardDescription>
+                <CardDescription>Clear the copies in this browser. Your project folders keep theirs.</CardDescription>
               </CardHeader>
               <CardFooter>
                 <motion.div whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }} className="w-full">
@@ -456,10 +459,10 @@ export function DataTab() {
                     {isDeleting ? (
                       <>
                         <div className="i-ph-spinner-gap-bold animate-spin w-4 h-4 mr-2" />
-                        Deleting...
+                        Clearing...
                       </>
                     ) : (
-                      'Delete All'
+                      'Clear Chats'
                     )}
                   </Button>
                 </motion.div>

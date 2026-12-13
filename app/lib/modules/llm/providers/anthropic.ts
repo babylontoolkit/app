@@ -92,6 +92,13 @@ export default class AnthropicProvider extends BaseProvider {
       maxTokenAllowed: 1_000_000,
       maxCompletionTokens: 128_000,
     },
+    {
+      name: 'claude-fable-5-2',
+      label: 'Claude Fable 5.2',
+      provider: 'Anthropic',
+      maxTokenAllowed: 1_000_000,
+      maxCompletionTokens: 128_000,
+    },
   ];
 
   async getDynamicModels(

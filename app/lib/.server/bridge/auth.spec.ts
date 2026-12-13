@@ -49,7 +49,7 @@ describe('requireBridgeDevice', () => {
     await expect(requireBridgeDevice(req(`Bearer ${token}`), {})).rejects.toMatchObject({
       statusCode: 401,
       message:
-        'This computer is not paired with this Game Builder. Copy the install command from the Unity Bridge dialog again.',
+        'This computer is not paired with this Game Builder. Copy the install command from the Desktop Client Bridge dialog again.',
     });
   });
 

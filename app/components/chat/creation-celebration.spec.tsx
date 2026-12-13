@@ -37,6 +37,12 @@ const seams = vi.hoisted(() => ({
   awaitStarterRunning: vi.fn(),
 }));
 
+/* jsdom cannot write to a projects folder, and without one nothing is created. The folder is taken as chosen. */
+vi.mock('~/lib/local-project', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('~/lib/local-project')>()),
+  requireProjectsFolderForWorkspace: async () => 'proceed',
+  createFolderForNewProject: async () => ({}),
+}));
 vi.mock('~/lib/registry/create-project', () => ({
   createProjectFromRegistry: seams.createProjectFromRegistry,
 }));

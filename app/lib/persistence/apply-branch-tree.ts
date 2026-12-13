@@ -5,7 +5,7 @@
  * so they cannot drift into three behaviours. That is not tidiness: `recordAgentWrite`/
  * `#recordRestoredFiles`, `prepareMountedProject`/`mountedThisLoad` and clone/pull are all cases in
  * this codebase where one half of a pair was guarded and the other was not, with a comment asserting
- * they matched. A tree replacement has seven steps that must all happen, and "the pull door forgot
+ * they matched. A tree replacement has six steps that must all happen, and "the pull door forgot
  * step 4" has no symptom.
  *
  * ## The order, and what each step costs when it is skipped
@@ -15,8 +15,7 @@
  *  3. Restore, with `protectForRepoRestore`.
  *  4. Invalidate the per-tree state the replacement made false (T12).
  *  5. Checkpoint the result, `markSynced`, `unsavedWork: false`.
- *  6. Write the server working copy under that checkpoint's seq.
- *  7. Reinstall and restart.
+ *  6. Reinstall and restart.
  *
  * 🔴 **And every one of them sits inside a `try` whose `finally` calls `endBootPhase()` — on the
  * success path, the throw path and the abort path. That `finally` is the entire licence for covering
@@ -26,18 +25,16 @@
  *
  * 🔴 **It must never call `mountProjectFiles`.** Reusing the mount is the obvious-looking refactor and
  * it silently NO-OPS the switch twice over: `mountedThisLoad` short-circuits a project already mounted
- * this page load, and `decideLiveSandboxIsTruth` returns `true` for `local`/`diverged`/`working`, which
+ * this page load, and `decideLiveSandboxIsTruth` returns `true` for `local`/`diverged`, which
  * makes the mount call `refreshFiles()` instead of restoring. The user would press Switch, watch a
  * splash, and end up on the same branch with a different label. A source-level assertion pins this.
  */
-import { toast } from 'react-toastify';
 import { workbenchStore } from '~/lib/stores/workbench';
 import { bootProgress, endBootPhase } from '~/lib/stores/boot-progress';
 import { protectForRepoRestore } from './restore-plan';
 import { runCheckpointSerialize } from './checkpoint-run';
 import { waitForWorkbenchActionsSettled } from './workbench-settle';
 import { createLocalSnapshot, markSynced } from './local-snapshots';
-import { writeWorkingCopyFromStore } from './working-copy-writer';
 import { markTreeReplaced } from './tree-replacement-signal';
 import { unsavedWork } from './useChatHistory';
 import { repoStatus } from './repo-status';
@@ -53,7 +50,7 @@ export interface ApplyBranchTreeInput {
   /** The tree to write. Already normalised at the fetch boundary (`normalizeRepoFileMap`). */
   files: SerializedFileMap;
 
-  /** The branch these files came from — narrated, and stamped on the working copy (T17). */
+  /** The branch these files came from, for what the user reads while it happens. */
   branch: string;
 
   /** Which door this is. Decides the phase and the checkpoint's label; nothing else. */
@@ -69,9 +66,6 @@ export type ApplyBranchTreeResult =
 
       /** The seq of the BEFORE checkpoint — what an undo restores. Absent when there is no `db`. */
       undoSeq?: number;
-
-      /** True when the project is over budget and only the LOCAL copy was written (edge case 12). */
-      serverCopySkipped: boolean;
     }
   | { ok: false; reason: string };
 
@@ -241,76 +235,29 @@ export async function applyBranchTree(input: ApplyBranchTreeInput): Promise<Appl
     workbenchStore.clearDeletedPaths();
 
     /*
-     * 🔴 STEP 5 — the full post-mount triple, exactly as `mountFromRepo` performs it.
+     * 🔴 STEP 5 — the new tree becomes a checkpoint, and that checkpoint is marked synced.
      *
      * Skipping `markSynced` leaves `localSeq > syncedSeq`, so the chip reports unsaved work on a tree
      * that is byte-identical to the branch it was just read from — the one message guaranteed to make
      * a user press the destructive button a second time.
      */
-    let seq: number | undefined;
-
     if (db) {
-      const landed = await createLocalSnapshot(db, {
-        projectId,
-        files,
-        label: landedLabelFor(operation, branch),
-      });
-      seq = landed.seq;
-
+      await createLocalSnapshot(db, { projectId, files, label: landedLabelFor(operation, branch) });
       await markSynced(db, projectId);
     }
 
     unsavedWork.set(false);
 
     /*
-     * 🔴 STEP 6 — `writeWorkingCopyFromStore`, NOT `refreshSavedCopiesSoon`.
-     *
-     * That helper is the TOP-UP mechanism: it writes a `kind: 'top-up'` checkpoint labelled "Unsaved
-     * changes" and ends with `unsavedWork.set(true)` — contradicting step 5 one line above it, on a
-     * tree that has nothing unsaved. §4.5.4c invariant 4 says every trigger writes BOTH copies; it
-     * does not say "call the top-up helper".
-     *
-     * An over-budget project keeps its LOCAL checkpoint and skips only the server copy — and SAYS so,
-     * because a recovery capability that is quietly off is the degraded-capability-reports-ON failure
-     * (`spec/fail-loud.md` rule 2).
+     * Only a SWITCH changes the branch. Discard and pull pass a DISPLAY name here, which can be a phrase
+     * like "the linked branch", and every branch comparison reads this field.
      */
-    let serverCopySkipped = false;
-
-    if (seq !== undefined) {
-      /*
-       * ⚠️ THE BRANCH STAMP, AND ONLY ON A SWITCH.
-       *
-       * `writeWorkingCopyFromStore` reads the stamp from `repoStatus` (§4.13a T17, so no writer can
-       * forget it), and after a SWITCH that store has not yet been refreshed from the server — so a
-       * copy written at this instant would carry the branch the user just left. A copy stamped with
-       * the wrong branch is worse than an unstamped one: `workingCopyRanks` would refuse a copy that
-       * is in fact correct, silently turning crash recovery off.
-       *
-       * 🔴 A DISCARD AND A PULL CHANGE NO BRANCH, so they must not touch it. That is not a
-       * micro-optimisation — those two doors accept a DISPLAY string for `branch` and fall back to
-       * human sentences when the name is unknown ("the linked branch", "your repository"). Writing
-       * one of those into `repoStatus` would put a sentence into the field the working-copy stamp and
-       * every branch comparison read, i.e. a machine field holding prose. Narrow (a complete §4.5.4b
-       * link tuple should always give a real name) and exactly the kind of narrow that is true until
-       * it is not.
-       */
-      if (operation === 'switch') {
-        repoStatus.set({ ...(repoStatus.get() ?? { linked: true }), branch });
-      }
-
-      const written = await writeWorkingCopyFromStore(projectId, seq);
-      serverCopySkipped = written === 'skipped-too-large';
-
-      if (serverCopySkipped) {
-        toast.warn(
-          'This project is too large for crash recovery on our servers. Your local checkpoints still ' +
-            'cover it, and committing to your repository is unaffected.',
-        );
-      }
+    if (operation === 'switch') {
+      repoStatus.set({ ...(repoStatus.get() ?? { linked: true }), branch });
     }
 
     /*
-     * 🔴 STEP 8 (emitted here, before the install, so a failed install cannot lose it) — tell the
+     * 🔴 Before the install, so a failed install cannot lose it: tell the
      * §4.2.8 request invariant that this tree replacement was DELIBERATE.
      *
      * INV-3(b) flags a manifest that shrinks sharply within one chat, which is precisely the shape of
@@ -321,7 +268,7 @@ export async function applyBranchTree(input: ApplyBranchTreeInput): Promise<Appl
     markTreeReplaced(projectId);
 
     /*
-     * 🔴 STEP 7 — reinstall and restart, AWAITED, via the entry point built for exactly this
+     * 🔴 STEP 6 — reinstall and restart, AWAITED, via the entry point built for exactly this
      * (`ensureRunnableNow`). The mount's `ensureRunnableOnce` resolves immediately by design, so
      * calling it here would take the splash down at the moment the 30 seconds begins — passing every
      * test while destroying the reason the install is unconditional in the first place.
@@ -386,7 +333,7 @@ export async function applyBranchTree(input: ApplyBranchTreeInput): Promise<Appl
       logger.error(`Could not reload the preview after ${operation} on ${branch}`, error);
     }
 
-    return { ok: true, undoSeq, serverCopySkipped };
+    return { ok: true, undoSeq };
   } catch (error) {
     /*
      * 🔴 A FAILURE UNCOVERS AND HANDS THE CALLER A SENTENCE — it does NOT call `reportBootFailure`,

@@ -5,19 +5,18 @@ import { useStore } from '@nanostores/react';
 import { generateId, type JSONValue, type Message } from 'ai';
 import { withFinalMessage } from './final-message';
 import { toast } from 'react-toastify';
-import { notifyRecoveryCopySkipped } from '~/lib/persistence/recovery-copy-notice';
 import { workbenchStore } from '~/lib/stores/workbench';
-import { withRestoreInFlight } from '~/lib/stores/restore-flag';
+import { isRestoreInFlight, withRestoreInFlight } from '~/lib/stores/restore-flag';
 import { bootProgress, endBootPhase, importTailActive, reportBootFailure } from '~/lib/stores/boot-progress';
 import {
   bootForProject,
-  bootedProjectId,
   describeSandboxFailure,
   runtimeSupportsNativeAddons,
   SANDBOX_OUTLIVES_SESSION,
   SANDBOX_REQUIRES_PROJECT,
 } from '~/lib/sandbox';
 import { readSandboxIdentity, writeSandboxIdentity } from '~/lib/sandbox/identity';
+import { NPM_LOCKFILE, removeLossyLockfile } from '~/lib/sandbox/honest-lockfile';
 import { logStore } from '~/lib/stores/logs'; // Import logStore
 import {
   getAll,
@@ -26,8 +25,6 @@ import {
   getUrlId,
   openDatabase,
   setMessages,
-  duplicateChat,
-  createChatFromMessages,
   getSnapshot,
   setSnapshot,
   type IChatMetadata,
@@ -39,21 +36,21 @@ import { streamingState } from '~/lib/stores/streaming';
 import { detectProjectCommands, createCommandActionsString } from '~/utils/projectCommands';
 import type { ContextAnnotation } from '~/types/context';
 import { localViewer, localViewerStore, ownsLocalRecord } from './local-owner';
+import { getRepoStatus, isServerChatId, mintServerChatId, saveProjectToRepo } from './projects';
 import {
-  getRepoStatus,
-  isServerChatId,
-  listAllChats,
-  listChats,
-  loadMessages,
-  loadWorkingCopy,
-  mintServerChatId,
-  pullFromRepo,
-  readRemixSeed,
-  saveMessages,
-  saveProjectToRepo,
-  saveWorkingCopy,
-} from './projects';
-import { withinWorkingCopyBudget } from './working-copy-size';
+  allowShorterChat,
+  findProjectOfChat,
+  flushChatSaves,
+  openChat,
+  saveChatToFolder,
+  type OpenedChat,
+} from './chat-folder';
+import { storeImportedChat } from './chat-import';
+import type { ProjectFolder } from '~/lib/local-project/fsa-store';
+import { readProjectData } from '~/lib/local-project/project-data';
+import { UnfinishableProjectError } from '~/lib/local-project/project-files';
+import type { LocalChat } from '~/lib/local-project/project-format';
+import { recoverMissedReply } from './missed-reply';
 import {
   createLocalSnapshot,
   getLocalSyncState,
@@ -61,19 +58,25 @@ import {
   readCurrentLocalSnapshot,
   type LocalSyncState,
 } from './local-snapshots';
-import { decideLiveSandboxIsTruth, selectMountSource, workingCopyRanks, type MountSource } from './mount-source';
+import { decideLiveSandboxIsTruth, selectMountSource, type MountSource } from './mount-source';
 import { repoStatus } from './repo-status';
 import { detectUnappliedTurn, resolvedUnappliedTurn } from './unapplied-turn';
 import { applyTranscriptArtifact } from './apply-artifact';
-import { protectForRepoRestore, protectNothing } from './restore-plan';
-import { hasRestorableHistory, markAsTranscript } from './transcript';
+import { protectNothing } from './restore-plan';
+import { hasRestorableHistory, markAsTranscript, storableMessages } from './transcript';
 import { devScriptFromManifest, findManifest } from './dependencies';
 import { ensureProjectRunnable, type EnsureRunnableOutcome } from './ensure-runnable';
-import { onRunnableStep, sharedRunnableRun, type RunnableStep } from './runnable-run';
+import { isRunnableRunInFlight, onRunnableStep, sharedRunnableRun, type RunnableStep } from './runnable-run';
+import {
+  isPackageCommandRunning,
+  setActiveRecovery,
+  watchDevServer,
+  type DevServerRecovery,
+} from './dev-server-recovery';
 import { awaitRunningPreview } from './port-settle';
 import { awaitShellAttached } from './shell-attach';
 import { SaveQueue, saveState } from './save-queue';
-import { takePendingProjectMount, hasPendingProjectMount, setPendingRemix } from './pending-remix';
+import { takePendingProjectMount, hasPendingProjectMount } from './pending-remix';
 import { setPendingImport, takePendingImport } from './pending-import';
 import {
   settleAfterCreation,
@@ -89,6 +92,7 @@ import { slugForChat } from './chat-slug';
 import {
   attachFolder,
   ensureFolderForProject,
+  isProjectOnDisk,
   openFolderForProject,
   ProjectsFolderDeclinedError,
   readFolderForMount,
@@ -112,7 +116,7 @@ export interface ChatHistoryItem {
    *
    * IndexedDB is per-browser-profile and sign-out does not clear it, so without this two people on one
    * computer read each other's conversations. Optional because records written before it existed carry
-   * none — `planAdoption` attributes those from the server's own chat list rather than by guessing.
+   * none — `planAdoption` attributes those from the chats in the user's own project folders, never by guessing.
    */
   ownerId?: string;
 }
@@ -129,9 +133,8 @@ export const chatMetadata = atom<IChatMetadata | undefined>(undefined);
  * The server-side project this chat is building (§4.5.5).
  *
  * `undefined` for a chat that has no project yet (a fresh page, or an upstream blank/import flow that
- * has not created one). Everything that talks to the server keys off this: the agent route's ownership
- * check, checkpoints, and the message history. It is persisted in the chat's IndexedDB metadata, which
- * is what lets a reload find its way back to the project.
+ * has not created one). Everything about the project keys off this: the agent route's ownership check, its
+ * folder, its checkpoints and its conversations.
  */
 export const projectId = atom<string | undefined>(undefined);
 
@@ -190,24 +193,21 @@ function startImportTail(): void {
 }
 
 /**
- * Whether the project currently on screen has work that exists only in this browser (§4.5.4b).
+ * Whether the project on screen has work that the user's repository does not have (§4.5.4b).
  *
- * Read by the LINKED/UNLINKED indicator, the nudges, and the beforeunload warning. An atom rather than
- * a fetch, because those three must agree with each other and with what just happened, without three
- * independent round-trips racing.
+ * An atom rather than a fetch, so every control that shows it agrees with what just happened.
  */
 export const unsavedWork = atom<boolean>(false);
 
 /**
  * The project's repo link, as of the last time we looked. `undefined` = not loaded yet.
  *
- * ⚠️ RE-EXPORTED, not declared here — it lives in `repo-status.ts` so `projects.ts` can read it too
- * without an import cycle. See that module: while it was declared here, the branch stamp on the
- * working copy was silently absent on the most frequent writer in the product.
+ * ⚠️ RE-EXPORTED, not declared here — it lives in `repo-status.ts` so modules this one imports can read
+ * it too without an import cycle.
  */
 export { repoStatus };
 
-/** The repo moved AND this browser has unsaved work. The user must choose (§4.13) — we never merge. */
+/** The repo moved AND this project has changes it does not have. The user must choose (§4.13) — we never merge. */
 export const mountDivergence = atom<{ projectId: string; remoteHead: string } | undefined>(undefined);
 
 /**
@@ -219,18 +219,6 @@ export const mountDivergence = atom<{ projectId: string; remoteHead: string } | 
  * (§4.12), and the two are indistinguishable (`unapplied-turn.ts`).
  */
 export const unappliedTurn = atom<{ projectId: string; message: Message } | undefined>(undefined);
-
-/**
- * Did the latest checkpoint reach the server's recovery copy? (§4.5.4c)
- *
- * Drives the beforeunload warning, which must fire only when work would genuinely be LOST. The upload
- * is best-effort — offline, or the project past the size cap — so this is the difference between "not
- * in your repository yet" (safe, common, must not nag) and "this browser has the only copy".
- *
- * Starts `false`: before the first successful upload nothing is recoverable, and the safe default for
- * a question about data loss is the pessimistic one.
- */
-export const workingCopySafe = atom<boolean>(false);
 
 /**
  * One "checkpoints are failing" toast per project per session (T17c). The logger still records every
@@ -307,17 +295,6 @@ async function checkUnappliedTurn(pid: string): Promise<void> {
 }
 
 /**
- * How many things the user has made in this project — the nudge MILESTONE counter (§4.5.4b).
- *
- * §4.5.4b forbids a timed nudge, so this is the only clock the nudges get: the user's own progress. It
- * counts checkpoints rather than generations exactly (a pull or a restore also checkpoints), and that
- * imprecision is fine and deliberate — it drives chrome, never a decision about anyone's files. It is
- * seeded on mount from the local checkpoint seq, which is monotonic and survives the 20-checkpoint
- * trim, so a long-lived project's milestones do not silently stop at the trim boundary.
- */
-export const generationCount = atom<number>(0);
-
-/**
  * Put a project's files on screen (§4.5.4b) — from this browser, or from the user's repo.
  *
  * This is the "load from GitHub seamlessly" half. It does no deciding of its own: it gathers the three
@@ -330,7 +307,6 @@ export const generationCount = atom<number>(0);
  *   - `local`     — mount this browser's current checkpoint. No network.
  *   - `repo`      — fetch the linked repo and mount it. This is the new-device path: clear your
  *                   storage, open the project, and the game comes back from your repository.
- *   - `seed`      — read the one-time remix copy and adopt it as the first local checkpoint.
  *   - `diverged`  — mount LOCAL (it is the unsaved side) and raise the two-button choice. Mounting the
  *                   repo here would destroy the very work that caused the divergence.
  *   - `empty`     — nothing to mount. A brand-new project before its first generation.
@@ -376,13 +352,17 @@ type MountOptions = Record<string, never>;
  * the splash started covering mounts properly, which is how it was found: the surface came down at the
  * end of the first mount and went straight back up for the second, one flash apart.
  *
- * Only SUCCESSES are recorded, so a failed mount is fully retryable — which is what the failure
- * surface's "Try again" runs. Per page load, never persisted: a reload must always re-mount.
+ * Only a SUCCESS is recorded, so a failed mount is fully retryable — which is what the failure surface's
+ * "Try again" runs. Per page load, never persisted: a reload must always re-mount.
+ *
+ * ONE project, not a list of them: the tab has one workspace, and opening a second project replaces the
+ * first one's files in it. Remembering both would skip the mount on the way back, and leave the second
+ * project's files under the first one's name.
  */
-const mountedThisLoad = new Set<string>();
+let mountedThisLoad: string | undefined;
 
 function mountProjectFiles(pid: string, opts: MountOptions = {}): Promise<void> {
-  if (mountedThisLoad.has(pid)) {
+  if (mountedThisLoad === pid) {
     logger.debug(`Project ${pid} is already mounted in this page load — skipping a duplicate mount.`);
 
     /*
@@ -423,14 +403,17 @@ function mountFilesNow(pid: string, opts: MountOptions): Promise<void> {
    * 🔴 THE WHOLE MOUNT IS "A RESTORE IS IN FLIGHT", not just the `restoreFiles` call inside it.
    *
    * `FilesStore.restoreFiles` marks itself, which covers five of the six branches — but the branch that
-   * restores NOTHING (no local checkpoint, no working copy, no seed) never calls it, and that is exactly
+   * restores NOTHING (no folder, no local checkpoint, no repository) never calls it, and that is exactly
    * the branch where the WATCHER is the map's only writer, filling the tree asynchronously an RTT at a
    * time. A top-up debounced from before the navigation would land in the middle of that and checkpoint
    * a partially-filled project — which a later `protectNothing` restore then treats as the whole truth.
    * The settle window has the same property for the same reason, so the mark covers it too.
    */
-  return mountInFlight(pid, () =>
-    withRestoreInFlight(() =>
+  return mountInFlight(pid, () => {
+    // From the first file on, the workspace no longer holds what was mounted before.
+    mountedThisLoad = undefined;
+
+    return withRestoreInFlight(() =>
       doMountProjectFiles(pid, opts)
         /*
          * 🔴 THE MOUNT RESOLVING IS NOT THE WORKSPACE BEING FULL, and the boot surface belongs to the
@@ -439,8 +422,8 @@ function mountFilesNow(pid: string, opts: MountOptions): Promise<void> {
          *
          * Which branch of `doMountProjectFiles` ran decides how much of the map is filled when it
          * returns, and only one of them fills it completely. `refreshFiles` walks the tree itself; a
-         * restore writes through synchronously — but the branch that restores NOTHING (no local
-         * checkpoint, no working copy, no seed) leaves the WATCHER as the map's only writer, and the
+         * restore writes through synchronously — but the branch that restores NOTHING (no folder, no
+         * local checkpoint, no repository) leaves the WATCHER as the map's only writer, and the
          * watcher is buffered and asynchronous, an RTT per file on a server provider. So `ready` flipped,
          * `ChatImpl` mounted the workbench, and ~88 files arrived into a file tree the user was already
          * looking at. Exactly what the splash exists to prevent, and it varied by branch — which is why
@@ -453,16 +436,23 @@ function mountFilesNow(pid: string, opts: MountOptions): Promise<void> {
          */
         .then(async () => {
           /* Recorded here — inside the success path, before the settle — so only a real mount counts. */
-          mountedThisLoad.add(pid);
+          mountedThisLoad = pid;
 
           await settleWorkspaceFiles(MOUNT_SETTLE_OPTIONS, 'settling');
 
           /*
-           * A project opened from a checkpoint, the repo, a seed or a recovery copy gets its folder on
-           * disk NOW if the user has a projects folder (§4.5.4d) — a no-op when the mount came from the
-           * disk (already attached) or when no folder is connected. Never fails the open.
+           * A project opened from this browser's checkpoint gets its folder NOW, under the name its chats know it
+           * by (§4.5.4d). One that came from the disk is attached already. Without a folder it does not open.
            */
-          await ensureFolderForProject(pid);
+          if (!isProjectOnDisk(pid)) {
+            await ensureFolderForProject(pid, await readNameFromBrowser(pid));
+          }
+
+          if (!isProjectOnDisk(pid)) {
+            // Forgotten again, so "Try again" mounts it from the start.
+            mountedThisLoad = undefined;
+            throw new Error('This project was not opened, because its folder could not be made on your computer.');
+          }
 
           /*
            * 🔴 EVERY mount ends here, whatever branch filled the files and whoever asked for it. There is
@@ -472,8 +462,8 @@ function mountFilesNow(pid: string, opts: MountOptions): Promise<void> {
            */
           await ensureRunnableOnce(pid);
         }),
-    ).finally(endBootPhase),
-  );
+    ).finally(endBootPhase);
+  });
 }
 
 /**
@@ -546,6 +536,17 @@ function handleOpenFailure(pid: string, error: unknown, onUsable: () => void, re
 
   const failure = describeSandboxFailure(error);
 
+  // A project never opens without its folder: there would be nothing on screen, or work that is kept nowhere.
+  if (!failure && !isProjectOnDisk(pid)) {
+    logger.error(`Project ${pid} was not opened`, error);
+    reportBootFailure(
+      { message: (error as Error).message, retryable: !(error instanceof UnfinishableProjectError) },
+      retry,
+    );
+
+    return;
+  }
+
   if (!failure) {
     logger.warn(`Could not load project ${pid}: ${(error as Error)?.message}`);
     onUsable();
@@ -572,35 +573,25 @@ async function doMountProjectFiles(pid: string, _opts: MountOptions = {}): Promi
   lastMount = undefined;
   restoredTranscript = undefined;
 
+  /*
+   * The project's folder first: it holds the files, and the repository link that `getRepoStatus` asks about.
+   * May hold the mount on the boot screen's permission button — a browser re-grants folder access only inside a
+   * click.
+   */
+  const diskFolder = await openFolderForProject(pid);
+
+  if (diskFolder) {
+    await completeProjectFolder(pid, diskFolder);
+  }
+
+  bootProgress.set({ step: 'sandbox' });
+
   const [status, sync] = await Promise.all([
     getRepoStatus(pid),
     db ? getLocalSyncState(db, pid) : Promise.resolve({} as LocalSyncState),
   ]);
 
   repoStatus.set(status);
-
-  /*
-   * Seed the milestone counter (§4.5.4b). `localSeq` is monotonic and unaffected by the checkpoint
-   * trim, so a project reopened after twenty generations resumes counting where it was rather than
-   * restarting its nudges from zero.
-   */
-  generationCount.set(sync.localSeq === undefined ? 0 : sync.localSeq + 1);
-
-  /*
-   * The recovery copy (§4.5.4c), fetched ONLY when this browser has nothing of its own.
-   *
-   * Two reasons for the condition. It is the only case the decision can use it in (a local checkpoint
-   * always wins — the seqs are per-browser and not comparable), and the copy is the whole project, so
-   * fetching it to answer "does one exist?" on every mount would download megabytes to discard them.
-   * Fetched as the object rather than a probe, so the mount below needs no second request.
-   */
-  const working = sync.localSeq === undefined ? await loadWorkingCopy(pid) : null;
-
-  /*
-   * The project's folder on the user's disk (§4.5.4d), if this browser has one. May hold the mount on
-   * the boot screen's permission button — a browser re-grants folder access only inside a click.
-   */
-  const diskFolder = await openFolderForProject(pid);
 
   const decision = selectMountSource({
     linked: status.linked,
@@ -611,36 +602,9 @@ async function doMountProjectFiles(pid: string, _opts: MountOptions = {}): Promi
     remoteHead: status.remoteHead,
     localSeq: sync.localSeq,
     syncedSeq: sync.syncedSeq,
-    hasServerSeed: undefined,
-    hasWorkingCopy: Boolean(working),
-
-    /*
-     * The branch stamp (§4.13a T17). `working.branch` is absent on any copy written before the field
-     * existed, and that stays UNKNOWN — never a match — so old copies behave exactly as they did.
-     */
-    workingCopyBranch: working?.branch,
-    linkedBranch: status.branch,
   });
 
   logger.info(`Mounting project ${pid} from: ${decision.source}`);
-
-  /*
-   * 🔴 A DEGRADED CAPABILITY REPORTS OFF, AND SAYS SO (`spec/fail-loud.md` rule 2).
-   *
-   * If a recovery copy exists but its branch stamp disagrees with the project's, it was not used. That
-   * is the right call — restoring it would replace the user's files with another branch's — but a
-   * recovery that silently does not happen is indistinguishable from one that was never available,
-   * which is the whole failure class this rule is written against. Logged rather than toasted: it is
-   * reachable only on a fresh browser with an unreachable remote, and the user in that state is
-   * already being shown an empty project, which is the honest outcome.
-   */
-  if (working) {
-    const verdict = workingCopyRanks({ workingCopyBranch: working.branch, linkedBranch: status.branch });
-
-    if (!verdict.ranks) {
-      logger.warn(`Recovery copy for ${pid} was not used: ${verdict.reason}`);
-    }
-  }
 
   /*
    * 🔴 THE BOOT IS PER PROJECT, AND THIS IS WHERE THE PROJECT ID FINALLY EXISTS.
@@ -685,9 +649,9 @@ async function doMountProjectFiles(pid: string, _opts: MountOptions = {}): Promi
   }
 
   /*
-   * 🔴 A LIVE PERSISTENT SANDBOX OUTRANKS EVERY CLIENT-HELD COPY (`spec/sandbox-codesandbox.md` §1:
-   * the working copy is a recovery buffer, never the primary wake mechanism). The decision itself is
-   * pure and exhaustively tested — see `decideLiveSandboxIsTruth`, which documents why each of its
+   * 🔴 A LIVE PERSISTENT SANDBOX OUTRANKS THIS BROWSER'S CHECKPOINT (`spec/sandbox-codesandbox.md` §1).
+   * The decision itself is pure and
+   * exhaustively tested — see `decideLiveSandboxIsTruth`, which documents why each of its
    * three conditions is load-bearing and what each wrong answer destroys. When it opens, the store
    * fills FROM the sandbox and the copies stay what they are: recovery for the day it comes back
    * CLEAN or gone.
@@ -714,25 +678,11 @@ async function doMountProjectFiles(pid: string, _opts: MountOptions = {}): Promi
      * Carry the checkpoint's messageId even though its FILES were not used: it names the last turn
      * this project is known to contain, and the sandbox is at least that new. Dropping it makes
      * `checkUnappliedTurn` read "unknown turn" as "not the last one" and re-offer the §4.5.4c apply
-     * dialog forever — the exact loop the working-copy branch's comment warns about.
+     * dialog forever.
      */
-    const local = decision.source !== 'working' && db ? await readCurrentLocalSnapshot(db, pid) : undefined;
-    lastMount = { source: decision.source, messageId: local?.messageId ?? working?.messageId };
-
-    /*
-     * Spelled out per source rather than leaning on the enclosing `if` to narrow `decision`: the gate
-     * is a pure function now (`decideLiveSandboxIsTruth`), so TypeScript can no longer see that this
-     * branch means local/diverged/working — and `unsavedWork` exists only on `local`.
-     */
-    unsavedWork.set(
-      decision.source === 'working' ||
-        decision.source === 'diverged' ||
-        (decision.source === 'local' && decision.unsavedWork),
-    );
-
-    if (decision.source === 'diverged') {
-      mountDivergence.set({ projectId: pid, remoteHead: decision.remoteHead });
-    }
+    const local = db ? await readCurrentLocalSnapshot(db, pid) : undefined;
+    lastMount = { source: 'local', messageId: local?.messageId };
+    unsavedWork.set(true);
 
     return;
   }
@@ -746,7 +696,7 @@ async function doMountProjectFiles(pid: string, _opts: MountOptions = {}): Promi
      *
      * The local checkpoint written here is what §4.12 undo steps back to after an external edit, and
      * it carries the previous checkpoint's `messageId` so `checkUnappliedTurn` still knows which turn
-     * the project contains (the working-copy branch's lesson: an unknown turn re-asks forever).
+     * the project contains (an unknown turn would be asked about on every open).
      */
     bootProgress.set({ step: 'files' });
 
@@ -779,130 +729,68 @@ async function doMountProjectFiles(pid: string, _opts: MountOptions = {}): Promi
     return;
   }
 
-  if (decision.source === 'local' || decision.source === 'diverged') {
+  if (decision.source === 'local') {
     const local = db ? await readCurrentLocalSnapshot(db, pid) : undefined;
 
-    if (local) {
-      /*
-       * A local checkpoint is the whole truth (it serialized the entire store), so `protectNothing`:
-       * a file it does not have is one the project does not have. Without this the mount is an
-       * overlay, and a file deleted before the checkpoint would come back from the template mount.
-       */
-      await workbenchStore.restoreFiles(local.files, {
-        protect: protectNothing,
-        onProgress: (done, total) => bootProgress.set({ step: 'files', done, total }),
-      });
+    if (!local || Object.keys(local.files).length === 0) {
+      throw new Error(PROJECT_NOT_IN_FOLDER_MESSAGE);
     }
 
-    lastMount = { source: decision.source, messageId: local?.messageId };
-    unsavedWork.set(decision.source === 'diverged' || decision.unsavedWork);
-
-    if (decision.source === 'diverged') {
-      mountDivergence.set({ projectId: pid, remoteHead: decision.remoteHead });
-    }
-
-    return;
-  }
-
-  if (decision.source === 'working') {
     /*
-     * Recovering work that exists NOWHERE else (§4.5.4c) — a tab crash, cleared site data, or a new
-     * device on an unlinked project. Without this the user got an empty editor for a project they had
-     * built and, in the measured case, already paid 427 credits for.
-     *
-     * `protectForRepoRestore`, NOT `protectNothing`: `saveWorkingCopy` strips the `.env` family before
-     * upload, so this map's silence about those files means "never sent", not "deleted". Treating it as
-     * the whole truth would wipe the user's API keys — the one thing here with no other copy, and the
-     * exact bug §4.5.4b deviation 7 records for the repo path.
+     * A local checkpoint is the whole truth (it serialized the entire store), so `protectNothing`:
+     * a file it does not have is one the project does not have. Without this the mount is an
+     * overlay, and a file deleted before the checkpoint would come back from the template mount.
      */
-    await workbenchStore.restoreFiles(working!.files, {
-      protect: protectForRepoRestore,
+    await workbenchStore.restoreFiles(local.files, {
+      protect: protectNothing,
       onProgress: (done, total) => bootProgress.set({ step: 'files', done, total }),
     });
 
-    if (db) {
-      /*
-       * Make it this browser's checkpoint too, so undo works and the next mount reads locally.
-       *
-       * 🔴 It MUST carry the working copy's `messageId`. Without it this snapshot said "I do not know
-       * which turn I contain", every later mount read that as "not the last one", and the §4.5.4c
-       * dialog re-asked forever — the recovery itself was what made the question permanent.
-       */
-      await createLocalSnapshot(db, {
-        projectId: pid,
-        files: working!.files,
-        messageId: working!.messageId,
-        label: 'Recovered',
-      });
-    }
-
-    /*
-     * Honest: recovered work has NOT been pushed anywhere the user controls. Saying otherwise would
-     * silence the very nudges that exist to stop this happening again.
-     */
+    lastMount = { source: 'local', messageId: local.messageId };
     unsavedWork.set(true);
 
-    lastMount = { source: 'working', messageId: working!.messageId };
-    toast.success('Recovered your project from the last checkpoint.');
-
     return;
   }
 
-  if (decision.source === 'repo') {
-    lastMount = { source: 'repo' };
-    await mountFromRepo(pid);
-
-    return;
-  }
-
-  if (decision.source === 'empty') {
-    /*
-     * `empty` for a LINKED project is not necessarily nothing — it can be a remix seed we did not know
-     * about, since `hasServerSeed` needs a round-trip we do not make on the common path. Trying the
-     * seed here costs one request on a path that had nothing to show anyway.
-     */
-    lastMount = { source: 'empty' };
-    await mountFromSeed(pid);
-
-    return;
-  }
-
-  lastMount = { source: 'empty' };
-  await mountFromSeed(pid);
+  throw new Error(PROJECT_NOT_IN_FOLDER_MESSAGE);
 }
 
-/**
- * Fetch the linked repo and put it on screen.
- *
- * The pulled files become this browser's first checkpoint AND are marked as synced — they came FROM
- * the repo, so they are by definition saved. Skipping the mark would make a freshly-opened project
- * claim unsaved work it does not have, and nag the user to save what they just downloaded.
- */
-async function mountFromRepo(pid: string): Promise<void> {
-  const { files, message } = await pullFromRepo(pid);
+const PROJECT_NOT_IN_FOLDER_MESSAGE =
+  'This project was not opened, because it is not in your projects folder on this computer.';
 
-  if (!files) {
-    // LOUD: this is the path where the repo is the only copy, so failing quietly means an empty screen.
-    toast.error(message ?? 'Could not load this project from its repository.');
+/**
+ * Finish the files of a project whose tab closed while it was being created or imported (`finish-project.ts`).
+ * Before anything reads the folder: a mounted folder is the whole project, and what it lacks would be deleted.
+ * @throws When the missing files cannot be had. The project is not opened then, and its folder stays as it is.
+ */
+async function completeProjectFolder(pid: string, folder: ProjectFolder): Promise<void> {
+  // Damaged details are reported when the folder is attached, and the files are fine: they open as they are.
+  const facts = await readProjectData(folder).catch(() => undefined);
+
+  if (!facts?.unfinishedFiles) {
     return;
   }
 
-  /*
-   * `protectForRepoRestore`: the repo is authoritative about everything EXCEPT the `.env` family and
-   * `.npmrc`, which `isSecretPath` kept out of every push — so their absence from the tree says
-   * nothing, and deleting them would destroy the user's keys, the one thing here with no other copy.
-   */
-  await workbenchStore.restoreFiles(files, {
-    protect: protectForRepoRestore,
+  bootProgress.set({ step: 'files' });
+
+  // Loaded only when it is needed: it brings the whole creation path with it.
+  const { finishProjectFiles } = await import('~/lib/registry/finish-project');
+
+  await finishProjectFiles({
+    folder,
+    facts,
+    browserCopy: db ? await readCurrentLocalSnapshot(db, pid) : undefined,
     onProgress: (done, total) => bootProgress.set({ step: 'files', done, total }),
   });
+}
 
-  if (db) {
-    await createLocalSnapshot(db, { projectId: pid, files, label: 'Loaded from repository' });
-    await markSynced(db, pid);
-  }
+/** What this browser's chats call the project, for one that has files here and no folder. */
+async function readNameFromBrowser(pid: string): Promise<string | undefined> {
+  const chats = db ? await getAll(db) : [];
 
-  unsavedWork.set(false);
+  return chats
+    .filter((chat) => chat.metadata?.projectId === pid && chat.description && ownsLocalRecord(chat, localViewer()))
+    .sort((left, right) => left.timestamp.localeCompare(right.timestamp))[0]?.description;
 }
 
 /**
@@ -937,7 +825,7 @@ async function mountFromRepo(pid: string): Promise<void> {
 function runProjectRunnable(
   pid: string,
   emit: (step: RunnableStep) => void,
-  options: { restart?: boolean } = {},
+  options: { restart?: boolean; quiet?: boolean } = {},
 ): Promise<EnsureRunnableOutcome> {
   /**
    * The install is narrated by a TOAST, exactly as it was before this rewrite.
@@ -986,6 +874,18 @@ function runProjectRunnable(
         shellBusy: () => Boolean(workbenchStore.boltTerminal.executionState.get()?.active),
         runningPreviews: () => workbenchStore.previews.get().length,
         devScript: () => devScriptFromMountedFiles(),
+
+        /*
+         * A saved copy made on an older Nodepod can carry a lossy lockfile; every npm trusts it and
+         * installs no `bin` links, so the dev server fails with `command not found: vite`.
+         */
+        prepareInstall: async () => {
+          const runtime = await bootForProject(pid);
+
+          if (await removeLossyLockfile(runtime.fs, NPM_LOCKFILE)) {
+            logger.warn(`Removed a lossy ${NPM_LOCKFILE} from ${pid} before installing; npm writes a complete one.`);
+          }
+        },
         execute: (id, command) => workbenchStore.boltTerminal.executeCommand(id, command),
         startDevServer: (command) => {
           /*
@@ -1017,7 +917,8 @@ function runProjectRunnable(
            */
           emit(step);
 
-          if (step === 'installing') {
+          // `quiet`: the caller has already told the user what is happening. Problems are still reported.
+          if (step === 'installing' && !options.quiet) {
             installToast = toast.loading('Getting this project ready — installing its dependencies…');
           }
         },
@@ -1099,14 +1000,58 @@ function ensureRunnableOnce(pid: string): Promise<void> {
  */
 export function ensureRunnableNow(
   pid: string,
-  options: { onStep?: (step: RunnableStep) => void; restart?: boolean } = {},
+  options: { onStep?: (step: RunnableStep) => void; restart?: boolean; quiet?: boolean } = {},
 ): Promise<EnsureRunnableOutcome> {
   const stop = options.onStep ? onRunnableStep(options.onStep) : undefined;
 
-  return sharedRunnableRun((emit) => runProjectRunnable(pid, emit, { restart: options.restart })).finally(() =>
-    stop?.(),
+  return sharedRunnableRun((emit) =>
+    runProjectRunnable(pid, emit, { restart: options.restart, quiet: options.quiet }),
+  ).finally(() => stop?.());
+}
+
+/** How long a message about the preview stays on screen: long enough to read what to type. */
+const RECOVERY_TOAST_MS = 8_000;
+
+/**
+ * Is the workspace already being installed, started, restored or replaced?
+ * @returns True while a recovery has to wait.
+ */
+function isWorkspaceBusy(): boolean {
+  const { step } = bootProgress.get();
+
+  return (
+    isRunnableRunInFlight() ||
+    isRestoreInFlight() ||
+    isPackageCommandRunning() ||
+    (step !== 'idle' && step !== 'failed')
   );
 }
+
+/**
+ * Watches the open project's dev server and starts it again when it stops answering
+ * (`dev-server-recovery.ts`).
+ * @returns The running watch.
+ */
+function startDevServerRecovery(): DevServerRecovery {
+  return watchDevServer({
+    openProject: () => projectId.get(),
+    onPortsChange: (listener) =>
+      workbenchStore.previews.subscribe((previews) => listener(previews.map((preview) => preview.port))),
+    runningCommand: () => workbenchStore.boltTerminal.runningCommandId,
+    workspaceBusy: isWorkspaceBusy,
+    restart: (pid) => ensureRunnableNow(pid, { restart: true, quiet: true }),
+    announce: (message) => toast.info(message, { autoClose: RECOVERY_TOAST_MS }),
+    repeat: (tick, everyMs) => {
+      const timer = setInterval(tick, everyMs);
+
+      return () => clearInterval(timer);
+    },
+    now: () => Date.now(),
+  });
+}
+
+// The watch starts with the project and ends with it.
+projectId.listen((pid) => setActiveRecovery(pid ? startDevServerRecovery() : undefined));
 
 /**
  * The dev script this project declares, read from the mounted file map.
@@ -1174,9 +1119,8 @@ function saveQueueFor(pid: string): SaveQueue {
 
       if (outcome.ok && db) {
         /*
-         * Mark synced only after the push LANDED. This is what the indicator, the nudges and the
-         * beforeunload warning all read — marking optimistically would tell the user their only copy
-         * is safe at the exact moment it is not.
+         * Mark synced only after the push LANDED: marking optimistically would say the repository has
+         * work that it does not have.
          */
         await markSynced(db, pid);
         unsavedWork.set(false);
@@ -1243,9 +1187,7 @@ function summarizeRequest(messages: Message[]): string | undefined {
  * not synced") the moment a generation produces work the repository does not have. That is the whole
  * replacement for the automatic push — say it plainly and let the user decide.
  *
- * ⚠️ Do not "restore" this as an opt-in preference without the owner asking. `autoPush` survives as a
- * stored field (§4.5.4b, migration 0006) and nothing reads it any more; a toggle that silently pushes
- * is the same decision wearing a checkbox.
+ * ⚠️ Do not "restore" it as an opt-in preference without the owner asking.
  */
 async function refreshRepoStatus(pid: string): Promise<void> {
   repoStatus.set(repoStatus.get() ?? (await getRepoStatus(pid)));
@@ -1307,25 +1249,76 @@ export function startGitConnect(provider: 'github' | 'gitlab' = 'github'): void 
   window.location.href = `/api/git/connect/${provider}?returnTo=${encodeURIComponent(returnTo)}`;
 }
 
-/** Read the one-time remix seed, if there is one, and adopt it as this browser's first checkpoint. */
-async function mountFromSeed(pid: string): Promise<void> {
-  const { files } = await readRemixSeed(pid);
+/**
+ * The chat each conversation on screen belongs to, by the id of its first message.
+ *
+ * The open chat is module state, and messages reach `storeMessageHistory` through a sampler that may run
+ * once more after the user moved on. Without this, that last call would file one chat's messages under the
+ * chat that was opened next.
+ */
+const chatOfConversation = new Map<string, string>();
 
-  if (!files) {
+/** This chat's server id, made the first time it is needed. `undefined` for a chat with no project. */
+function ensureServerChatId(): string | undefined {
+  const existing = chatMetadata.get()?.serverChatId;
+
+  if (existing || !projectId.get()) {
+    return existing;
+  }
+
+  const serverChatId = mintServerChatId();
+  chatMetadata.set({ ...chatMetadata.get(), serverChatId });
+
+  return serverChatId;
+}
+
+/** Do these messages belong to a chat other than the open one? */
+function isFromAnotherChat(messages: readonly Message[]): boolean {
+  const owner = messages[0] && chatOfConversation.get(messages[0].id);
+
+  return owner !== undefined && owner !== chatMetadata.get()?.serverChatId;
+}
+
+/** Ask for the open conversation to be written to its project folder. The chat is named here, not later. */
+function saveOpenConversation(messages: Message[], createdAt: string): void {
+  const pid = projectId.get();
+  const serverChatId = ensureServerChatId();
+
+  if (!pid || !serverChatId || messages.length === 0) {
     return;
   }
 
-  // The seed is built with the same secret rule (`buildRemixSeed` → `isSecretPath`), so it is protected the same way.
-  await workbenchStore.restoreFiles(files, {
-    protect: protectForRepoRestore,
-    onProgress: (done, total) => bootProgress.set({ step: 'files', done, total }),
-  });
+  chatOfConversation.set(messages[0].id, serverChatId);
+  saveChatToFolder({ projectId: pid, chatId: serverChatId, createdAt, title: description.get(), messages });
+}
 
-  if (db) {
-    await createLocalSnapshot(db, { projectId: pid, files, label: 'Opened' });
+/** This browser's own record of a project's chat, for when the folder has none. */
+async function readBrowserCopy(pid: string, serverChatId: string | undefined): Promise<LocalChat | undefined> {
+  if (!db) {
+    return undefined;
   }
 
-  unsavedWork.set(true);
+  const [newest] = (await getAll(db))
+    .filter((record) => record.metadata?.projectId === pid && ownsLocalRecord(record, localViewer()))
+    .filter(({ metadata }) => metadata?.serverChatId && (!serverChatId || metadata.serverChatId === serverChatId))
+    .sort((left, right) => right.timestamp.localeCompare(left.timestamp));
+
+  return (
+    newest && {
+      id: newest.metadata!.serverChatId!,
+      title: newest.description,
+      createdAt: newest.timestamp,
+      updatedAt: newest.timestamp,
+      messages: newest.messages,
+    }
+  );
+}
+
+/** The conversation up to and including the message the user went back to. */
+function rewindTo(messages: Message[], messageId: string | null): Message[] {
+  const index = messages.findIndex((message) => message.id === messageId);
+
+  return index === -1 ? messages : messages.slice(0, index + 1);
 }
 
 export function useChatHistory() {
@@ -1351,7 +1344,7 @@ export function useChatHistory() {
   /** Guards against re-checkpointing the same message — see `checkpointProject`. */
   const lastCheckpointedMessage = useRef<string | undefined>(undefined);
 
-  /** The conversation as last stored locally — uploaded to the server once a generation finishes. */
+  /** The whole conversation as it was last handed to the project folder. */
   const latestMessages = useRef<Message[]>([]);
 
   /**
@@ -1405,239 +1398,184 @@ export function useChatHistory() {
     }
 
     /**
-     * Bring back the conversation from the server (§4.5.4b).
-     *
-     * This is the half of "server = project record + chat" that was never built: `saveMessages` had
-     * been uploading every conversation and `loadMessages` had ZERO call sites, so a project opened
-     * on a second device got its files back from the repo and lost its history entirely.
+     * Bring back a conversation of this project: from its folder, else from this browser (`openChat`).
      *
      * 🔴 The messages are marked `NO_REPLAY` before they go anywhere near the parser. Parsing an
-     * assistant message RUNS its actions — that is how upstream rebuilds a project with no snapshot
-     * — and these files came from the user's repository moments ago. Replaying them would write
-     * stale bodies over the real ones, silently. `markAsTranscript` is what stops that, and the mark
-     * rides along into IndexedDB so a later reload cannot lose it.
+     * assistant message RUNS its actions, and these files are already in place; replaying them would write
+     * stale bodies over the real ones, silently. The mark rides along into every copy, so a later reload
+     * cannot lose it.
      *
-     * Cosmetic by construction: any failure leaves the user with their game and no transcript, which
-     * is exactly where they were before this existed. It must never cost them the mount.
+     * A failure leaves the user with their project and no conversation, and says so.
      */
     const restoreTranscript = async (pid: string, wantedChatId?: string) => {
-      if (!db) {
-        return;
-      }
-
       try {
-        /*
-         * A project has MANY chats (§4.5.6), so "restore the conversation" is now a choice. Default to
-         * the most recently touched one — `listChats` sorts newest-first, and the chat you were last
-         * in is the one you meant. The dashboard can ask for a specific one by id.
-         */
-        const chats = await listChats(pid);
-        const wanted = wantedChatId ? chats.find((chat) => chat.serverChatId === wantedChatId) : chats[0];
-
-        if (!wanted) {
+        // The folder is asked for once; the mount beside this joins the same question and reports a refusal.
+        if ((await requireProjectsFolderForWorkspace('open')) === 'cancelled') {
           return;
         }
 
-        const serverMessages = await loadMessages<Message>(pid, wanted.serverChatId);
+        const opened = await openChat({
+          projectId: pid,
+          chatId: wantedChatId,
+          readBrowserCopy: (id) => readBrowserCopy(pid, id),
+        });
 
-        if (!hasRestorableHistory(serverMessages)) {
+        if (!opened) {
           return;
         }
 
-        const transcript = markAsTranscript(serverMessages);
-        setInitialMessages(transcript);
-
-        /*
-         * The save copy starts as what was loaded. `storeMessageHistory` (which normally fills it) only
-         * runs once the list GROWS past what was loaded — and a managed resume REPLACES the last reply
-         * rather than adding one, so it never grew, and the end-of-turn save uploaded ONLY the final
-         * message over the whole stored conversation (found live, managed-agents-engine T10).
-         */
-        latestMessages.current = transcript.filter((m) => !m.annotations?.includes('no-store'));
-        restoredTranscript = transcript;
-
-        const firstUserMessage = transcript.find((message) => message.role === 'user');
-        const title =
-          wanted.title ?? (firstUserMessage ? summarizeRequest([firstUserMessage])?.slice(0, 60) : undefined);
-
-        if (title) {
-          description.set(title);
+        if (opened.problem) {
+          toast.error(`${opened.problem} This browser's own copy is shown instead.`, { autoClose: false });
         }
 
-        /*
-         * Persist it as a local chat so a plain reload finds it — the pending-mount baton is
-         * one-shot (sessionStorage), so without this the history would come back once and vanish on
-         * F5. `navigateChat` uses replaceState: the URL becomes /chat/:id WITHOUT re-running this
-         * effect, which would otherwise take the mixedId branch and replay everything we just
-         * marked as not-for-replay.
-         *
-         * 🔴 REUSE the local chat this conversation already has, if there is one. This used to mint a
-         * fresh `getNextId` every time, so every open of the same project deposited ANOTHER local copy
-         * of the same conversation: four opens of "Kart Racer" left four identical chats, all carrying
-         * the same `serverChatId`. The server id is the conversation's identity (§4.5.6) — the local
-         * record is just this browser's cache of it, so there must be at most one per server id.
-         */
-        const existing = (await getAll(db)).find((chat) => chat.metadata?.serverChatId === wanted.serverChatId);
-        const localId = existing?.id ?? (await getNextId(db));
-        chatId.set(localId);
-
-        /*
-         * The chat's SERVER id is its URL — see `mintUrlId` for why that is a uuid and not a title.
-         *
-         * This used to mint `getUrlId(db, slugForChat(title, pid))`: a slug of the title, de-duplicated
-         * against THIS browser's IndexedDB. On a restore that is doubly wrong. It is not unique across
-         * users (every account that types "start dev server" gets the same one, and the de-duplication
-         * cannot see them), and it means the SAME conversation gets a different URL on every device —
-         * on a machine that already had an unrelated `start-dev-server`, this one silently became
-         * `start-dev-server-2`. Measured: the sidebar linked `/chat/ed04b49f-…`, the chat opened
-         * correctly, and then this rewrote the address bar to `/chat/start-dev-server`.
-         *
-         * A chat has one identity. It is the id, and it is the same everywhere.
-         */
-        const urlSlug = wanted.serverChatId;
-
-        // Ref and state together, always — `storeMessageHistory` reads the ref (see `urlIdRef`).
-        urlIdRef.current = urlSlug;
-        setUrlId(urlSlug);
-
-        /*
-         * The chat keeps its SERVER id across the device switch — that is the whole point. Minting a
-         * new one here would upload this same conversation a second time under a second id, so the
-         * user would watch their chat list grow by one every time they opened the project elsewhere.
-         */
-        const metadata: IChatMetadata = { projectId: pid, serverChatId: wanted.serverChatId };
-        chatMetadata.set(metadata);
-        chatCreatedAt.current = wanted.createdAt;
-
-        await setMessages(db, localId, transcript, urlSlug, title, undefined, metadata);
-        navigateChat(urlSlug);
-
-        logger.info(`Restored ${transcript.length} message(s) for project ${pid} from the server.`);
+        await showSavedChat(pid, opened);
       } catch (error) {
-        // Never fatal, and never silent to US — the user still has their project.
-        logger.warn(`Could not restore the conversation for ${pid}: ${(error as Error).message}`);
+        logger.error(`Could not restore the conversation for ${pid}`, error);
+        toast.error(`This conversation could not be opened: ${(error as Error).message}`, { autoClose: false });
       }
     };
 
+    /** Put a saved conversation on screen, with the reply it missed while its tab was closed. */
+    const showSavedChat = async (pid: string, { source, chat }: OpenedChat) => {
+      const saved = storableMessages(chat.messages as Message[]);
+
+      if (!hasRestorableHistory(saved)) {
+        return;
+      }
+
+      const kept = rewindTo(saved, searchParams.get('rewindTo'));
+      const isRewound = kept.length < saved.length;
+      const missed = isRewound
+        ? ({ status: 'nothing' } as const)
+        : await recoverMissedReply({ projectId: pid, chatId: chat.id, messages: kept });
+
+      if (missed.status === 'failed') {
+        toast.error(missed.message, { autoClose: false });
+      }
+
+      const transcript = markAsTranscript(missed.status === 'recovered' ? missed.messages : kept);
+      setInitialMessages(transcript);
+
+      /*
+       * The save copy starts as what was loaded. `storeMessageHistory` only runs while a reply arrives or
+       * once the list GROWS, so a checkpoint before that would otherwise save the final message alone.
+       */
+      latestMessages.current = transcript;
+      restoredTranscript = transcript;
+
+      const firstUserMessage = transcript.find((message) => message.role === 'user');
+      const title = chat.title ?? (firstUserMessage ? summarizeRequest([firstUserMessage])?.slice(0, 60) : undefined);
+
+      if (title) {
+        description.set(title);
+      }
+
+      // The chat's id is also its address, the same on every computer. Ref and state together, always.
+      urlIdRef.current = chat.id;
+      setUrlId(chat.id);
+
+      const metadata: IChatMetadata = { projectId: pid, serverChatId: chat.id };
+      chatMetadata.set(metadata);
+      chatCreatedAt.current = chat.createdAt;
+      chatOfConversation.set(transcript[0].id, chat.id);
+
+      if (isRewound) {
+        allowShorterChat(chat.id);
+      }
+
+      if (source === 'browser' || isRewound || missed.status === 'recovered') {
+        saveOpenConversation(transcript, chat.createdAt);
+      }
+
+      await cacheConversation(chat.id, transcript, title, metadata);
+      navigateChat(chat.id);
+
+      logger.info(`Restored ${transcript.length} message(s) for project ${pid} from the ${source}.`);
+    };
+
     /**
-     * Open `/chat/:id` for a chat this browser has never seen (§4.5.6, §4.5.4b).
-     *
-     * This is what makes a chat URL mean anything on a second device. Before it, the miss branch was a
-     * bare `navigate('/')`: IndexedDB had no record, so the URL was treated as garbage and the user was
-     * bounced to the landing page — even though the conversation was sitting on the server the whole
-     * time. A link to your own chat, opened on your own laptop, went nowhere.
-     *
-     * The id is the chat's `serverChatId` (see `mintUrlId` for why it is a UUID and not a title slug).
-     * Ownership is the server's business: `/api/chats` only ever returns the caller's own chats, so a
-     * UUID belonging to someone else simply is not in the list and falls through to the landing page —
-     * the same answer as a nonexistent one, which is the 404-not-403 rule (§4.5.3) applied to a URL.
-     *
-     * Returns false for "not mine / not found", so the caller keeps its existing behaviour.
+     * Keep this browser's copy. At most one record per conversation: the server chat id is its identity,
+     * so a record that already carries it is reused instead of a new one being added on every open.
      */
-    /*
-     * 🔴 Tri-state, because "could not find it" and "found it and the MOUNT blew up" are opposite
-     * answers (T17a, measured live). The old boolean folded both into `false`, so a provider fs error
-     * mid-mount (`21: Os { … IsADirectory }`) silently dropped the user onto the legacy IndexedDB
-     * mount — `prepareToRun: false`, no wake hook, a raw Rust error in a `warn` nobody reads.
+    const cacheConversation = async (
+      serverChatId: string,
+      messages: Message[],
+      title: string | undefined,
+      metadata: IChatMetadata,
+    ) => {
+      const existing = (await getAll(db!)).find((record) => record.metadata?.serverChatId === serverChatId);
+      const localId = existing?.id ?? (await getNextId(db!));
+
+      chatId.set(localId);
+      await setMessages(db!, localId, messages, serverChatId, title, undefined, metadata);
+    };
+
+    /**
+     * Open `/chat/:id` by finding the project folder that holds the chat (§4.5.4d).
      *
-     *   - 'not-found'  — the chat is not in the caller's list (someone else's id, or the server could
-     *     not answer). Falling back to the browser's copy is DESIRED here — offline-stale beats gone.
-     *   - 'failed'     — the chat is ours and opening it broke. `handleOpenFailure` decides: a
-     *     classified sandbox failure keeps the boot surface up with the provider's words and a Retry;
-     *     anything else warns and lets the chat render (the mount may be partial, but it is THIS
-     *     project's mount, not the legacy one).
+     *   - 'not-found' — no project in the folder has it. This browser's own copy may still.
+     *   - 'failed'    — the user was told why, and "Try again" is on screen.
      */
-    const openFromServer = async (id: string): Promise<'opened' | 'not-found' | 'failed'> => {
-      let chat: Awaited<ReturnType<typeof listAllChats>>[number] | undefined;
+    const openFromFolder = async (id: string): Promise<'opened' | 'not-found' | 'failed'> => {
+      const retry = () => void openChatById(id);
+      let pid: string | undefined;
 
       try {
-        const chats = await listAllChats();
-        chat = chats.find((candidate) => candidate.serverChatId === id);
+        if ((await requireProjectsFolderForWorkspace('open')) === 'cancelled') {
+          throw new ProjectsFolderDeclinedError();
+        }
+
+        pid = await findProjectOfChat(id);
       } catch (error) {
-        logger.warn(`Could not list chats from the server: ${(error as Error).message}`);
-        return 'not-found';
+        logger.error(`Could not look for chat ${id} in the projects folder`, error);
+        reportBootFailure({ message: (error as Error).message, retryable: true }, retry);
+
+        return 'failed';
       }
 
-      if (!chat) {
+      if (!pid) {
         return 'not-found';
       }
 
       try {
-        projectId.set(chat.projectId);
-        chatMetadata.set({ projectId: chat.projectId, serverChatId: chat.serverChatId });
+        projectId.set(pid);
+        chatMetadata.set({ projectId: pid, serverChatId: id });
 
-        await Promise.all([mountProjectFiles(chat.projectId), restoreTranscript(chat.projectId, chat.serverChatId)]);
+        await Promise.all([mountProjectFiles(pid), restoreTranscript(pid, id)]);
 
-        /*
-         * AFTER both — the check compares what was mounted against what the transcript says was paid
-         * for, and either half alone answers nothing (§4.5.4c).
-         */
-        await checkUnappliedTurn(chat.projectId);
+        // AFTER both — it compares what was mounted with what the conversation says was paid for (§4.5.4c).
+        await checkUnappliedTurn(pid);
 
         return 'opened';
       } catch (error) {
-        handleOpenFailure(
-          chat.projectId,
-          error,
-          () => setReady(true),
-          () => void openFromServer(id),
-        );
+        handleOpenFailure(pid, error, () => setReady(true), retry);
         return 'failed';
       }
     };
 
-    if (mixedId) {
+    /** Open the chat this page's address names. Also what "Try again" runs. */
+    const openChatById = (id: string): Promise<void> =>
       Promise.all([
-        getMessages(db, mixedId),
-        getSnapshot(db, mixedId), // Fetch snapshot from DB
+        getMessages(db!, id),
+        getSnapshot(db!, id), // Fetch snapshot from DB
       ])
         .then(async ([storedMessages, snapshot]) => {
-          /**
-           * 🔴 ALWAYS FETCH. The server is the truth; the browser is a staging area (§4.5.6, §4.5.4b).
-           *
-           * This used to be local-first with no freshness check — the `storedMessages` branch below ran
-           * whenever the browser had a copy, and the server was consulted only when it did not. That was
-           * survivable while the sidebar listed only THIS browser's chats, because a stale local copy
-           * was the only copy you could reach. Making the list account-wide turned it into a data-loss
-           * path AND made it the common one:
-           *
-           *   1. Desktop opens chat X — local copy, 10 messages.
-           *   2. Laptop continues X — the server now has 15.
-           *   3. Desktop opens X from the sidebar → the local copy wins → the 5 newer are invisible.
-           *   4. Desktop sends a message → `putChat` is a blind overwrite → the laptop's 5 are GONE.
-           *
-           * One user, two devices — the exact case "chats follow you" exists to serve.
-           *
-           * The local read above is not wasted: it is the FALLBACK. If the server cannot answer (offline,
-           * a blip) we still open the browser's copy, because stale-but-present beats a conversation that
-           * appears to have vanished, and the next successful open reconciles it. That is also why the
-           * local record is kept rather than deleted — `storeMessageHistory` writes it on every message
-           * while the server is only written at the END of a generation (`checkpointProject`), so it is
-           * the write-ahead buffer that survives a crash, a closed tab, or a failed generation.
+          /*
+           * The folder first. This browser's own record, read above, is only the fallback for a chat no
+           * project folder holds: stale-but-present beats a conversation that appears to have vanished.
            */
-          if (isServerChatId(mixedId)) {
-            const outcome = await openFromServer(mixedId);
+          if (isServerChatId(id)) {
+            const outcome = await openFromFolder(id);
 
             if (outcome === 'opened') {
-              /*
-               * The third door to `ready`, covered for completeness rather than for a known case: a
-               * fresh import always lands on a LOCAL chat id (`createChatFromMessages` mints one from
-               * `getNextId`), so today it never arrives here. `startImportTail` is self-clearing and
-               * costs nothing when there is no import, and the rule worth being able to state is
-               * "every path that reaches `ready` starts the tail" — a path that quietly does not is
-               * exactly how the workspace ends up filling in full view again.
-               */
+              // Every path that reaches `ready` starts the import tail; it costs nothing when there is none.
               startImportTail();
               setReady(true);
 
               return;
             }
 
-            /*
-             * 'failed' means OUR chat's mount broke and `handleOpenFailure` has already surfaced it
-             * (boot failure + Retry, or warn + ready). Falling through to the legacy IndexedDB mount
-             * from here is the T17a silent degrade — it must not happen. Only 'not-found' falls back.
-             */
+            // 'failed' has already been shown, with a way to try again. Only 'not-found' falls back.
             if (outcome === 'failed') {
               return;
             }
@@ -1646,12 +1584,8 @@ export function useChatHistory() {
           /*
            * 🔴 The browser's copy is only openable by the account that WROTE it (`local-owner.ts`).
            *
-           * Everything above this line has an ownership answer: a server chat id goes through
-           * `openFromServer`, which searches the caller's OWN `/api/chats` list, so a stranger's UUID
-           * is simply absent and falls through — 404-not-403 applied to a URL (§4.5.3). This branch
-           * had none. A local id is not a UUID, so it never reaches that check, and `getMessages` +
-           * `getSnapshot` read straight out of a database that is shared by everyone using the browser
-           * profile: the whole conversation and the snapshot's files, to whoever typed the URL.
+           * Records are kept per browser profile, so everyone who uses it shares them: without this check,
+           * whoever typed the address would get another person's conversation and files.
            *
            * Refusing here is not a dead end for the rightful owner — the same id opens normally once
            * they sign in, because the records are filtered, never deleted.
@@ -1659,7 +1593,7 @@ export function useChatHistory() {
           const openable = storedMessages && ownsLocalRecord(storedMessages, localViewer());
 
           if (storedMessages && !openable) {
-            logger.warn(`Chat ${mixedId} belongs to a different account on this browser — not opening it.`);
+            logger.warn(`Chat ${id} belongs to a different account on this browser — not opening it.`);
             navigate('/', { replace: true });
             setReady(true);
 
@@ -1667,6 +1601,20 @@ export function useChatHistory() {
           }
 
           if (openable && storedMessages.messages.length > 0) {
+            const pid = storedMessages.metadata?.projectId;
+
+            // Before its saved files are put back below: nothing of a project is written without its folder.
+            if (pid && (await requireProjectsFolderForWorkspace('open')) === 'cancelled') {
+              handleOpenFailure(
+                pid,
+                new ProjectsFolderDeclinedError(),
+                () => setReady(true),
+                () => void openChatById(id),
+              );
+
+              return;
+            }
+
             /*
              * const snapshotStr = localStorage.getItem(`snapshot:${mixedId}`); // Remove localStorage usage
              * const snapshot: Snapshot = snapshotStr ? JSON.parse(snapshotStr) : { chatIndex: 0, files: {} }; // Use snapshot from DB
@@ -1785,15 +1733,13 @@ ${value.content}
                * own PNGs) was silently missing after a reload. Passing the snapshot restores the
                * bytes; the artifact still replays the text.
                */
-              await restoreSnapshot(mixedId, validSnapshot);
+              await restoreSnapshot(id, validSnapshot);
             }
 
             setInitialMessages(filteredMessages);
 
-            // The save copy starts as what was loaded — see the server-restore branch above.
-            latestMessages.current = [...archivedMessages, ...filteredMessages].filter(
-              (m) => !m.annotations?.includes('no-store'),
-            );
+            // The save copy starts as what was loaded — see `showSavedChat`.
+            latestMessages.current = storableMessages([...archivedMessages, ...filteredMessages]);
 
             // Ref and state together, always — `storeMessageHistory` reads the ref (see `urlIdRef`).
             urlIdRef.current = storedMessages.urlId;
@@ -1801,20 +1747,7 @@ ${value.content}
             description.set(storedMessages.description);
             chatId.set(storedMessages.id);
             chatMetadata.set(storedMessages.metadata);
-            projectId.set(storedMessages.metadata?.projectId);
-
-            /*
-             * 🔴 The hierarchy INVERTED here (§4.5.4b).
-             *
-             * This used to fetch the SERVER's checkpoint and unconditionally overwrite whatever the
-             * local snapshot had just restored — because the platform was the authority on files. It
-             * holds none now, and "overwrite local with remote, always" is precisely the bug that
-             * would eat a user's unsaved work on every reload.
-             *
-             * `mountProjectFiles` decides properly: local, the linked repo, or a divergence the user
-             * resolves. Reloading a project saved on another device is what makes it come back here.
-             */
-            const pid = storedMessages.metadata?.projectId;
+            projectId.set(pid);
 
             if (pid) {
               /*
@@ -1825,26 +1758,38 @@ ${value.content}
                * always ends in `ensureRunnableOnce`, which waits for the shared shell to go quiet
                * instead of declining to run, so a replay that is installing is never interrupted.
                */
+              const showStoredProject = () => {
+                setReady(true);
+
+                // No project folder holds this chat yet (an import, or an older project): put it there.
+                saveOpenConversation(latestMessages.current, storedMessages.timestamp);
+
+                /*
+                 * AFTER the mount, never before: `mountProjectFiles` ends in `endBootPhase`, so an
+                 * `importing` phase raised any earlier would be cleared by the mount finishing and the
+                 * replay — the part that actually trickles — would run uncovered.
+                 */
+                startImportTail();
+              };
+
               const openStoredProject = (): Promise<void> =>
                 mountProjectFiles(pid)
-                  .then(() => setReady(true))
-                  .catch((error) => handleOpenFailure(pid, error, () => setReady(true), openStoredProject));
+                  .then(showStoredProject)
+                  .catch((error) => handleOpenFailure(pid, error, showStoredProject, openStoredProject));
 
               // Awaited so the ordinary path still reaches `setReady` before this effect's turn ends.
               await openStoredProject();
 
-              /*
-               * AFTER the mount, never before: `mountProjectFiles` ends in `endBootPhase`, so an
-               * `importing` phase raised any earlier would be cleared by the mount finishing and the
-               * replay — the part that actually trickles — would run uncovered.
-               */
-              startImportTail();
-
               return;
             }
           } else {
-            // The server did not have it and neither does this browser. Nothing to open.
-            navigate('/', { replace: true });
+            // No project folder has it and neither does this browser. Nothing to open, and nothing to make.
+            reportBootFailure(
+              { message: 'This conversation is not in your projects folder on this computer.', retryable: true },
+              () => void openChatById(id),
+            );
+
+            return;
           }
 
           /*
@@ -1862,16 +1807,14 @@ ${value.content}
           logStore.logError('Failed to load chat messages or snapshot', error); // Updated error message
           toast.error('Failed to load chat: ' + error.message); // More specific error
         });
+
+    if (mixedId) {
+      void openChatById(mixedId);
     } else {
       /*
        * No mixedId — a fresh builder. But a remix (§4.8) or a dashboard "Open" (§4.1) may have parked a
        * project id here on its way in. If so, adopt it and mount its files. The conversation is fresh
        * (both start a new chat), but the files are the real project, ready to build on.
-       *
-       * Local checkpoints first, then the server SEED (§4.5.4b). The seed is not ambient persistence —
-       * it is the one-time copy a remix leaves behind so the clone has something to open (`api.remix`),
-       * and it exists precisely because the source project's own repo belongs to someone else. A
-       * project that has been worked on in this browser has local checkpoints and never reads it.
        */
 
       const pendingMount = takePendingProjectMount();
@@ -1899,7 +1842,7 @@ ${value.content}
          * things then quietly destroyed the old conversation on the first message of the new one:
          *
          *   - `ensureServerChatId` returns the EXISTING id if the atom has one, so the new chat saved
-         *     its messages over the old chat's server object (§4.5.4b: the only copy we hold).
+         *     its messages over the old chat's file.
          *   - `storeMessageHistory` mints a local id only `if (!chatId.get())`, so the new chat also
          *     wrote over the old chat's IndexedDB record.
          *   - `description` survived, so the header labelled the new chat "start dev server" — the old
@@ -2014,7 +1957,7 @@ ${value.content}
    * `Pitcher message fs/readFile timed out` errors for `havok.wasm` / `glslang.wasm` / `twgsl.wasm` and
    * every starter image, an 870MB heap, a tab that crawled — and, because each failed pass toasted,
    * a wall of error toasts. `checkpointProject` below already documents this exact trap; only its
-   * SERVER UPLOAD was moved off the sampler, and the expensive local half stayed behind.
+   * per-turn half was moved off the sampler, and the expensive local half stayed behind.
    *
    * Coalesced and deferred until the stream ends, so a generation produces ONE serialization instead of
    * a few hundred. `CoalescedTask` also refuses to start a second pass while one is in flight, which is
@@ -2071,83 +2014,24 @@ ${value.content}
   );
 
   /**
-   * This chat's identity on the server, minting one if it does not have it yet (§4.5.6).
+   * Write the whole conversation to the project folder at the end of a turn.
    *
-   * 🔴 The id is a UUID and deliberately NOT the local chat id: `getNextId` is a per-browser counter,
-   * so every browser's first chat is "1" and keying the server transcript by it would make two devices
-   * collide on one object. See `IChatMetadata.serverChatId`.
-   *
-   * Minted at FIRST SAVE rather than at chat creation, so an abandoned empty chat costs nothing. It is
-   * written into IndexedDB here rather than left on the atom for the next `storeMessageHistory` to
-   * persist: if the tab closed in between, the id would be lost, and the next save would mint a second
-   * one — quietly duplicating the conversation on the server.
+   * The finished message from `onFinish` is laid over the sampled copy, which is taken mid-stream and
+   * misses the last step's text and every annotation (`final-message.ts`). A failed write is shown by
+   * `chatSaveState` and tried again there.
    */
-  const ensureServerChatId = useCallback(async (): Promise<string | undefined> => {
-    const existing = chatMetadata.get()?.serverChatId;
-
-    if (existing) {
-      return existing;
-    }
-
-    const id = chatId.get();
-
-    if (!db || !id) {
-      return undefined;
-    }
-
-    const metadata: IChatMetadata = { ...chatMetadata.get(), serverChatId: mintServerChatId() };
-    chatMetadata.set(metadata);
-
-    /*
-     * `urlIdRef.current`, NOT `urlId` — the stale-state trap again, and here it WIPES.
-     *
-     * This runs from `checkpointProject` at the end of a generation, after `storeMessageHistory` has
-     * already written the chat's slug. Passing this closure's `urlId` (still `undefined`, because
-     * `setUrlId` never updates a captured value) rewrote the record with NO urlId — so the chat became
-     * invisible in the sidebar at the exact moment it was first saved to the server. Measured: a chat
-     * with a correct `/chat/how-does-the-boost-pad-work-in-this-game` URL and no sidebar entry.
-     */
-    await setMessages(db, id, latestMessages.current, urlIdRef.current, description.get(), undefined, metadata);
-
-    return metadata.serverChatId;
-
-    // No deps: everything read here is a ref or an atom, deliberately — that is what makes it not stale.
+  const saveFinishedTurn = useCallback(async (finalMessage?: Message): Promise<void> => {
+    latestMessages.current = storableMessages(withFinalMessage(latestMessages.current, finalMessage));
+    saveOpenConversation(latestMessages.current, chatCreatedAt.current);
+    await flushChatSaves();
   }, []);
 
-  /** Upload THIS conversation to its own object (§4.5.6) — one chat among the project's many. */
-  const saveCurrentChat = useCallback(
-    async (pid: string, finalMessage?: Message) => {
-      /*
-       * The finished message from `onFinish`, laid over the sampled copy — which is taken mid-stream
-       * and misses the last step's text and every annotation (`final-message.ts`).
-       */
-      latestMessages.current = withFinalMessage(latestMessages.current, finalMessage);
-
-      const serverChatId = await ensureServerChatId();
-
-      if (!serverChatId) {
-        return;
-      }
-
-      await saveMessages(pid, serverChatId, latestMessages.current, {
-        title: description.get(),
-        createdAt: chatCreatedAt.current,
-      });
-    },
-    [ensureServerChatId],
-  );
-
   /**
-   * Push a checkpoint to the server (§4.5.5, §4.12).
+   * A finished turn: write the conversation to the project folder, and the files to the undo history
+   * (§4.5.5, §4.12).
    *
-   * DELIBERATELY NOT called from `takeSnapshot`. Upstream fires that on every mutation of the message
-   * array — which, while a generation streams, is every few hundred milliseconds. Hooking a server
-   * upload to it produced 160+ checkpoints for ONE message, each a 5.9MB copy of the whole project:
-   * about a gigabyte of uploads competing with the stream the user is waiting on. It made the build
-   * visibly crawl.
-   *
-   * SPEC §4.5.5 says it plainly — snapshot "after each APPLIED generation", not per token. So this is
-   * called once, from `onFinish`, when the files have stopped moving.
+   * Called once, from `onFinish`, when the files have stopped moving — never from `takeSnapshot`, which
+   * runs on every mutation of the message array: that produced 160 checkpoints for ONE message.
    *
    * Idempotent on `messageId`: a re-render, a retry, or a double `onFinish` cannot mint a duplicate.
    */
@@ -2167,7 +2051,7 @@ ${value.content}
           /*
            * 🔴 LOUD, like every other way this function can fail (§4.5.4b: a failed save is never
            * silent). The two branches above are not "nothing to do" — they mean no checkpoint was
-           * written, i.e. undo and crash recovery do not cover this change. That was `logger.warn`
+           * written, i.e. undo does not cover this change. That was `logger.warn`
            * only, which is invisible to the person whose work it is, and it is the SAME shape as the
            * console-only `.catch(() => {})` that T17c already had to fix one screen below.
            *
@@ -2180,7 +2064,7 @@ ${value.content}
           if (!warnedCheckpointFailure.has(guardKey)) {
             warnedCheckpointFailure.add(guardKey);
             toast.error(
-              'A checkpoint could not be saved — Undo and crash recovery will not cover this change. ' +
+              'An undo point could not be saved, so Undo will not cover this change. Your files are not affected. ' +
                 'It will retry after your next change.',
               { autoClose: 12000 },
             );
@@ -2193,15 +2077,8 @@ ${value.content}
       lastCheckpointedMessage.current = messageId;
       lastSummary = summarizeRequest(latestMessages.current);
 
-      /*
-       * The CONVERSATION save no longer rides on the file serialize (T17c). It needs no file bytes,
-       * and coupling the two (the old `Promise.all`) meant a sandbox read failure also silently lost
-       * the server transcript for the turn — a chat is recoverable on another device only if this
-       * upload happened.
-       */
-      const chatSaved = saveCurrentChat(pid, options?.finalMessage).catch((error) => {
-        logger.error(`Failed to save conversation for ${pid}: ${(error as Error).message}`);
-      });
+      // It needs no file bytes, so a sandbox that cannot be read must not lose it.
+      const chatSaved = saveFinishedTurn(options?.finalMessage);
 
       try {
         /*
@@ -2227,14 +2104,10 @@ ${value.content}
 
         if (outcome.kind !== 'ok') {
           /*
-           * LOUD (§4.5.4b: a failed save is never silent). This is the user's undo net and the §4.5.4c
-           * recovery copy both going dark for this turn — the exact failure that shipped as a
-           * console-only `.catch(() => {})` and cost a 500-credit creation on kill-recovery. The guard
-           * resets so the NEXT generation retries, and `workingCopySafe` flips pessimistic so the
-           * beforeunload warning tells the truth.
+           * LOUD: this is the user's undo net going dark for this turn. The guard resets so the NEXT
+           * generation retries.
            */
           lastCheckpointedMessage.current = undefined;
-          workingCopySafe.set(false);
           logger.error(
             `Checkpoint failed for ${pid} at message ${messageId} ` +
               `(${outcome.reason}, ${outcome.attempts} attempt(s)): ${outcome.detail}`,
@@ -2243,7 +2116,7 @@ ${value.content}
           if (!warnedCheckpointFailure.has(pid)) {
             warnedCheckpointFailure.add(pid);
             toast.error(
-              'A checkpoint could not be saved — Undo and crash recovery will not cover this change. ' +
+              'An undo point could not be saved, so Undo will not cover this change. Your files are not affected. ' +
                 'It will retry after your next change.',
               { autoClose: 12000 },
             );
@@ -2257,84 +2130,19 @@ ${value.content}
         const files = outcome.files;
 
         /*
-         * ⚠️ **AMENDED (§4.5.4c).** This comment used to say the files stay in this browser, full stop —
-         * that a server-side copy "is not a backup, it is the old model under a new name". That was true
-         * of what it replaced (`createSnapshot` per generation: an unbounded, caller-addressed HISTORY),
-         * and it is why none of what follows reintroduces one.
-         *
-         * What it missed is that the browser was then the ONLY copy. Measured: a `/bt-landing` run
-         * finished, settled 427 credits, the tab died, and the work — plus every trace that it had
-         * happened — was gone. §4.12 sells checkpoints as the safety net for non-developers, i.e. the
-         * users least likely to have a git remote, and that net lived only in IndexedDB.
-         *
-         * So there are now THREE writes here, and each degrades ALONE:
-         *
-         *   1. the LOCAL checkpoint — the copy the user is about to rely on for undo, written first;
-         *   2. the CONVERSATION — §4.5.4b has always kept this (resume on another machine, §4.5) —
-         *      started BEFORE the serialize (T17c), because it needs no file bytes and must survive a
-         *      serialize failure;
-         *   3. the server WORKING COPY — ONE object per project, overwritten, keyed on the project id.
-         *
-         * The working copy is deliberately sequenced after the checkpoint: a failed upload must degrade
-         * to "no recovery copy", never to "no checkpoint".
-         */
-        /*
          * `label` is optional and only creation passes one (`CREATION_CHECKPOINT_LABEL`). An ordinary
          * post-generation checkpoint stays unlabelled deliberately — §4.12's restore UI names those from
          * the MESSAGE they follow, so a label here would be a second, competing description of the same
          * row. Creation has no message to name it by, which is exactly why it needs one.
          */
-        const snapshot = await createLocalSnapshot(db, { projectId: pid, files, messageId, label: options?.label });
-
+        await createLocalSnapshot(db, { projectId: pid, files, messageId, label: options?.label });
         await chatSaved;
 
         /*
-         * Best-effort, and it shares the local checkpoint's `seq` rather than minting its own — resume
-         * compares the two, and one monotonic counter is what makes that comparison mean anything. A
-         * second counter, or a timestamp, is migration 0003's ledger bug in a third place.
-         */
-        try {
-          /*
-           * Size gate (§4.16): above the client budget, do not stringify + upload the whole base64 map —
-           * that synchronous pass is what froze the tab on media-heavy projects. The LOCAL checkpoint
-           * above is the durable copy; the server copy is best-effort and simply absent until the project
-           * shrinks. Treated exactly like a failed upload (the warning below explains it and is actionable).
-           */
-          if (!withinWorkingCopyBudget(workbenchStore.files.get())) {
-            throw new Error('project exceeds the client working-copy budget');
-          }
-
-          await saveWorkingCopy(pid, snapshot.seq, files, messageId);
-          workingCopySafe.set(true);
-        } catch (error) {
-          /*
-           * The local checkpoint is intact, but this browser now holds the only copy — which is exactly
-           * the state the beforeunload warning exists for.
-           */
-          workingCopySafe.set(false);
-          logger.warn(`Working copy not saved for ${pid} (local checkpoint is intact): ${(error as Error)?.message}`);
-
-          /*
-           * LOUD (§4.5.4b: failed saves are never silent).
-           *
-           * This used to be a console warn only, which is the worst possible shape: the user believes
-           * the platform is protecting them and it is not. The most likely cause is a project past
-           * `WORKING_COPY_MAX_MB` — large generated PNGs — and that is actionable, so say it.
-           *
-           * Once per project per session: the checkpoint fires on every generation, and a toast on each
-           * one would be nagging that gets dismissed unread.
-           */
-          notifyRecoveryCopySkipped(pid);
-        }
-
-        /*
-         * A generation just produced work that exists in this browser and nowhere else. Everything that
-         * warns the user — the indicator, the nudges, the beforeunload prompt — reads this atom, and it
-         * is only honest if it is set HERE, at the moment the work becomes unsaved. Auto-push (§4.5.4b)
-         * clears it again when it lands.
+         * A generation just produced work that is not in the user's repository. The header reads this
+         * atom, so it is set HERE, at the moment it becomes true; a push clears it again.
          */
         unsavedWork.set(true);
-        generationCount.set(generationCount.get() + 1);
 
         logger.info(`Checkpointed project ${pid} at message ${messageId}`);
 
@@ -2345,29 +2153,21 @@ ${value.content}
          */
         void refreshRepoStatus(pid);
       } catch (error) {
-        /*
-         * Reset the guard so the next turn retries — and be LOUD (T17c). The old reasoning ("the files
-         * are still live on screen, nothing is lost yet") was written for WebContainer, where the
-         * browser held the runtime; on a server sandbox a dead tab or a killed VM makes THIS checkpoint
-         * the difference between undo working and the project reverting to its last photograph. This
-         * branch now mostly covers the IndexedDB write itself — as fatal to the safety net as a
-         * serialize failure, so it gets the same telling.
-         */
+        // Reset the guard so the next turn retries, and say so: this is mostly the IndexedDB write itself.
         lastCheckpointedMessage.current = undefined;
-        workingCopySafe.set(false);
         logger.error(`Failed to checkpoint project ${pid}: ${(error as Error).message}`);
 
         if (!warnedCheckpointFailure.has(pid)) {
           warnedCheckpointFailure.add(pid);
           toast.error(
-            'A checkpoint could not be saved — Undo and crash recovery will not cover this change. ' +
+            'An undo point could not be saved, so Undo will not cover this change. Your files are not affected. ' +
               'It will retry after your next change.',
             { autoClose: 12000 },
           );
         }
       }
     },
-    [],
+    [saveFinishedTurn],
   );
 
   const restoreSnapshot = useCallback(async (_id: string, snapshot?: Snapshot) => {
@@ -2403,7 +2203,7 @@ ${value.content}
    * every proxy log between here and us.
    *
    * So the URL is the `serverChatId`: a v4 UUID, globally unique, unguessable, the same on every device,
-   * and already the chat's identity everywhere else in the system (`messages/{projectId}/{id}.json`).
+   * and already the chat's identity everywhere else: its file in the project folder has the same name.
    *
    * Minting it here rather than at first save is free — it is `crypto.randomUUID()`, not a write — and
    * it means the address bar is right from the first message instead of being a slug that later
@@ -2413,16 +2213,9 @@ ${value.content}
    * purely local and is exactly as valid as it always was.
    */
   const mintUrlId = useCallback(async (): Promise<string> => {
-    const existing = chatMetadata.get()?.serverChatId;
+    const serverChatId = ensureServerChatId();
 
-    if (existing) {
-      return existing;
-    }
-
-    if (projectId.get()) {
-      const serverChatId = mintServerChatId();
-      chatMetadata.set({ ...chatMetadata.get(), serverChatId });
-
+    if (serverChatId) {
       return serverChatId;
     }
 
@@ -2453,8 +2246,8 @@ ${value.content}
      *
      * The identity comes from `identityForMount({ freshChat: true })` — the SAME pure decision the mount
      * path uses — and never from spreading what the atoms hold. An inherited `serverChatId` makes the
-     * new chat save over the old chat's server transcript, which is the only copy we hold (§4.5.4b); an
-     * inherited `chatId` does the same to its IndexedDB record. Both are silent.
+     * new chat save over the old chat's file; an inherited `chatId` does the same to its IndexedDB
+     * record. Both are silent.
      *
      * The URL goes back to `/` by `replaceState`, NOT `navigate`: a real navigation re-runs the mount
      * effect and remounts the route — the reload we are removing. The chat gets its own `/chat/:id` back
@@ -2523,12 +2316,13 @@ ${value.content}
     /** Call once a generation has finished and the files have stopped moving (§4.5.5). */
     checkpointProject,
     storeMessageHistory: async (messages: Message[]) => {
-      if (!db || messages.length === 0) {
+      messages = storableMessages(messages);
+
+      if (messages.length === 0 || isFromAnotherChat(messages)) {
         return;
       }
 
       const { firstArtifact } = workbenchStore;
-      messages = messages.filter((m) => !m.annotations?.includes('no-store'));
 
       /*
        * 🔴 A chat is INVISIBLE without BOTH a `urlId` and a `description` — that is what the sidebar
@@ -2549,6 +2343,18 @@ ${value.content}
         description.set(
           firstArtifact?.title ?? (firstUserMessage ? summarizeRequest([firstUserMessage])?.slice(0, 60) : undefined),
         );
+      }
+
+      /*
+       * Before the first `await`: from here on the user may open another chat, and everything below that
+       * reads the open chat would then read the wrong one.
+       */
+      const allMessages = [...archivedMessages, ...messages];
+      latestMessages.current = allMessages;
+      saveOpenConversation(allMessages, chatCreatedAt.current);
+
+      if (!db) {
+        return;
       }
 
       // The REF, not the state — see `urlIdRef`. Reading `urlId` here mints a second slug and lands on `…-2`.
@@ -2616,8 +2422,6 @@ ${value.content}
         return;
       }
 
-      const allMessages = [...archivedMessages, ...messages];
-
       /*
        * `_urlId`, NOT `urlId` — the slug just computed above, not the stale render's state.
        *
@@ -2638,84 +2442,15 @@ ${value.content}
         undefined,
         chatMetadata.get(),
       );
-
-      /*
-       * The server copy of the conversation is written by `checkpointProject` at the END of a
-       * generation, NOT here. This function runs on every mutation of the message array — many times
-       * a second while streaming — and uploading the whole conversation on each of those ticks is the
-       * same mistake that made checkpoints storm the server.
-       */
-      latestMessages.current = allMessages;
     },
 
-    /**
-     * Remix — clone this project into a new owned copy (SPEC §4.8 self-remix).
-     *
-     * The platform's unit is the server PROJECT (files + snapshot), not the local conversation. So this
-     * runs the self-remix (`/api/remix { projectId }`, `deriveRemix`) using the project id in the chat's
-     * metadata, and hands the clone to the builder's resume path (the same baton a shared-game remix
-     * uses). Only a pure-legacy chat with no server project (`metadata.projectId` absent) falls back to
-     * cloning just the local conversation, so the action never silently produces a dangling copy.
-     */
-    duplicateCurrentChat: async (listItemId: string) => {
-      const id = mixedId || listItemId;
-
-      if (!db || !id) {
-        return;
-      }
-
-      try {
-        const chat = await getMessages(db, id);
-        const sourceProjectId = chat?.metadata?.projectId;
-
-        if (sourceProjectId) {
-          const response = await fetch('/api/remix', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ projectId: sourceProjectId }),
-          });
-          const data = (await response.json()) as { projectId?: string; message?: string };
-
-          if (response.ok && data.projectId) {
-            setPendingRemix(data.projectId);
-
-            /*
-             * ONE TAB, ONE SANDBOX CONNECTION (the dashboard's `openBuilder` rule): when this tab is
-             * holding a project's sandbox, an SPA navigate cannot mount the clone — `bootForProject`
-             * refuses to re-point live stores at a second VM. A real page load starts fresh; the
-             * baton is sessionStorage, so it survives, and the boot splash narrates the open.
-             */
-            if (bootedProjectId()) {
-              window.location.href = '/';
-            } else {
-              navigate('/', { replace: true });
-              toast.success('Project remixed');
-            }
-
-            return;
-          }
-
-          toast.error(data.message ?? 'Failed to remix project');
-
-          return;
-        }
-
-        // Legacy fallback: a local-only chat with no server project — clone just the conversation.
-        const newId = await duplicateChat(db, id);
-        navigate(`/chat/${newId}`);
-        toast.success('Chat remixed successfully');
-      } catch (error) {
-        toast.error('Failed to remix');
-        console.log(error);
-      }
-    },
     importChat: async (description: string, messages: Message[], metadata?: IChatMetadata) => {
       if (!db) {
         return;
       }
 
       try {
-        const newId = await createChatFromMessages(db, description, messages, metadata);
+        const address = await storeImportedChat(db, description, messages, metadata);
 
         /*
          * 🔴 Set BEFORE the navigation, because the navigation is a full page load — this page and
@@ -2729,7 +2464,7 @@ ${value.content}
          */
         setPendingImport();
 
-        window.location.href = `/chat/${newId}`;
+        window.location.href = `/chat/${address}`;
         toast.success('Chat imported successfully');
       } catch (error) {
         if (error instanceof Error) {
@@ -2772,6 +2507,9 @@ function navigateChat(nextId: string) {
    */
   const url = new URL(window.location.href);
   url.pathname = `/chat/${nextId}`;
+
+  // Used up: a reload must not go back to that message again.
+  url.searchParams.delete('rewindTo');
 
   window.history.replaceState({}, '', url);
 }

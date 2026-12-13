@@ -719,7 +719,7 @@ export interface BillingConfig {
    * migration 0015), debited at registration BEFORE anything is provisioned. The build turn the user
    * sends afterwards is an ORDINARY turn billed cost-derived.
    *
-   * Owner decision 2026-07-29: 100–200 credits; 150 is the mid-band default.
+   * Only a project made from a platform template pays it; imports and remixes are free. Default 100.
    */
   projectCreateCredits: number;
 
@@ -751,7 +751,7 @@ function refuseRetiredCreationPriceEnv(context?: unknown): void {
       'CREATION_FLAT_CREDITS (set, but retired)',
       'Creating a project no longer runs a generation, so there is no creation turn to flat-price ' +
         '(§4.4a). The flat charge is now taken at project registration — set PROJECT_CREATE_CREDITS ' +
-        'instead (default 150, 0 disables). The first BUILD turn bills cost-derived like any other turn.',
+        'instead (default 100, 0 disables). The first BUILD turn bills cost-derived like any other turn.',
     );
   }
 }
@@ -760,15 +760,11 @@ function refuseRetiredCreationPriceEnv(context?: unknown): void {
  * See `BillingConfig.projectCreateCredits`. Env-tunable (`PROJECT_CREATE_CREDITS`), no deploy needed.
  *
  * **100 since 2026-07-30 (owner decision), down from 150.** It prices the clone/install/serve work of
- * standing a project up — no model is contacted (§4.4a) — and it is charged identically however the
- * project arrives, because every door goes through the same `POST /api/projects`: a typed prompt
- * (`Chat.client.tsx`) and an import (`registry/import-project.ts`) both call `createProject`, so
- * "prompt or import" is one code path, not two prices that have to be kept in step.
+ * standing a project up — no model is contacted (§4.4a).
  *
- * ⚠️ **`/api/remix` is the one project-creating door this does NOT price** — it calls `projects.create`
- * directly, with no quote and no debit, so a remix stands up a project and a VM for free. That is
- * either a growth loop worth paying for or an arbitrage; it is flagged rather than silently changed,
- * because charging strangers to remix a public game is a funnel decision (§4.8), not a billing bug.
+ * **Only a new project made from a platform template pays it (owner, 2026-12-12)** — a typed prompt, a
+ * platform card, the guided tour or Blank Canvas. Imports and remixes work on an existing project and are
+ * free. Every door still needs a verified account with a balance above zero (`project-account.ts`).
  */
 export const DEFAULT_PROJECT_CREATE_CREDITS = 100;
 

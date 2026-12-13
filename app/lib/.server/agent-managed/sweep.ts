@@ -34,6 +34,13 @@ import {
 /** A per-settlement id suffix — a generation is debited at most once (migration 0029), so ids never repeat. */
 const uniqueSuffix = () => `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
+/**
+ * How every generation id the sweep bills a chat under begins.
+ * @param chatId - The swept chat's server id.
+ * @returns The prefix; a unique suffix follows it.
+ */
+export const sweepIdPrefix = (chatId: string): string => `${chatId}_sweep_`;
+
 const logger = createScopedLogger('managed-sweep');
 
 /** The ledger's word for a swept turn — the stop tail's choice, so the credits panel names it as an edit. */
@@ -117,7 +124,7 @@ export async function sweepManagedChats(input: {
         projectId: row.projectId,
         chatId: row.id,
         userId,
-        generationId: `${row.id}_sweep_${uniqueSuffix()}`,
+        generationId: `${sweepIdPrefix(row.id)}${uniqueSuffix()}`,
         model: sessionModel(session) ?? config.model,
         statusKind: SWEEP_STATUS_KIND,
         sessionHourUsd: config.sessionHourUsd,

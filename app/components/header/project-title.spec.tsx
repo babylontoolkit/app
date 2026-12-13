@@ -1,127 +1,166 @@
 // @vitest-environment jsdom
 /**
- * 🔴 THE HEADER TITLE MUST NEVER GO BLANK WITHOUT SAYING WHY (owner report 2026-08-09:
- * *"What happened to the Project Title name on the top header bar?… Sometimes it disappears"*).
+ * The header names the project from its FOLDER, and never goes blank without saying why (SPEC §4.5.4d).
  *
- * `ProjectTitle` fetched the project and swallowed every failure with `.catch(() => undefined)`,
- * commented as *"an offline miss leaves the bar empty, exactly as it was before a name arrived"*. That
- * treats a PERMANENT failure as a slow success, and the failure here is not transient:
- * `requireOwnedProject` answers **404, not 403**, for a project that is missing or belongs to someone
- * else (§4.5.3's enumeration-oracle rule), so a project whose server row is gone returns the same
- * answer forever. The component rendered `null` and the one always-visible label naming what you are
- * looking at simply vanished, with nothing anywhere reporting it.
- *
- * MEASURED live: `GET /api/projects/prj_20260808175334_11t7jmh1` → `404 {"message":"That project does
- * not exist."}` for a project the browser still held with six local checkpoints, while a project
- * created after the server store was reset rendered its title normally — same build, same header,
- * which is exactly why it presents as intermittent.
- *
- * It matters past the label: a project the server cannot resolve also cannot be renamed, shared,
- * deployed, or given a §4.5.4c working copy. A blank bar hides a half-dead project behind what looks
- * like a cosmetic gap.
- *
- * The three states are asserted separately because the bug was precisely that two of them were one.
+ * The title once vanished on every failure, because "not loaded yet" and "could not be loaded" both rendered
+ * nothing (owner report 2026-08-09: *"What happened to the Project Title name on the top header bar?"*). The
+ * states are asserted separately here because the bug was precisely that two of them were one.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { atom } from 'nanostores';
 
-/*
- * `~/lib/persistence` boots the sandbox as an import side effect (the `sandbox-seam` rule), so it is
- * stubbed. The atom is created INSIDE the factory: `vi.mock` is hoisted above every import, so a
- * factory closing over a top-level binding throws at collect time.
- */
-vi.mock('~/lib/persistence', () => ({ projectId: atom<string | undefined>('prj_test') }));
-
-const getProject = vi.fn();
-const renameProject = vi.fn();
-
-vi.mock('~/lib/persistence/projects', () => ({
-  getProject: (...args: unknown[]) => getProject(...args),
-  renameProject: (...args: unknown[]) => renameProject(...args),
+const seams = vi.hoisted(() => ({
+  renameProject: vi.fn(),
+  refreshProjectLibrary: vi.fn(async () => undefined),
+  toastError: vi.fn(),
 }));
 
-vi.mock('react-toastify', () => ({ toast: { error: vi.fn() } }));
+/*
+ * `~/lib/persistence` starts the sandbox on import, so it is stubbed. The atoms are created INSIDE the
+ * factories: `vi.mock` is hoisted above every import.
+ */
+vi.mock('~/lib/persistence', () => ({ projectId: atom<string | undefined>('prj_test') }));
+vi.mock('~/lib/local-project', () => ({
+  localProjectState: atom<unknown>({ kind: 'unknown' }),
+  projectFacts: atom<unknown>(undefined),
+  refreshProjectFacts: async () => undefined,
+  writeProjectAgain: async () => undefined,
+}));
+vi.mock('~/lib/local-project/project-library', () => ({ refreshProjectLibrary: seams.refreshProjectLibrary }));
+vi.mock('~/lib/persistence/projects', () => ({ renameProject: seams.renameProject, MAX_PROJECT_NAME_LENGTH: 120 }));
+vi.mock('~/lib/persistence/chat-folder', () => ({
+  chatSaveState: atom<unknown>({ status: 'idle' }),
+  flushChatSaves: async () => undefined,
+}));
+vi.mock('react-toastify', () => ({ toast: { error: seams.toastError } }));
 
-const { ProjectTitle } = await import('./ProjectTitle.client');
+import { ProjectTitle } from './ProjectTitle.client';
+import { localProjectState, projectFacts } from '~/lib/local-project';
+import { chatSaveState } from '~/lib/persistence/chat-folder';
 
-/** A promise that never settles — the genuine "still asking" state. */
-const pending = () => new Promise(() => undefined);
+const FACTS = {
+  version: 1 as const,
+  projectId: 'prj_test',
+  name: 'Mario Kart Racer Clone',
+  templateId: 'gm_racing_v1',
+  createdAt: '2026-12-12T10:00:00.000Z',
+};
 
-describe('ProjectTitle', () => {
-  beforeEach(() => {
-    getProject.mockReset();
-    renameProject.mockReset();
-  });
+const OPEN_FOLDER = {
+  kind: 'connected' as const,
+  folderName: 'My Projects',
+  project: { dirName: 'mario-kart', pending: 0 },
+};
 
-  afterEach(cleanup);
+beforeEach(() => {
+  vi.clearAllMocks();
+  seams.renameProject.mockResolvedValue(FACTS);
+  projectFacts.set(FACTS);
+  localProjectState.set(OPEN_FOLDER);
+  chatSaveState.set({ status: 'saved' });
+});
 
-  it('renders the project name once it resolves', async () => {
-    getProject.mockResolvedValue({ name: 'Mario Kart Racer Clone' });
+afterEach(cleanup);
 
+const renameButton = () => screen.queryByRole('button', { name: 'Rename project' });
+
+describe('the name comes from the folder', () => {
+  it('shows the name and the rename control', () => {
     render(<ProjectTitle />);
 
-    expect(await screen.findByText('Mario Kart Racer Clone')).toBeTruthy();
+    expect(screen.getByText('Mario Kart Racer Clone')).toBeTruthy();
+    expect(screen.queryByText(/unavailable|not open/i)).toBeNull();
+    expect(renameButton()).not.toBeNull();
   });
 
-  /*
-   * A fallback label flashed on every open would be a worse lie than a brief gap, and this state
-   * always resolves — so "still asking" is the ONE case that may legitimately render nothing.
-   */
-  it('renders nothing while the fetch is still in flight', () => {
-    getProject.mockReturnValue(pending());
+  /* A label flashed on every open would be worse than a brief gap, and this state always resolves. */
+  it.each([
+    ['the folder is still being looked for', { kind: 'unknown' as const }],
+    ['the folder is open and the project is still loading', { kind: 'connected' as const, folderName: 'My Projects' }],
+  ])('shows nothing while %s', (_case, folder) => {
+    projectFacts.set(undefined);
+    localProjectState.set(folder);
 
     const { container } = render(<ProjectTitle />);
 
     expect(container.textContent).toBe('');
   });
 
-  /*
-   * THE REGRESSION. Before the fix this rendered `null` — identical to the pending state above — and
-   * the header silently lost its title.
-   */
-  it('says so when the project cannot be loaded, instead of going blank', async () => {
-    getProject.mockRejectedValue(Object.assign(new Error('That project does not exist.'), { status: 404 }));
+  it('never shows the name of another project', () => {
+    projectFacts.set({ ...FACTS, projectId: 'prj_before' });
 
     render(<ProjectTitle />);
 
-    expect(await screen.findByText(/project unavailable/i)).toBeTruthy();
+    expect(screen.queryByText('Mario Kart Racer Clone')).toBeNull();
   });
+});
 
-  /*
-   * Renaming posts to the same project the server just refused to resolve, so the pencil could only
-   * ever produce an error toast. Offering a control that cannot work is §4.1a's dead-end rule.
-   */
-  it('offers no rename control when the project is unavailable', async () => {
-    getProject.mockRejectedValue(new Error('nope'));
-
-    const { container } = render(<ProjectTitle />);
-
-    await screen.findByText(/project unavailable/i);
-    expect(container.querySelector('button')).toBeNull();
-  });
-
-  /*
-   * CONTROL — without this, every assertion above passes for a component that renders "Project
-   * unavailable" unconditionally, which is the same bug pointing the other way.
-   */
-  it('CONTROL: a resolved project shows its name and its rename control, not the failure text', async () => {
-    getProject.mockResolvedValue({ name: '3d Pac Man' });
-
-    const { container } = render(<ProjectTitle />);
-
-    await screen.findByText('3d Pac Man');
-    expect(screen.queryByText(/project unavailable/i)).toBeNull();
-
-    await waitFor(() => expect(container.querySelector('button')).not.toBeNull());
-  });
-
-  /* A row with no name is as unusable as one that failed, and it reaches the user the same way. */
-  it('treats a project that resolves with an empty name as unavailable', async () => {
-    getProject.mockResolvedValue({ name: '' });
+describe('a project with no readable name says why', () => {
+  it.each([
+    ['the details could not be read', OPEN_FOLDER, /project unavailable/i],
+    ['the folder is not open', { kind: 'needs-permission' as const, folderName: 'My Projects' }, /folder not open/i],
+  ])('when %s', (_case, folder, label) => {
+    projectFacts.set(undefined);
+    localProjectState.set(folder);
 
     render(<ProjectTitle />);
 
-    expect(await screen.findByText(/project unavailable/i)).toBeTruthy();
+    expect(screen.getByText(label)).toBeTruthy();
+
+    // Renaming writes to the folder that could not be read, so the control could only ever fail.
+    expect(renameButton()).toBeNull();
+  });
+});
+
+describe('renaming', () => {
+  async function renameTo(name: string) {
+    render(<ProjectTitle />);
+    fireEvent.click(renameButton()!);
+    fireEvent.change(screen.getByLabelText('Project name'), { target: { value: name } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save name' }));
+    await waitFor(() => expect(screen.queryByLabelText('Project name')).toBeNull());
+  }
+
+  it('writes the new name to the folder and refreshes the list of projects', async () => {
+    await renameTo('  Cart Racer  ');
+
+    expect(seams.renameProject).toHaveBeenCalledTimes(1);
+    expect(seams.renameProject).toHaveBeenCalledWith('prj_test', 'Cart Racer');
+    await waitFor(() => expect(seams.refreshProjectLibrary).toHaveBeenCalled());
+  });
+
+  it.each([
+    ['an empty name', '   '],
+    ['the same name', 'Mario Kart Racer Clone'],
+  ])('writes nothing for %s', async (_case, name) => {
+    await renameTo(name);
+
+    expect(seams.renameProject).not.toHaveBeenCalled();
+  });
+
+  it('puts the old name back and says why when the folder refuses', async () => {
+    seams.renameProject.mockRejectedValue(new Error('Your projects folder is not open.'));
+
+    await renameTo('Cart Racer');
+
+    await waitFor(() => expect(seams.toastError).toHaveBeenCalledWith('Your projects folder is not open.'));
+    expect(screen.getByText('Mario Kart Racer Clone')).toBeTruthy();
+  });
+});
+
+describe('the saved mark', () => {
+  it('says the project is on the disk', () => {
+    render(<ProjectTitle />);
+
+    expect(screen.getByRole('status').getAttribute('aria-label')).toBe('Saved');
+  });
+
+  it('says so when a conversation could not be written', () => {
+    chatSaveState.set({ status: 'failed', message: 'The disk is full.', retrying: true });
+
+    render(<ProjectTitle />);
+
+    expect(screen.getByRole('status').getAttribute('aria-label')).toBe('Not saved');
   });
 });

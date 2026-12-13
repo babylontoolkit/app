@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { MAP_EXCLUDE_GLOBS } from '~/lib/stores/files';
 import { scanOscSignals } from '~/utils/shell';
 import { NODEPOD_CAPABILITIES, NODEPOD_SHELL_COMMAND, createNodepodProvider } from './nodepod-provider';
-import { VITE_CACHE_SENTINEL, viteCacheKey } from './nodepod-vite-cache';
+import { VITE_CACHE_SENTINEL, viteCacheKey } from './vite-cache';
 import type { NodepodClient, NodepodProc, NodepodProcessHandle } from './nodepod-provider';
 import type { SandboxFileTree, SandboxWatchEvent } from './types';
 
@@ -315,7 +315,7 @@ describe('capabilities are pinned exactly', () => {
 
   /*
    * Nodepod's VFS is empty on every page load — the snapshot cache restores node_modules, never the
-   * user's source. Answering true would make a mount skip restoring the working copy, i.e. lose work.
+   * user's source. Answering true would make a mount skip restoring the saved copy, i.e. lose work.
    */
   it('reports bootRestoredFilesystem false', () => {
     expect(makeProvider().provider.bootRestoredFilesystem).toBe(false);
@@ -1216,7 +1216,7 @@ describe('watch and lifecycle', () => {
     expect(seen).toEqual([]);
   });
 
-  it('reports a server ready as an open port, and never invents a close', () => {
+  it('reports a server ready as an open port, and no close while the runtime still answers for it', () => {
     const fake = createFakeClient();
     let emit: ((port: number, url: string) => void) | undefined;
     const provider = createNodepodProvider(fake.client, {
@@ -1233,6 +1233,7 @@ describe('watch and lifecycle', () => {
     emit?.(5173, 'http://localhost/__virtual__/pod/5173');
 
     expect(events).toEqual([[5173, 'open', 'http://localhost/__virtual__/pod/5173']]);
+    provider.teardown();
   });
 
   it('tears the pod down', () => {

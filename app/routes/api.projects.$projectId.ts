@@ -1,8 +1,15 @@
 /**
- * One project — read, rename, delete (SPEC §4.5.3, §4.5.5).
+ * One project — read, update its platform or build plan, delete (SPEC §4.5.3, §4.5.5). Its name is in its
+ * folder on the user's computer (§4.5.4d), so there is nothing to rename here.
  *
  * Every method here goes through `requireOwnedProject`. That is not boilerplate: `projectId` comes
  * straight out of the URL, so it is a value the caller chooses.
+ *
+ * A PATCH that relabels a starter project to a platform the Desktop Client Bridge must build (Unity
+ * Engine, Unreal Engine) asks the same creation gate as `POST /api/projects` and is refused with
+ * `409 BRIDGE_REQUIRED` while the bridge cannot serve it — otherwise a ThreeJS create plus a relabel would
+ * walk around the gate (bridge-consent-import-gate T3). An import row (`origin: 'import'`) sets the platform it
+ * detected once its files land and is never checked.
  */
 import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from '@remix-run/cloudflare';
 import { requireUser } from '~/lib/.server/supabase/auth';
@@ -10,40 +17,28 @@ import { requireOwnedProject } from '~/lib/.server/projects/ownership';
 import { getProjectStore } from '~/lib/.server/projects/store';
 import { toWireProject } from '~/lib/.server/projects/wire';
 import { purgeProject } from '~/lib/.server/projects/purge';
-import type { CreationHandoff } from '~/lib/.server/projects/types';
+import type { CreationHandoff, Project } from '~/lib/.server/projects/types';
 import { mergeCreationPlan, parseCreationPlan } from '~/lib/agent/creation-plan';
 import { errorResponse } from '~/lib/.server/http';
+import { isGamePlatformId } from '~/lib/registry/platforms';
+import { IMPORT_ORIGIN } from '~/lib/registry/import-origin';
+import { bridgePlatformRefusal, bridgeRequiredResponse } from '~/lib/.server/bridge/creation-gate';
+import type { GamePlatformId } from '~/types/game-registry';
 
 /**
- * How much creation handoff a browser may store on a project (§4.4a, §4.2.8).
+ * Validate a first-build record sent by the browser. `null` CLEARS it, which is how a first build ends;
+ * anything that is not an object also clears, because a corrupt record is a project that should stop
+ * offering to build itself. Only the plan and the blank-canvas choice are kept: any text is dropped.
  *
- * The brief is machine-written, but it ARRIVES IN A BROWSER BODY and it is later sent to the model on
- * the most expensive turn in the product — so it is caller-supplied text on a paid path, and the cap is
- * the same reasoning as `MAX_INSTRUCTIONS_CHARS`: an unbounded one is an unbounded per-turn bill, and
- * nothing about it would ever throw. Generous enough for the real brief (~4KB with the media section)
- * plus a wizard's compiled selections.
- */
-const MAX_HANDOFF_PROMPT_CHARS = 8_000;
-
-/**
- * Validate a handoff sent by the browser. `null` CLEARS it — that is how the handoff ends on the first
- * build send, so it must be expressible; anything that is not an object also clears, because a corrupt
- * handoff is exactly a project that should stop offering to build itself.
- *
- * The machine-written `brief` field is RETIRED (owner, 2026-08-08) — an old client still sending one
- * has it silently dropped here. A malformed PLAN is likewise dropped rather than clearing the handoff:
- * clearing on a corrupt plan strands a half-built project with no way to resume.
+ * A malformed PLAN is dropped rather than clearing the record: clearing would strand a half-built project
+ * with no way to resume.
  */
 function parseCreationHandoff(value: unknown): CreationHandoff | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return undefined;
   }
 
-  const { userPrompt, plan, blankCanvas } = value as {
-    userPrompt?: unknown;
-    plan?: unknown;
-    blankCanvas?: unknown;
-  };
+  const { plan, blankCanvas } = value as { plan?: unknown; blankCanvas?: unknown };
 
   const parsedPlan = parseCreationPlan(plan);
 
@@ -54,11 +49,20 @@ function parseCreationHandoff(value: unknown): CreationHandoff | undefined {
      * it", which is the behaviour every project had before this flag existed.
      */
     ...(blankCanvas === true ? { blankCanvas: true } : {}),
-    ...(typeof userPrompt === 'string' && userPrompt.length > 0
-      ? { userPrompt: userPrompt.slice(0, MAX_HANDOFF_PROMPT_CHARS) }
-      : {}),
     ...(parsedPlan ? { plan: parsedPlan } : {}),
   };
+}
+
+/**
+ * Whether a PATCH's platform must pass the creation gate: it names a platform different from the row's, and
+ * the row is not an import. The same platform changes nothing, and an import brings its own files, so neither
+ * is a new gated project; ThreeJS and BabylonJS are passed through and answered by the gate itself without a bridge read.
+ * @param project - The stored row.
+ * @param requestedPlatform - The body's validated platform.
+ * @returns True when `bridgePlatformRefusal` must be asked.
+ */
+function relabelNeedsGate(project: Project, requestedPlatform: GamePlatformId): boolean {
+  return requestedPlatform !== project.platform && project.origin !== IMPORT_ORIGIN;
 }
 
 /**
@@ -92,7 +96,7 @@ export async function loader({ request, params, context }: LoaderFunctionArgs) {
     const user = await requireUser(request, context);
     const project = await requireOwnedProject(user, params.projectId!, context);
 
-    return json({ project: toWireProject(project, context) });
+    return json({ project: toWireProject(project) });
   } catch (error) {
     return errorResponse(error);
   }
@@ -105,39 +109,56 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
     const store = getProjectStore(context);
 
     if (request.method === 'DELETE') {
-      /*
-       * The whole reaper — published build, seed, conversation, working copy, VM, row, creation refund,
-       * in that order and for the reasons written there. It lives in `purge.ts` because account deletion
-       * (§4.5.1) reaps every one of a user's projects and must not re-derive the list: two copies of a
-       * list this long diverge silently, and the divergence leaves the user's bytes on our servers while
-       * the UI reports success.
-       */
+      // One reaper for this route and for account deletion: two lists of the same deletes would diverge.
       await purgeProject(project, { userId: user.id, context });
 
       return json({ ok: true });
     }
 
     /*
-     * Rename only.
-     *
-     * `linkedRepo`/`linkedBranch` used to be settable here, one field at a time. Under §4.5.4b that is
-     * no longer a pointer to a sync convenience — it is the address of the only permanent copy of the
-     * user's game, and it is only meaningful together with a `provider` (migration 0006's
-     * `projects_link_complete_check` refuses a half-set). Linking is a real operation with an OAuth
-     * token, a repo that must exist, and a push; it lives at `/api/projects/:id/github`. A patch route
-     * that could point a project at any string was a way to make a project claim it was saved
-     * somewhere it had never written a byte.
+     * The build record and the game platform. A name or a Git link in the body is ignored: both are kept in
+     * the project's folder, and Git requests carry the link themselves (`/api/projects/:id/github`).
      */
-    const body = await request.json<{ name?: string; creationHandoff?: unknown }>();
+    const body = await request.json<{ creationHandoff?: unknown; platform?: unknown }>();
+
+    /*
+     * The game platform, for a project whose platform is only known after it exists — an imported repo,
+     * registered before its clone fetched a file. Validated against the platform table AFTER the
+     * ownership check (a stranger's id is a 404 either way), and an unknown value is refused whole
+     * rather than stored: every later step reads this field to decide what the project is.
+     */
+    if ('platform' in body && !isGamePlatformId(body.platform)) {
+      return json(
+        {
+          error: true,
+          message: `Unknown game platform: ${String(body.platform)}.`,
+          statusCode: 400,
+          isRetryable: false,
+        },
+        { status: 400 },
+      );
+    }
+
+    /*
+     * The creation gate's PATCH wall: refused before `store.update`, so a refusal changes nothing — not the
+     * platform, and not a build record riding in the same body.
+     */
+    if (isGamePlatformId(body.platform) && relabelNeedsGate(project, body.platform)) {
+      const bridgeReason = await bridgePlatformRefusal(body.platform, user.id, context);
+
+      if (bridgeReason) {
+        return bridgeRequiredResponse(bridgeReason);
+      }
+    }
 
     const updated = await store.update(project.id, {
-      ...(body.name !== undefined ? { name: body.name.slice(0, 120) } : {}),
+      ...(isGamePlatformId(body.platform) ? { platform: body.platform } : {}),
       ...('creationHandoff' in body
         ? { creationHandoff: mergeCreationHandoff(project.creationHandoff, parseCreationHandoff(body.creationHandoff)) }
         : {}),
     });
 
-    return json({ project: toWireProject(updated, context) });
+    return json({ project: toWireProject(updated) });
   } catch (error) {
     return errorResponse(error);
   }

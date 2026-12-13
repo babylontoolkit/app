@@ -24,7 +24,7 @@ import { NewChatIntro } from './NewChatIntro';
 import { CreationHandoffCard } from './CreationHandoffCard';
 import { CreationPlanCard } from './CreationPlanCard';
 import { VaguePromptOffer } from './VaguePromptOffer';
-import type { GameRegistryEntry } from '~/types/game-registry';
+import type { GamePlatformId, GameRegistryEntry } from '~/types/game-registry';
 import type { WizardSelection } from '~/lib/registry/wizard';
 import type { ActionAlert, SupabaseAlert, DeployAlert, LlmErrorAlertType } from '~/types/actions';
 import DeployChatAlert from '~/components/deploy/DeployAlert';
@@ -42,7 +42,10 @@ import { ChatBox } from './ChatBox';
 import type { DesignScheme } from '~/types/design-scheme';
 import type { ElementInfo } from '~/components/workbench/Inspector';
 import LlmErrorAlert from './LLMApiAlert';
+import { BridgeAlert } from './BridgeAlert';
+import { chosenGamePlatformStore } from '~/lib/stores/game-platform';
 import { brand } from '~/config/brand';
+import { LegalFooter } from '~/components/legal/LegalLinks';
 
 const TEXTAREA_MIN_HEIGHT = 76;
 
@@ -80,6 +83,9 @@ interface BaseChatProps {
   clearSupabaseAlert?: () => void;
   deployAlert?: DeployAlert;
   clearDeployAlert?: () => void;
+
+  /** The open project's game platform (read from its files), for the ThreeJS bridge note; null before it is known. */
+  openProjectPlatform?: GamePlatformId | null;
   llmErrorAlert?: LlmErrorAlertType;
   clearLlmErrorAlert?: () => void;
 
@@ -147,6 +153,7 @@ export const BaseChat = React.forwardRef<HTMLDivElement, BaseChatProps>(
       clearAlert,
       deployAlert,
       clearDeployAlert,
+      openProjectPlatform,
       supabaseAlert,
       clearSupabaseAlert,
       llmErrorAlert,
@@ -180,6 +187,7 @@ export const BaseChat = React.forwardRef<HTMLDivElement, BaseChatProps>(
     ref,
   ) => {
     const TEXTAREA_MAX_HEIGHT = chatStarted ? 400 : 200;
+    const chosenGamePlatform = useStore(chosenGamePlatformStore);
     const [apiKeys, setApiKeys] = useState<Record<string, string>>(getApiKeysFromCookies());
     const [modelList, setModelList] = useState<ModelInfo[]>([]);
     const [isModelSettingsCollapsed, setIsModelSettingsCollapsed] = useState(false);
@@ -485,6 +493,13 @@ export const BaseChat = React.forwardRef<HTMLDivElement, BaseChatProps>(
                 })}
               >
                 <div className="flex flex-col gap-2">
+                  {/*
+                   * The ThreeJS / BabylonJS bridge note (validate-desktop-client-bridge T5): the landing page's chosen
+                   * platform before a project exists, the open project's platform after.
+                   */}
+                  <ClientOnly>
+                    {() => <BridgeAlert platform={chatStarted ? openProjectPlatform : chosenGamePlatform} />}
+                  </ClientOnly>
                   {deployAlert && (
                     <DeployChatAlert
                       alert={deployAlert}
@@ -607,6 +622,7 @@ export const BaseChat = React.forwardRef<HTMLDivElement, BaseChatProps>(
                 )}
               </div>
             </div>
+            {!chatStarted && <LegalFooter className="mt-auto pt-8 pb-4" />}
           </div>
           <ClientOnly>
             {() => (

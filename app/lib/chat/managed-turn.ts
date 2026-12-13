@@ -22,8 +22,8 @@ import type { TurnIdentity } from './turn-identity';
 export type AgentEngineHint = 'managed' | 'legacy';
 
 /**
- * The id prefix of a managed turn's reply as the SERVER stores it (T10, `managedAssistantId` in
- * `transcript-recovery.ts`). Client-safe, so both halves read one constant.
+ * The id prefix of a managed turn's reply as the SERVER names it (T10, `managedAssistantId` in
+ * `managed-reply.ts`). Client-safe, so both halves read one constant.
  */
 export const MANAGED_ASSISTANT_ID_PREFIX = 'managed-';
 
@@ -96,10 +96,10 @@ export function resumeAction(
   lastId?: string,
 ): { kind: 'reload' } | { kind: 'append'; content: string } {
   /*
-   * T10: the server stores a managed turn's reply at the end of EVERY request — including the one a
-   * closed tab detached. So a pending turn's saved transcript can end with THAT turn's partial reply
-   * (its id carries `MANAGED_ASSISTANT_ID_PREFIX`). Reload drops it and re-attaches; the server then
-   * replaces it with the whole reply under the same id. Appending would show the turn twice.
+   * T10: the browser saves a reply as it arrives, so a tab closed mid-turn leaves the part it had and
+   * a pending turn's saved transcript can end with THAT turn's partial reply (its id carries
+   * `MANAGED_ASSISTANT_ID_PREFIX`). Reload drops it and re-attaches; the whole reply then arrives under
+   * the same id. Appending would show the turn twice.
    */
   if (lastRole === 'user' || (lastRole === 'assistant' && lastId?.startsWith(MANAGED_ASSISTANT_ID_PREFIX))) {
     return { kind: 'reload' };

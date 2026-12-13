@@ -35,7 +35,7 @@ export const WORK_DIR_NAME = 'project';
  * inherited `/home/project` in silence and shown an empty workbench over a full project.
  *
  * ⚠️ Every root must also be a member of `SANDBOX_ROOTS` in `~/lib/common/sandbox-paths.ts`, which
- * recognises OTHER providers' roots too — a working copy outlives the provider that wrote it.
+ * recognises OTHER providers' roots too — a checkpoint outlives the provider that wrote it.
  * `sandbox-runtime.spec.ts` asserts that rather than trusting this sentence.
  */
 export const WORK_DIR =
@@ -191,7 +191,6 @@ export const PROVIDER_REGEX = /\[Provider: (.*?)\]\n\n/;
  * nothing here measures whether a delivered game starts.
  */
 export const DEFAULT_MODEL = 'claude-sonnet-5';
-export const PROMPT_COOKIE_KEY = 'cachedPrompt';
 export const TOOL_EXECUTION_APPROVAL = {
   APPROVE: 'Yes, approved.',
   REJECT: 'No, rejected.',

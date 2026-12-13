@@ -1,7 +1,7 @@
 /**
  * Skills sync (SPEC §4.11, spec/skills.md).
  *
- * Fetches `babylontoolkit/skills` at `main`, validates each agentskills.io bundle, stores a new
+ * Fetches `codewrxai/skills` at `main`, validates each agentskills.io bundle, stores a new
  * version per skill, and rebuilds the index text that doc-sync bakes into the system prompt.
  *
  * Failure guarantees (the whole point of this design):

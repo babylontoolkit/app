@@ -10,7 +10,7 @@
  *     every file gone, no event, the tree still rendering from memory;
  *   - a sentinel verdict that answers `mismatch` where it should answer `unknown` sends every warm
  *     VM that predates the sentinel down the restore-from-a-client-copy path the gate exists to
- *     avoid, which is the MEASURED bug (a stale working copy reverting a generated landing page).
+ *     avoid, which is the MEASURED bug (a stale saved copy reverting a generated landing page).
  *
  * `describeSandboxFailure` lives in `errors.ts` but is tested here on purpose: it is the same pure
  * boot-decision surface — the function that decides what a person is told when a boot dies — and its

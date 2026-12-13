@@ -34,6 +34,17 @@ const seams = vi.hoisted(() => ({
   awaitStarterRunning: vi.fn(),
 }));
 
+const folder = vi.hoisted(() => ({
+  createFolderForNewProject: vi.fn(async (_projectId: string, _facts: unknown) => ({})),
+}));
+
+/* jsdom cannot write to a projects folder, and without one nothing is created. The folder is taken as chosen. */
+vi.mock('~/lib/local-project', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('~/lib/local-project')>()),
+  requireProjectsFolderForWorkspace: async () => 'proceed',
+  ensureFolderForProject: async () => undefined,
+  createFolderForNewProject: folder.createFolderForNewProject,
+}));
 vi.mock('~/lib/registry/create-project', () => ({
   createProjectFromRegistry: seams.createProjectFromRegistry,
 }));
@@ -154,6 +165,22 @@ const REGISTRY_ENTRIES = [
     is_active: true,
     is_fallback: true,
   },
+
+  /*
+   * The real registry's ThreeJS fallback, beside the BabylonJS one above: a typed prompt (Path A) with nothing
+   * chosen must seed from the default platform's entries (BabylonJS), not from this row.
+   */
+  {
+    id: 'gm_three_blank_v1',
+    title: 'Blank Canvas',
+    genre: 'blank',
+    description: 'An empty ThreeJS scene.',
+    source_class: 'BlankMode.ts',
+    match_keywords: [],
+    is_active: true,
+    is_fallback: true,
+    platform: 'threejs',
+  },
 ];
 
 /**
@@ -216,7 +243,6 @@ import {
   readNewProjectMode,
 } from '~/lib/stores/new-project-mode';
 import { projectId } from '~/lib/persistence/useChatHistory';
-import { isCreationTurn } from '~/lib/chat/creation-turn';
 import { CREATION_BRIEF_MARKER } from '~/types/creation';
 import { compileWizardPrompt, summarizeSelection } from '~/lib/registry/wizard';
 import { ChatImpl } from './Chat.client';
@@ -280,12 +306,6 @@ beforeEach(() => {
         return new Response('0:"ok"\n', { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } });
       }
 
-      /*
-       * The UNREGISTERED-PROJECT fallback: `POST /api/projects` fails, the runtime is a WebContainer
-       * (`SANDBOX_REQUIRES_PROJECT: false`), so creation carries on and produces a local-only project
-       * with NO project id. See the describe at the bottom of this file for why that path needs its own
-       * coverage rather than being treated as a degenerate case of the happy one.
-       */
       if (url.includes('/api/projects') && (init?.method ?? 'GET') === 'POST' && typeof init?.body === 'string') {
         // The project NAME is derived separately from the carried brief — see the card-brief tests.
         created.push(JSON.parse(init.body));
@@ -685,111 +705,19 @@ describe('the first build turn is an ordinary turn — no hidden brief', () => {
 });
 
 /**
- * 🔴 THE UNREGISTERED-PROJECT FALLBACK — the path where the send read the mode with the WRONG rule.
- *
- * When `POST /api/projects` fails on a WebContainer runtime, creation deliberately carries on and hands
- * the user a local-only project (§1.3 principle 0 — nothing may stop a project from being created). It
- * has no project id, so `enterNewProjectMode` stores the mode under an EMPTY one: the mode belongs to
- * whatever is open, and writing it under the bare prefix instead would give every such project one
- * shared record.
- *
- * `sendMessage` once read and cleared it `if (activeProjectId)` — a rule that is false on exactly this
- * path, so the mode was never cleared and the premium pill stayed LOCKED for the rest of the session on
- * a project that had since been built. The degraded path is the branch nobody drives by hand, so it is
- * tested rather than trusted.
+ * A new project needs a registered row: the server checks the account, takes the fee and serves the private
+ * starter only to that row (owner, 2026-12-12). So a failed registration creates nothing, on any runtime.
  */
-describe('the unregistered-project fallback (no project id)', () => {
-  /** Create with registration failing — the project is local-only and the mode is keyed on ''. */
-  async function createUnregisteredProjectInMode() {
+describe('a project the server could not register', () => {
+  it('creates nothing and never asks for the starter', async () => {
     registrationFails = true;
     mountChat();
     await click('new project');
 
-    expect(newProjectModeStore.get()).toMatchObject({ projectId: '', userPrompt: CARD_PROMPT });
-
-    /* CONTROL — this really is the degraded path: nothing registered, so there is no project id. */
+    expect(created).toHaveLength(1);
+    expect(seams.createProjectFromRegistry).not.toHaveBeenCalled();
     expect(projectId.get()).toBeUndefined();
-  }
-
-  it('enters the mode under an empty project id when registration fails', async () => {
-    await createUnregisteredProjectInMode();
-  });
-
-  it('the first build send is an ordinary turn here too — one plain message, no marker', async () => {
-    await createUnregisteredProjectInMode();
-
-    outbound = 'build my kart racer';
-    await click('send');
-
-    const users = userMessagesOf(0);
-    expect(users).toHaveLength(1);
-    expect(users[0].annotations).toBeUndefined();
-    expect(users[0].content).toContain('build my kart racer');
-    expect(JSON.stringify(posted[0])).not.toContain(CREATION_BRIEF_MARKER);
-  });
-
-  /**
-   * 🔴 **AMENDED 2026-08-14 (§4.4e): the mode now ends with the PLAN, not with the send.**
-   *
-   * It used to clear the instant the build was posted. Phased creation makes that wrong twice: the
-   * plan is the only record of which phases are still owed (a tab that dies mid-build would strand a
-   * half-written project), and the mode's presence is what keeps the premium pill locked for EVERY
-   * phase rather than only the first — every phase is a build turn.
-   *
-   * The rule this test defends is unchanged in substance: the mode must not outlive the work. It just
-   * ends one moment later, and the assertion is now that it ends when the plan is complete.
-   */
-  it('the first build send CLEARS the mode — it does not outlive the project it belongs to', async () => {
-    await createUnregisteredProjectInMode();
-
-    outbound = 'build my kart racer';
-    await click('send');
-
     expect(newProjectModeStore.get()).toBeNull();
-    expect(localStorage.getItem(newProjectModeKey(''))).toBeNull();
-  });
-
-  /**
-   * 🔴 NO PLAN ON THIS PATH, AND THAT IS THE POINT (§4.4e, 2026-08-14).
-   *
-   * Phased creation needs a project ROW: the server derives "this is a build turn" from
-   * `creation_handoff` (`projectOwesBuild`), and with no project id `/api/agent` never loads one. A
-   * plan here would post four turns the server treats as ordinary EDITS — four times the cost of the
-   * single turn it replaced, with none of the protections it exists to buy.
-   *
-   * So this path keeps the pre-phase behaviour exactly, and the assertion is the request count: one
-   * send, one turn.
-   */
-  it('runs a single turn — a plan without a project row would be four ordinary edits', async () => {
-    await createUnregisteredProjectInMode();
-
-    outbound = 'build my kart racer';
-    await click('send');
-
-    expect(agentRequests()).toHaveLength(1);
-    expect((posted[0] as { creationPhase?: string }).creationPhase).toBeUndefined();
-  });
-
-  /**
-   * The premium pill UNLOCKS after. Asserted by driving `isCreationTurn` — the one function the pill
-   * reads — over the state this send actually left behind, rather than over a hand-built input: a mode
-   * that no code path clears is a lock nothing lifts, and that is what this pairing exists to prove.
-   */
-  it('leaves isCreationTurn FALSE once the build has been sent', async () => {
-    await createUnregisteredProjectInMode();
-
-    /* Locked while the mode is armed. */
-    expect(isCreationTurn({ messages: [], newProjectMode: newProjectModeStore.get() })).toBe(true);
-
-    outbound = 'build my kart racer';
-    await click('send');
-
-    expect(
-      isCreationTurn({
-        messages: [{ role: 'user', content: 'build my kart racer' }],
-        newProjectMode: newProjectModeStore.get(),
-      }),
-    ).toBe(false);
   });
 });
 
@@ -892,7 +820,10 @@ describe('a picked game type carries its own brief', () => {
   it('does NOT rename the project after the card copy', async () => {
     await createProjectInMode();
 
-    expect(created.at(-1)?.name).toBe('Arcade Racing');
+    expect(folder.createFolderForNewProject).toHaveBeenLastCalledWith(
+      'proj_1',
+      expect.objectContaining({ name: 'Arcade Racing' }),
+    );
   });
 
   /*

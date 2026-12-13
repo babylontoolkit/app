@@ -31,21 +31,6 @@ describe('nothing to do', () => {
   });
 });
 
-describe('it never writes over a repo, and never resolves a divergence', () => {
-  /*
-   * 🔴 The repo is the user's own committed history. Writing a local artifact over it is the silent
-   * merge §4.13 forbids outright.
-   */
-  it('does nothing when the files came from the repo', () => {
-    expect(detectUnappliedTurn({ ...base, source: 'repo' })).toEqual({ action: 'none' });
-  });
-
-  /* The divergence dialog exists to ask this question — answering it by writing files pre-empts it. */
-  it('does nothing on a divergence', () => {
-    expect(detectUnappliedTurn({ ...base, source: 'diverged' })).toEqual({ action: 'none' });
-  });
-});
-
 describe('applying without asking, only when nothing can be destroyed', () => {
   it('applies when the project has no files from any source', () => {
     expect(detectUnappliedTurn({ ...base, source: 'empty', mountedMessageId: undefined })).toEqual({
@@ -69,8 +54,8 @@ describe('otherwise it ASKS', () => {
     expect(detectUnappliedTurn(base)).toEqual({ action: 'offer', messageId: 'msg-9' });
   });
 
-  it('offers when a recovered working copy is behind the last turn', () => {
-    expect(detectUnappliedTurn({ ...base, source: 'working' })).toEqual({ action: 'offer', messageId: 'msg-9' });
+  it('offers when the project folder is behind the last turn', () => {
+    expect(detectUnappliedTurn({ ...base, source: 'disk' })).toEqual({ action: 'offer', messageId: 'msg-9' });
   });
 
   /* A copy with no recorded message id says nothing about which turns it contains — still ask. */
@@ -87,9 +72,7 @@ describe('an answered question stays answered', () => {
    * The loop this closes (2026-07-26).
    *
    * Neither dialog button recorded anything, so the next mount re-derived the same facts and asked
-   * again — forever, about a turn the user had explicitly decided about. Compounded by the recovery
-   * path writing a `'Recovered'` checkpoint with no `messageId`, which made every SUBSEQUENT mount
-   * re-ask too, even once the working copy was no longer involved.
+   * again — forever, about a turn the user had explicitly decided about.
    */
   const base = {
     source: 'local' as const,
@@ -111,17 +94,14 @@ describe('an answered question stays answered', () => {
   });
 
   /* The record outranks the source rules, so it holds wherever the project mounts from next. */
-  it('holds for a working-copy mount too', () => {
-    expect(detectUnappliedTurn({ ...base, source: 'working', resolvedMessageId: 'msg-9' })).toEqual({
+  it('holds when the files came from the project folder too', () => {
+    expect(detectUnappliedTurn({ ...base, source: 'disk', resolvedMessageId: 'msg-9' })).toEqual({
       action: 'none',
     });
   });
 
-  /**
-   * The false positive the working-copy `messageId` removes at source: a recovery copy that DOES carry
-   * the last turn must never raise the dialog in the first place, answered or not.
-   */
-  it('never asks when the mounted working copy already carries the last turn', () => {
-    expect(detectUnappliedTurn({ ...base, source: 'working', mountedMessageId: 'msg-9' })).toEqual({ action: 'none' });
+  /* A copy that DOES carry the last turn must never raise the dialog, answered or not. */
+  it('never asks when the project folder already carries the last turn', () => {
+    expect(detectUnappliedTurn({ ...base, source: 'disk', mountedMessageId: 'msg-9' })).toEqual({ action: 'none' });
   });
 });

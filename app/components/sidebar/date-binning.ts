@@ -1,35 +1,42 @@
 import { format, isAfter, isThisWeek, isThisYear, isToday, isYesterday, subDays } from 'date-fns';
-import type { ChatHistoryItem } from '~/lib/persistence';
 
-type Bin<T extends ChatHistoryItem = ChatHistoryItem> = { category: string; items: T[] };
-
-export function binDates<T extends ChatHistoryItem>(_list: T[]) {
-  const list = _list.toSorted((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
-
-  const binLookup: Record<string, Bin<T>> = {};
-  const bins: Array<Bin<T>> = [];
-
-  list.forEach((item) => {
-    const category = dateCategory(new Date(item.timestamp));
-
-    if (!(category in binLookup)) {
-      const bin = {
-        category,
-        items: [item],
-      };
-
-      binLookup[category] = bin;
-
-      bins.push(bin);
-    } else {
-      binLookup[category].items.push(item);
-    }
-  });
-
-  return bins;
+/** Everything the bins need to know about a row. */
+interface Dated {
+  /** ISO date. */
+  updatedAt: string;
 }
 
-function dateCategory(date: Date) {
+interface Bin<Item> {
+  category: string;
+  items: Item[];
+}
+
+const RECENT_DAYS = 30;
+
+/** Group a newest-first list under "Today", "Yesterday" and so on, keeping its order. */
+export function binDates<Item extends Dated>(items: readonly Item[]): Bin<Item>[] {
+  const bins = new Map<string, Item[]>();
+
+  for (const item of items) {
+    const category = dateCategory(new Date(item.updatedAt));
+    const bin = bins.get(category);
+
+    if (bin) {
+      bin.push(item);
+    } else {
+      bins.set(category, [item]);
+    }
+  }
+
+  return [...bins].map(([category, binItems]) => ({ category, items: binItems }));
+}
+
+function dateCategory(date: Date): string {
+  // A hand-edited chat file may hold anything, and `format` throws on a date that is none.
+  if (Number.isNaN(date.getTime())) {
+    return 'Date unknown';
+  }
+
   if (isToday(date)) {
     return 'Today';
   }
@@ -43,17 +50,10 @@ function dateCategory(date: Date) {
     return format(date, 'EEE');
   }
 
-  const thirtyDaysAgo = subDays(new Date(), 30);
-
-  if (isAfter(date, thirtyDaysAgo)) {
-    return 'Past 30 Days';
+  if (isAfter(date, subDays(new Date(), RECENT_DAYS))) {
+    return `Past ${RECENT_DAYS} Days`;
   }
 
-  if (isThisYear(date)) {
-    // e.g., "Jan" instead of "January"
-    return format(date, 'LLL');
-  }
-
-  // e.g., "Jan 2023" instead of "January 2023"
-  return format(date, 'LLL yyyy');
+  // e.g., "Jan", and "Jan 2023" for another year
+  return format(date, isThisYear(date) ? 'LLL' : 'LLL yyyy');
 }

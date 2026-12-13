@@ -9,8 +9,11 @@
  * Spam control is deliberately cheap and best-effort: a short per-share cooldown held in process
  * memory. It is NOT a security control (a multi-instance deploy has one window per instance, and a
  * determined abuser rotates ids) — it just stops a stuck "Report" button or a bored kid from filling
- * the table in one sitting. The real backstop is that the queue is admin-curated and a share can be
- * unpublished in one click.
+ * the table in one sitting. The real backstop is that the queue is admin-curated and staff can take a
+ * game down in one click.
+ *
+ * A report is about the GAME, named by its share id. It never names a project: the project may be gone,
+ * or live on a computer we have never seen, while the game is still online.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -22,7 +25,6 @@ const logger = createScopedLogger('share.reports');
 
 export interface PlayReport {
   id: string;
-  projectId: string;
   shareId: string;
   reason?: string;
   reporterId?: string;
@@ -31,7 +33,6 @@ export interface PlayReport {
 }
 
 export interface FileReportInput {
-  projectId: string;
   shareId: string;
   reason?: string;
   reporterId?: string;
@@ -62,7 +63,6 @@ export async function fileReport(input: FileReportInput, context?: unknown, now 
   if (isSupabaseConfigured(context)) {
     const db = await createAdminClient(context);
     const { error } = await db.from('play_reports').insert({
-      project_id: input.projectId,
       share_id: input.shareId,
       reason: input.reason ?? null,
       reporter_id: input.reporterId ?? null,
@@ -97,6 +97,44 @@ export async function listOpenReports(context?: unknown, limit = 100): Promise<P
     .filter((r) => r.status === 'open')
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .slice(0, limit);
+}
+
+/** One report by its id, whatever its state. */
+export async function getReport(id: string, context?: unknown): Promise<PlayReport | null> {
+  if (isSupabaseConfigured(context)) {
+    const db = await createAdminClient(context);
+    const { data } = await db.from('play_reports').select().eq('id', id).maybeSingle();
+
+    return data ? rowToReport(data) : null;
+  }
+
+  const rows = await fsAllReports();
+
+  return rows.find((report) => report.id === id) ?? null;
+}
+
+/** Settle every open report about one game: it was taken down, so there is nothing left to review. */
+export async function closeReportsForGame(shareId: string, context?: unknown): Promise<void> {
+  if (isSupabaseConfigured(context)) {
+    const db = await createAdminClient(context);
+    const { error } = await db
+      .from('play_reports')
+      .update({ status: 'actioned' })
+      .eq('share_id', shareId)
+      .eq('status', 'open');
+
+    if (error) {
+      logger.error(`Failed to close the reports of ${shareId}: ${error.message}`);
+    }
+
+    return;
+  }
+
+  for (const report of await fsAllReports()) {
+    if (report.shareId === shareId && report.status === 'open') {
+      await fsResolveReport(report.id, 'actioned');
+    }
+  }
 }
 
 export async function resolveReport(id: string, status: 'actioned' | 'dismissed', context?: unknown): Promise<void> {
@@ -134,7 +172,6 @@ async function fsFileReport(input: FileReportInput): Promise<void> {
 
   const report: PlayReport = {
     id: newId(),
-    projectId: input.projectId,
     shareId: input.shareId,
     reason: input.reason,
     reporterId: input.reporterId,
@@ -182,7 +219,6 @@ async function fsResolveReport(id: string, status: 'actioned' | 'dismissed'): Pr
 function rowToReport(row: Record<string, any>): PlayReport {
   return {
     id: row.id,
-    projectId: row.project_id,
     shareId: row.share_id,
     reason: row.reason ?? undefined,
     reporterId: row.reporter_id ?? undefined,

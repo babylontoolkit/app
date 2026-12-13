@@ -199,7 +199,7 @@ describe('everything it can emit is allow-list legal', () => {
  * MEASURED 2026-08-03: this chained install turned a real project's 220,682-byte / 365-package
  * `package-lock.json` into 2,127 bytes describing only this package, whereupon the caret ranges
  * re-resolved, a duplicate `@babylonjs/core` appeared, and `tsc` failed with 33 errors on a project
- * that builds perfectly. Fixed at source in @babylonjs-toolkit/nodepod 1.9.18-btk.6; this is the
+ * that builds perfectly. Fixed at source in @codewrx/nodepod-workspace 1.9.18-btk.6; this is the
  * half we control, and it holds whatever the package manager does.
  */
 describe('the platform workaround stays out of the user’s repository', () => {

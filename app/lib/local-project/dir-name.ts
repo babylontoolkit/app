@@ -53,6 +53,29 @@ export function parseProjectMarker(text: string): ProjectMarker | undefined {
   }
 }
 
+/**
+ * Which of several folders carrying the SAME project id is the project — the others are copies someone
+ * made by hand. One rule for the list and for the lookup that opens a project: if they disagreed, the
+ * dashboard would show one folder and open another.
+ *
+ * The folder still named after the project's marker wins; then the shortest name, because every system
+ * names a copy by adding to the original ("kart-racer copy", "kart-racer - Copy", "kart-racer (2)");
+ * then alphabetical order, so the answer never depends on the order the disk lists them in.
+ */
+export function pickOwnFolder<Candidate extends { folderName: string; marker: ProjectMarker }>(
+  candidates: readonly Candidate[],
+): Candidate | undefined {
+  const isNamedAfterMarker = ({ folderName, marker }: Candidate): boolean =>
+    folderName.toLowerCase() === slugForFolder(marker.name);
+
+  return [...candidates].sort(
+    (left, right) =>
+      Number(isNamedAfterMarker(right)) - Number(isNamedAfterMarker(left)) ||
+      left.folderName.length - right.folderName.length ||
+      left.folderName.localeCompare(right.folderName),
+  )[0];
+}
+
 /** The marker never enters the sandbox or the model's context — it is the folder's, not the game's. */
 export function isProjectMarkerPath(rel: string): boolean {
   return rel === PROJECT_MARKER_FILE;

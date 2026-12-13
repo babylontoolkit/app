@@ -81,8 +81,11 @@ export default defineConfig((config) => {
         },
       },
       config.mode !== 'test' && remixCloudflareDevProxy(),
-      // The Remix plugin injects a React-refresh preamble that throws in the vitest runtime; under test
-      // we transform JSX with @vitejs/plugin-react instead (dev/prod builds are untouched).
+
+      /*
+       * The Remix plugin injects a React-refresh preamble that throws in the vitest runtime; under test
+       * we transform JSX with @vitejs/plugin-react instead (dev/prod builds are untouched).
+       */
       config.mode !== 'test' &&
         remixVitePlugin({
           future: {
@@ -114,6 +117,11 @@ export default defineConfig((config) => {
       },
     },
     test: {
+      /*
+       * The default spec glob, plus the feature tests that live beside their plan in the workspace's
+       * `.agents/specs/<feature>/tests/` folders — so `pnpm test` runs them with everything else.
+       */
+      include: ['**/*.{test,spec}.?(c|m)[jt]s?(x)', '../.agents/specs/*/tests/**/*.spec.ts?(x)'],
       exclude: [
         '**/node_modules/**',
         '**/dist/**',

@@ -32,7 +32,7 @@ export const links: LinksFunction = () => [
     href: brand.assets.favicon,
     type: 'image/x-icon',
   },
-  { rel: 'apple-touch-icon', href: '/apple-touch-icon.png', sizes: '180x180' },
+  { rel: 'apple-touch-icon', href: '/apple-touch-icon.png?v=8', sizes: '180x180' },
   { rel: 'manifest', href: '/manifest.webmanifest' },
   { rel: 'stylesheet', href: reactToastifyStyles },
   { rel: 'stylesheet', href: tailwindReset },

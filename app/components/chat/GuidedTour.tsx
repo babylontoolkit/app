@@ -1,19 +1,43 @@
 /**
  * The Guided Tour wizard (SPEC §4.7) — the non-developer front door.
  *
- * Four steps: game type → vibe → mechanics → your twist. It compiles to a first message and drops the
- * user into the builder with generation already streaming (target: first playable change in under 90
- * seconds).
+ * Five steps: game platform → game type → vibe → mechanics → your twist. It compiles to a first
+ * message and drops the user into the builder with generation already streaming (target: first
+ * playable change in under 90 seconds).
+ *
+ * The first step, **Game platform** (`game-platform-pill` T5), is pre-set from the landing pill and IS
+ * the pill: choosing here sets it too, so the tour and the prompt box can never disagree about where
+ * the project is created. The game types and the features follow it — a Toolkit-backed feature is
+ * offered on BabylonJS only (`mechanicsFor`). A platform that cannot be created on shows its own reason, as
+ * in the pill's panel (`gamePlatformBlock`); one the Desktop Client Bridge cannot build yet adds **Set up the
+ * bridge**, which closes the tour and opens the bridge dialog (validate-desktop-client-bridge T5), and the
+ * tour cannot move past a platform that is blocked.
  *
  * It is reached ONLY by explicit request, or when a prompt is too vacuous to act on — and even then
  * it is offered, never forced (§4.4a Path C). Content is data (`app/config/wizard.json`), so genres,
  * vibes and mechanics change without a deploy.
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useStore } from '@nanostores/react';
 import { Dialog, DialogRoot } from '~/components/ui/Dialog';
 import { classNames } from '~/utils/classNames';
-import type { GameRegistryEntry } from '~/types/game-registry';
+import type { GamePlatformId, GameRegistryEntry } from '~/types/game-registry';
 import { WIZARD_CONFIG, type WizardSelection, mechanicsFor, summarizeSelection } from '~/lib/registry/wizard';
+import { GAME_PLATFORMS, entriesForPlatform, platformOfEntry } from '~/lib/registry/platforms';
+import { bridgeReadinessStore, refreshBridgeReadiness } from '~/lib/stores/bridge-readiness';
+import {
+  chosenGamePlatformStore,
+  gamePlatformAvailabilityStore,
+  gamePlatformBlock,
+  setGamePlatform,
+} from '~/lib/stores/game-platform';
+import {
+  BRIDGE_SETUP_ATTR,
+  SET_UP_BRIDGE_LABEL,
+  blockBadge,
+  offersBridgeSetup,
+  openBridgeSetup,
+} from './GamePlatformPanel';
 
 interface GuidedTourProps {
   open: boolean;
@@ -22,7 +46,35 @@ interface GuidedTourProps {
   onComplete: (selection: WizardSelection) => void;
 }
 
-const STEPS = ['Game type', 'Vibe', 'Features', 'Your twist'] as const;
+/** The tour's steps, in order. Exported so a spec can pin that it opens on Game platform. */
+export const STEPS = ['Game platform', 'Game type', 'Vibe', 'Features', 'Your twist'] as const;
+
+/** Step indexes, named so the render below reads as the steps rather than as numbers. */
+const PLATFORM_STEP = 0;
+const GAME_TYPE_STEP = 1;
+const VIBE_STEP = 2;
+const FEATURES_STEP = 3;
+const TWIST_STEP = 4;
+
+/**
+ * Whether the tour may move on from a step: the platform step needs a platform that can be created on, the
+ * game type step a picked game type; every other step is optional.
+ * @param step - The current step index.
+ * @param hasEntry - Whether a game type is picked.
+ * @param platformBlocked - Whether the chosen platform is blocked (Coming soon or the bridge).
+ * @returns True when Next is enabled.
+ */
+function advanceAllowed(step: number, hasEntry: boolean, platformBlocked: boolean): boolean {
+  if (step === PLATFORM_STEP) {
+    return !platformBlocked;
+  }
+
+  if (step === GAME_TYPE_STEP) {
+    return hasEntry;
+  }
+
+  return true;
+}
 
 export function GuidedTour({ open, entries, onClose, onComplete }: GuidedTourProps) {
   const [step, setStep] = useState(0);
@@ -30,18 +82,48 @@ export function GuidedTour({ open, entries, onClose, onComplete }: GuidedTourPro
   const [vibeId, setVibeId] = useState<string | undefined>();
   const [mechanicIds, setMechanicIds] = useState<string[]>([]);
   const [twist, setTwist] = useState('');
+  const platformId = useStore(chosenGamePlatformStore);
+  const availability = useStore(gamePlatformAvailabilityStore);
+  const readiness = useStore(bridgeReadinessStore);
+  const bridgeEnabled = readiness?.enabled ?? true;
+
+  // Opening the tour re-checks the bridge, like opening the pill's panel.
+  useEffect(() => {
+    if (open) {
+      void refreshBridgeReadiness();
+    }
+  }, [open]);
+
+  const platformEntries = useMemo(() => entriesForPlatform(entries, platformId), [entries, platformId]);
 
   const mechanics = useMemo(
     () =>
       entry
         ? // A gated mechanic (e.g. an online leaderboard) stays hidden until its requirement is met.
-          mechanicsFor(entry.id).filter((mechanic) => !mechanic.requires)
+          mechanicsFor(entry.id, WIZARD_CONFIG, platformOfEntry(entry)).filter((mechanic) => !mechanic.requires)
         : [],
     [entry],
   );
 
   const selection: WizardSelection | null = entry ? { entry, vibeId, mechanicIds, twist } : null;
-  const canAdvance = step === 0 ? Boolean(entry) : true;
+  const chosenBlocked = gamePlatformBlock(platformId, availability, readiness) !== null;
+  const canAdvance = advanceAllowed(step, Boolean(entry), chosenBlocked);
+
+  /**
+   * Chooses the platform — the pill's choice too. A game type and features picked on another platform
+   * no longer apply, so they are cleared.
+   * @param nextPlatformId - The platform clicked.
+   */
+  const choosePlatform = (nextPlatformId: GamePlatformId) => {
+    if (!setGamePlatform(nextPlatformId)) {
+      return;
+    }
+
+    if (entry && platformOfEntry(entry) !== nextPlatformId) {
+      setEntry(null);
+      setMechanicIds([]);
+    }
+  };
 
   const reset = () => {
     setStep(0);
@@ -54,6 +136,12 @@ export function GuidedTour({ open, entries, onClose, onComplete }: GuidedTourPro
   const close = () => {
     reset();
     onClose();
+  };
+
+  /** Closes the tour and opens the bridge dialog for pairing — no project needed. */
+  const setUpBridge = () => {
+    close();
+    openBridgeSetup();
   };
 
   const toggleMechanic = (id: string) => {
@@ -94,8 +182,46 @@ export function GuidedTour({ open, entries, onClose, onComplete }: GuidedTourPro
           </div>
 
           <div className="min-h-64 max-h-96 overflow-y-auto flex flex-col gap-2">
-            {step === 0 &&
-              entries.map((candidate) => (
+            {step === PLATFORM_STEP &&
+              GAME_PLATFORMS.map((platform) => {
+                const block = gamePlatformBlock(platform.id, availability, readiness);
+                const isAvailable = block === null;
+
+                return (
+                  <div key={platform.id} className="flex flex-col gap-1">
+                    <button
+                      type="button"
+                      disabled={!isAvailable}
+                      data-platform-id={platform.id}
+                      onClick={() => choosePlatform(platform.id)}
+                      className={classNames(
+                        optionClass(platformId === platform.id),
+                        isAvailable ? '' : 'opacity-60 cursor-not-allowed',
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-sm font-medium">
+                        {platform.label}
+                        {block && <span className="text-[10px] uppercase tracking-wide">{blockBadge(block)}</span>}
+                      </div>
+                      <div className="text-xs opacity-80 mt-0.5">{block ? block.reason : platform.description}</div>
+                    </button>
+                    {offersBridgeSetup(block, bridgeEnabled) && (
+                      <button
+                        type="button"
+                        onClick={setUpBridge}
+                        className="self-start inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium border border-bolt-elements-borderColor text-bolt-elements-item-contentAccent hover:bg-bolt-elements-item-backgroundActive transition-theme"
+                        {...{ [BRIDGE_SETUP_ATTR]: '' }}
+                      >
+                        <div className="i-ph:plugs-connected text-sm" />
+                        {SET_UP_BRIDGE_LABEL}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+
+            {step === GAME_TYPE_STEP &&
+              platformEntries.map((candidate) => (
                 <button
                   key={candidate.id}
                   type="button"
@@ -107,7 +233,7 @@ export function GuidedTour({ open, entries, onClose, onComplete }: GuidedTourPro
                 </button>
               ))}
 
-            {step === 1 &&
+            {step === VIBE_STEP &&
               WIZARD_CONFIG.vibes.map((vibe) => (
                 <button
                   key={vibe.id}
@@ -120,7 +246,7 @@ export function GuidedTour({ open, entries, onClose, onComplete }: GuidedTourPro
                 </button>
               ))}
 
-            {step === 2 &&
+            {step === FEATURES_STEP &&
               (mechanics.length === 0 ? (
                 <p className="text-sm text-bolt-elements-textSecondary">
                   A blank canvas has no presets — tell us what you want in the next step.
@@ -138,7 +264,7 @@ export function GuidedTour({ open, entries, onClose, onComplete }: GuidedTourPro
                 ))
               ))}
 
-            {step === 3 && (
+            {step === TWIST_STEP && (
               <div className="flex flex-col gap-3">
                 <textarea
                   value={twist}
@@ -165,10 +291,10 @@ export function GuidedTour({ open, entries, onClose, onComplete }: GuidedTourPro
           <div className="flex justify-between items-center">
             <button
               type="button"
-              onClick={step === 0 ? close : () => setStep(step - 1)}
+              onClick={step === PLATFORM_STEP ? close : () => setStep(step - 1)}
               className="text-sm text-bolt-elements-textSecondary hover:text-bolt-elements-textPrimary"
             >
-              {step === 0 ? 'Cancel' : 'Back'}
+              {step === PLATFORM_STEP ? 'Cancel' : 'Back'}
             </button>
 
             <button

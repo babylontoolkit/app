@@ -49,6 +49,12 @@ const seams = vi.hoisted(() => ({
   awaitStarterRunning: vi.fn(),
 }));
 
+/* jsdom cannot write to a projects folder, and without one nothing is created. The folder is taken as chosen. */
+vi.mock('~/lib/local-project', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('~/lib/local-project')>()),
+  requireProjectsFolderForWorkspace: async () => 'proceed',
+  createFolderForNewProject: async () => ({}),
+}));
 vi.mock('~/lib/registry/create-project', () => ({
   createProjectFromRegistry: seams.createProjectFromRegistry,
 }));
@@ -164,8 +170,7 @@ vi.mock('./BaseChat', () => ({
   ),
 }));
 
-import Cookies from 'js-cookie';
-import { PROMPT_COOKIE_KEY } from '~/utils/constants';
+import { forgetPromptDraft } from '~/lib/chat/prompt-draft';
 import { bootProgress } from '~/lib/stores/boot-progress';
 import { modelTierStore } from '~/lib/stores/settings';
 import { sessionStore } from '~/lib/stores/session';
@@ -246,7 +251,7 @@ beforeEach(() => {
   wire = [];
   generationSeq = 0;
 
-  Cookies.remove(PROMPT_COOKIE_KEY);
+  forgetPromptDraft();
   modelTierStore.set('standard');
   sessionStore.set(eligibleSession());
   workbench.alert.set(undefined);

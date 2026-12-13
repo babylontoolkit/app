@@ -22,7 +22,7 @@
  *
  * Each of those is a one-line change away from returning, and none of them would fail a behavioural
  * test — the platform kept working, it just fed the model the wrong instructions. So the guard is
- * structural, in the `outbound-enumerate.spec.ts` / `no-server-storage.spec.ts` shape: it reads the
+ * structural, in the `outbound-enumerate.spec.ts` / `no-project-content.spec.ts` shape: it reads the
  * source, and it carries CONTROLS proving the reader still sees anything at all.
  */
 import { describe, expect, it, vi } from 'vitest';

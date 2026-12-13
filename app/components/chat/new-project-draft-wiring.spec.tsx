@@ -9,7 +9,7 @@
  *
  *   1. `clearDraft` is handed something that is not `clearDraftPrompt`, so the pending debounced cookie
  *      write fires a second later and resurrects the old draft over the fill;
- *   2. creation prefills the box again, or writes the prompt back to the `cachedPrompt` cookie — the
+ *   2. creation prefills the box again, or writes the prompt back as the stored draft — the
  *      two behaviours the handoff card replaced, both of which look harmless and neither of which
  *      throws (the cookie one leaks this project's brief onto the next landing page);
  *   3. the caret lands at 0 because the deferred `setSelectionRange` ran against the controlled
@@ -29,7 +29,6 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import Cookies from 'js-cookie';
 
 /* ------------------------------------------------ the creation seams (mount, settle, sandbox, files) */
 
@@ -40,6 +39,17 @@ const seams = vi.hoisted(() => ({
   awaitStarterRunning: vi.fn(),
 }));
 
+const folder = vi.hoisted(() => ({
+  createFolderForNewProject: vi.fn(async (_projectId: string, _facts: unknown) => ({})),
+}));
+
+/* jsdom cannot write to a projects folder, and without one nothing is created. The folder is taken as chosen. */
+vi.mock('~/lib/local-project', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('~/lib/local-project')>()),
+  requireProjectsFolderForWorkspace: async () => 'proceed',
+  ensureFolderForProject: async () => undefined,
+  createFolderForNewProject: folder.createFolderForNewProject,
+}));
 vi.mock('~/lib/registry/create-project', () => ({
   createProjectFromRegistry: seams.createProjectFromRegistry,
 }));
@@ -187,7 +197,7 @@ import { bootProgress } from '~/lib/stores/boot-progress';
 import { newProjectModeStore } from '~/lib/stores/new-project-mode';
 import { projectSeedStore, setProjectSeed } from '~/lib/stores/project';
 import { projectId } from '~/lib/persistence/useChatHistory';
-import { PROMPT_COOKIE_KEY } from '~/utils/constants';
+import { forgetPromptDraft, readPromptDraft } from '~/lib/chat/prompt-draft';
 import { ChatImpl } from './Chat.client';
 
 const BRIEF = '<creation-brief>the play contract, the scaffolded class, the images on disk</creation-brief>';
@@ -206,7 +216,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   wire = [];
   bodies = [];
-  Cookies.remove(PROMPT_COOKIE_KEY);
+  forgetPromptDraft();
   localStorage.clear();
   newProjectModeStore.set(null);
   setProjectSeed(null);
@@ -329,11 +339,11 @@ describe('a typed-prompt creation hands the prompt to the CARD, not to the box',
     expect(document.activeElement).not.toBe(box());
 
     /*
-     * And NOT in the `cachedPrompt` cookie. That cookie seeds `initialInput` on the next mount — for
+     * And NOT as the stored draft. That draft seeds `initialInput` on the next mount — for
      * ANY chat, including the landing page — so a copy here leaked this project's brief onto the next
      * thing the user opened. The mode is the one writer, and it survives a reload on its own.
      */
-    expect(Cookies.get(PROMPT_COOKIE_KEY)).toBeUndefined();
+    expect(readPromptDraft()).toBe('');
   });
 
   it('CONTROL — and carried it rather than sending it: no model was contacted', async () => {
@@ -404,12 +414,12 @@ describe('the handoff card puts the prompt in the box only when asked', () => {
    * Both actions also CLOSE the card, and that dismissal is persisted. So without this write, "press
    * Edit, get distracted, reload" came back to a dismissed card AND an empty box, with the words still
    * on the mode where nothing surfaces them — silently unreachable. `useChat` seeds `initialInput` from
-   * this cookie, which is the same thing that would have happened had the user typed the words.
+   * this draft, which is the same thing that would have happened had the user typed the words.
    */
   it.each([['edit brief'], ['close card']])('%s persists the draft for a reload', async (action) => {
     await createThen(action);
 
-    expect(Cookies.get(PROMPT_COOKIE_KEY)).toBe(TYPED_PROMPT);
+    expect(readPromptDraft()).toBe(TYPED_PROMPT);
   });
 
   /*
@@ -486,7 +496,7 @@ describe('a card-path creation on an empty box leaves the box alone', () => {
     await settle();
 
     expect(box().value).toBe('');
-    expect(Cookies.get(PROMPT_COOKIE_KEY)).toBeUndefined();
+    expect(readPromptDraft()).toBe('');
     expect(document.activeElement).not.toBe(box());
 
     /* The card names the project, because nothing else does — the carried brief must not rename it. */
@@ -549,9 +559,14 @@ describe('a card-path creation with typed words honours BOTH', () => {
     expect(created.title).toBe('Shopping Cart Racing');
     expect(created.title).not.toBe('Arcade Racing');
 
-    /* And the same title is what the server was asked to register the project under. */
+    /* And the same title is written to the project's folder. The server is told neither the name nor the words. */
+    expect(folder.createFolderForNewProject).toHaveBeenLastCalledWith(
+      'proj_1',
+      expect.objectContaining({ name: 'Shopping Cart Racing', buildBrief: TYPED_WITH_CARD }),
+    );
+
     const registration = bodies.find((call) => call.url.includes('/api/projects') && call.method === 'POST');
-    expect(registration?.body?.name).toBe('Shopping Cart Racing');
+    expect(registration?.body).toEqual({ templateId: 'gm_racing_v1', platform: 'babylonjs' });
   });
 
   it('carries the words into the seed and onto the mode, for the card to offer', async () => {
@@ -565,7 +580,7 @@ describe('a card-path creation with typed words honours BOTH', () => {
 
     /* The box stays empty until the user presses Edit or X on the card. */
     expect(box().value).toBe('');
-    expect(Cookies.get(PROMPT_COOKIE_KEY)).toBeUndefined();
+    expect(readPromptDraft()).toBe('');
   });
 
   /** CONTROL — carried, not sent. A card click still contacts no model (T5). */

@@ -237,9 +237,9 @@ export function deriveProjectTitle(prompt: string, fallback = 'My Game'): string
  * So every typed prompt with anything in it to act on seeds the FALLBACK entry (Blank Canvas — a
  * generic shell whose scaffolded `<Title>Mode` keeps the play contract wired), and the MODEL decides
  * what to build from the request on the first build turn, with the creation brief pointing it at the
- * `src/babylon/classes/` demos, the Agent Reference, and the pinned asset library for material. The
- * genre CARDS and the wizard are untouched — those are explicit choices, not inference, and they
- * still pass their entry directly to `startProject` without ever calling this.
+ * `src/babylon/classes/` demos and the Agent Reference for material. The genre CARDS and the wizard
+ * are untouched — those are explicit choices, not inference, and they still pass their entry directly
+ * to `startProject` without ever calling this.
  *
  * `rankEntries`/`scoreEntry` survive exported (the seed chip's runner-up affordance reads them, and
  * hide-don't-delete is the standing rule) but no longer decide anything.
@@ -267,7 +267,7 @@ export function decideSeed(prompt: string, entries: GameRegistryEntry[]): SeedDe
  *
  * ⚠️ **THE OBVIOUS TEST IS WRONG AND WOULD DISABLE PHASES FOR EVERY BUILD.** `is_fallback` alone looks
  * like the answer — the Blank Canvas row IS the fallback row — but since genre inference was retired
- * (`decideSeed`, §4.4a/§4.4d) **every typed prompt seeds that same row**. "build me a mario kart clone"
+ * (`decideSeed`, §4.4a) **every typed prompt seeds that same row**. "build me a mario kart clone"
  * and "start me an empty scene" arrive at an identical entry, so a check on the entry alone would have
  * silently turned off the front-end and art phases for the exact builds they were made mandatory for,
  * on the day after they were made mandatory, with nothing failing.

@@ -24,6 +24,9 @@ export interface LocalFileHandle {
 export interface LocalWritable {
   write(data: Uint8Array | string): Promise<void>;
   close(): Promise<void>;
+
+  /** Give up what was written and leave the file as it was. */
+  abort?(): Promise<void>;
 }
 
 /** The structural subset of the DOM `FileSystemDirectoryHandle` this module uses. */

@@ -10,11 +10,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FsChatIndex, getChatIndex, setChatIndex } from '~/lib/.server/projects/chat-index';
+import { FsChatIndex, setChatIndex, SupabaseChatIndex } from '~/lib/.server/projects/chat-index';
 import { NotFoundError } from '~/lib/.server/projects/ownership';
-import { listChats, putChat } from '~/lib/.server/projects/message-store';
 import { setObjectStore } from '~/lib/.server/storage';
 import { FsObjectStore } from '~/lib/.server/storage/store';
+import * as supabase from '~/lib/.server/supabase/client';
 import {
   getManagedSessionId,
   getManagedSettledAt,
@@ -102,7 +102,8 @@ describe('getOrCreateManagedSession', () => {
   it('a chat already indexed under another project (no session yet) is refused too', async () => {
     const chatId = randomUUID();
     const now = new Date().toISOString();
-    await index.upsert({ id: chatId, projectId: OTHER_PROJECT, messageCount: 2, createdAt: now, updatedAt: now });
+    await index.claimManagedSession({ id: chatId, projectId: OTHER_PROJECT, sessionId: 'sesn_old', now });
+    await index.releaseManagedSession({ id: chatId, projectId: OTHER_PROJECT, sessionId: 'sesn_old' });
 
     const create = creator();
     const error = await getOrCreateManagedSession({ userId: USER, projectId: PROJECT, chatId, create }).catch((e) => e);
@@ -216,83 +217,154 @@ describe('getOrCreateManagedSession', () => {
   });
 });
 
-describe('the session survives the transcript save (`putChat` → `upsert`)', () => {
-  it('saving the transcript after the first managed turn keeps the session pointer', async () => {
+/**
+ * The billing sweep reads only chats that were active recently (`listWithManagedSession({updatedSince})`), and
+ * nothing else writes the row once the conversation is a file on the user's computer. Without this a chat used
+ * for longer than the window after its first turn would drop out of the sweep while it is still in use.
+ */
+describe('a later turn keeps the chat in the billing sweep', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  /* A chat from before AI sessions, or one whose session was cleared: its row is old and holds no session. */
+  it('the FIRST turn on an old chat without a session moves its last activity', async () => {
+    const chatId = randomUUID();
+    const longAgo = '2026-01-01T12:00:00.000Z';
+
+    await index.claimManagedSession({ id: chatId, projectId: PROJECT, sessionId: 'sesn_gone', now: longAgo });
+    await index.releaseManagedSession({ id: chatId, projectId: PROJECT, sessionId: 'sesn_gone' });
+    expect(await index.get(chatId), 'CONTROL: an old row with no session').toEqual({
+      id: chatId,
+      projectId: PROJECT,
+      createdAt: longAgo,
+      updatedAt: longAgo,
+    });
+
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-20T12:00:00Z') });
+    await getOrCreateManagedSession({ userId: USER, projectId: PROJECT, chatId, create: creator() });
+
+    const swept = await index.listWithManagedSession({ updatedSince: '2026-10-13T12:00:00Z' });
+    expect(swept.map((row) => [row.id, row.managedSessionId])).toEqual([[chatId, 'sesn_1']]);
+    expect((await index.get(chatId))?.createdAt).toBe(longAgo);
+  });
+
+  it('a claim that loses moves nothing', async () => {
+    const claim = { id: randomUUID(), projectId: PROJECT };
+    await index.claimManagedSession({ ...claim, sessionId: 'sesn_first', now: '2026-01-01T12:00:00Z' });
+
+    const before = await index.get(claim.id);
+    await index.claimManagedSession({ ...claim, sessionId: 'sesn_late', now: '2026-10-20T12:00:00Z' });
+
+    expect(await index.get(claim.id)).toEqual(before);
+  });
+
+  it('the database claim writes the activity too, and only where no session is set', async () => {
+    const sent: unknown[][] = [];
+
+    /** Records every call of the query and answers it with "no row". */
+    const query: Record<string, unknown> = { error: null, data: null };
+
+    for (const method of ['from', 'upsert', 'update', 'select', 'eq', 'is', 'maybeSingle']) {
+      query[method] = (...args: unknown[]) => {
+        sent.push([method, ...args]);
+
+        return query;
+      };
+    }
+
+    vi.spyOn(supabase, 'createAdminClient').mockResolvedValue(
+      query as unknown as Awaited<ReturnType<typeof supabase.createAdminClient>>,
+    );
+
+    const claim = { id: randomUUID(), projectId: PROJECT, sessionId: 'sesn_1', now: '2026-10-20T12:00:00Z' };
+    await new SupabaseChatIndex().claimManagedSession(claim);
+
+    const update = sent.findIndex(([method]) => method === 'update');
+    expect(sent.slice(update, update + 4)).toEqual([
+      ['update', { managed_session_id: 'sesn_1', updated_at: claim.now }],
+      ['eq', 'id', claim.id],
+      ['eq', 'project_id', PROJECT],
+      ['is', 'managed_session_id', null],
+    ]);
+  });
+
+  it('a turn on a chat that already has a session moves its last activity', async () => {
+    const chatId = randomUUID();
+
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-01T12:00:00Z') });
+    await getOrCreateManagedSession({ userId: USER, projectId: PROJECT, chatId, create: creator() });
+
+    vi.setSystemTime(new Date('2026-10-20T12:00:00Z'));
+
+    const lastWeek = { updatedSince: '2026-10-13T12:00:00Z' };
+    expect(await index.listWithManagedSession(lastWeek), 'CONTROL: it had dropped out').toEqual([]);
+
+    await getOrCreateManagedSession({ userId: USER, projectId: PROJECT, chatId, create: creator() });
+
+    expect((await index.listWithManagedSession(lastWeek)).map((row) => row.id)).toEqual([chatId]);
+    expect(await getManagedSessionId(PROJECT, chatId)).toBe('sesn_1');
+    expect((await index.get(chatId))?.createdAt).toBe('2026-10-01T12:00:00.000Z');
+  });
+
+  it('a settlement alone does not, or the sweep would keep every chat in its own window for ever', async () => {
+    const chatId = randomUUID();
+
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-01T12:00:00Z') });
+    await getOrCreateManagedSession({ userId: USER, projectId: PROJECT, chatId, create: creator() });
+
+    vi.setSystemTime(new Date('2026-10-20T12:00:00Z'));
+    await setManagedSettledAt(PROJECT, chatId, '2026-10-01T12:00:00Z');
+
+    expect((await index.get(chatId))?.updatedAt).toBe('2026-10-01T12:00:00.000Z');
+  });
+
+  it("never touches another project's chat, and a failed write never refuses the turn", async () => {
     const chatId = randomUUID();
     await getOrCreateManagedSession({ userId: USER, projectId: PROJECT, chatId, create: creator() });
 
-    const now = new Date().toISOString();
-    await getChatIndex().upsert({
-      id: chatId,
-      projectId: PROJECT,
-      title: 'Kart',
-      messageCount: 4,
-      createdAt: now,
-      updatedAt: now,
+    const before = await index.get(chatId);
+
+    await index.markActive({ id: chatId, projectId: OTHER_PROJECT, now: '2030-01-01T00:00:00Z' });
+    await index.markActive({ id: randomUUID(), projectId: PROJECT, now: '2030-01-01T00:00:00Z' });
+    expect(await index.get(chatId)).toEqual(before);
+
+    vi.spyOn(index, 'markActive').mockRejectedValueOnce(new Error('the database is down'));
+
+    expect(await getOrCreateManagedSession({ userId: USER, projectId: PROJECT, chatId, create: creator() })).toEqual({
+      sessionId: 'sesn_1',
+      created: false,
     });
-
-    const row = await index.get(chatId);
-    expect(row?.managedSessionId).toBe('sesn_1');
-    expect(row?.title).toBe('Kart');
-    expect(row?.messageCount).toBe(4);
-  });
-
-  it('a save that re-homes the chat id into another project DROPS the session (mirrors migration 0026)', async () => {
-    const chatId = randomUUID();
-    await getOrCreateManagedSession({ userId: USER, projectId: PROJECT, chatId, create: creator() });
-
-    const now = new Date().toISOString();
-    await index.upsert({ id: chatId, projectId: OTHER_PROJECT, messageCount: 1, createdAt: now, updatedAt: now });
-
-    expect((await index.get(chatId))?.managedSessionId).toBeUndefined();
-
-    /* So the new "owner" of the row gets a FRESH session, never the victim's. */
-    const ref = await getOrCreateManagedSession({
-      userId: 'user-b',
-      projectId: OTHER_PROJECT,
-      chatId,
-      create: async () => 'sesn_fresh',
-    });
-
-    expect(ref).toEqual({ sessionId: 'sesn_fresh', created: true });
-  });
-
-  it('upsert cannot WRITE a session either — only claimManagedSession can', async () => {
-    const chatId = randomUUID();
-    const now = new Date().toISOString();
-    await index.upsert({
-      id: chatId,
-      projectId: PROJECT,
-      messageCount: 1,
-      createdAt: now,
-      updatedAt: now,
-      managedSessionId: 'sesn_forged',
-    });
-
-    expect((await index.get(chatId))?.managedSessionId).toBeUndefined();
   });
 });
 
-describe('the sidebar (`listChats`) — a claimed row neither hides nor invents a chat', () => {
-  it('a session claimed before the first save lists nothing (no ghost), then the saved chat lists normally with its session', async () => {
+describe('a chat file written by an older version', () => {
+  it('still loads with its session, and loses its title and its length on the next write', async () => {
     const chatId = randomUUID();
-    await getOrCreateManagedSession({ userId: USER, projectId: PROJECT, chatId, create: creator() });
+    const file = path.join(tmp, 'index', `${chatId}.json`);
+    const stored = {
+      id: chatId,
+      projectId: PROJECT,
+      title: 'My secret kart',
+      messageCount: 4,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+      managedSessionId: 'sesn_old',
+      managedSettledAt: '2026-01-01T00:00:00Z',
+    };
 
-    /* The row exists, the transcript does not yet — the objects decide what exists. */
-    expect(await listChats(PROJECT)).toEqual([]);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, JSON.stringify(stored));
 
-    const now = new Date().toISOString();
-    await putChat(PROJECT, {
-      serverChatId: chatId,
-      title: 'Kart racer',
-      createdAt: now,
-      updatedAt: now,
-      messages: [{ id: 'm1', role: 'user', content: 'make a kart racer' }] as never,
-    });
+    const { title: _title, messageCount: _messageCount, ...kept } = stored;
 
-    const listed = await listChats(PROJECT);
-    expect(listed.map((c) => c.serverChatId)).toEqual([chatId]);
-    expect(await getManagedSessionId(PROJECT, chatId)).toBe('sesn_1');
+    expect(await index.get(chatId)).toEqual(kept);
+    expect(await index.listByProject(PROJECT)).toEqual([kept]);
+
+    await index.setManagedSettledAt({ id: chatId, projectId: PROJECT, settledAt: '2026-01-02T00:00:00Z' });
+
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ ...kept, managedSettledAt: '2026-01-02T00:00:00Z' });
   });
 });
 
@@ -318,16 +390,5 @@ describe('settlement cursor (T7)', () => {
       NotFoundError,
     );
     expect(await getManagedSettledAt(PROJECT, chatId)).toBeNull();
-  });
-
-  it('the transcript save keeps the cursor too', async () => {
-    const chatId = randomUUID();
-    await getOrCreateManagedSession({ userId: USER, projectId: PROJECT, chatId, create: creator() });
-    await setManagedSettledAt(PROJECT, chatId, '2026-10-01T12:00:00Z');
-
-    const now = new Date().toISOString();
-    await index.upsert({ id: chatId, projectId: PROJECT, messageCount: 6, createdAt: now, updatedAt: now });
-
-    expect(await getManagedSettledAt(PROJECT, chatId)).toBe('2026-10-01T12:00:00Z');
   });
 });

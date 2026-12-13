@@ -52,13 +52,6 @@ export interface DeleteSettleInput {
 
   context?: unknown;
 
-  /**
-   * Settle the managed sessions only, leaving the chats' legacy / enhancer rows to the sweep. A RE-HOME
-   * (`message-store.ts` `settleBeforeRehome`) moves a chat rather than deleting it: its legacy turns still
-   * belong to it and may be in flight in another request.
-   */
-  skipLegacyRows?: boolean;
-
   /** Specs' seams. */
   client?: Anthropic;
   pollMs?: number;
@@ -79,7 +72,7 @@ export interface DeleteSettleReport {
   unconfirmed: number;
 }
 
-/** A delete or move refused because a managed session's billing could not be secured first (retryable). */
+/** A delete refused because a managed session's billing could not be secured first (retryable). */
 export class ManagedSettlementUnconfirmedError extends Error {
   readonly statusCode = 503;
   readonly isRetryable = true;
@@ -91,7 +84,7 @@ export class ManagedSettlementUnconfirmedError extends Error {
 }
 
 /**
- * Refuse (throw, retryable) unless every session the delete or move would erase was handled — settled in
+ * Refuse (throw, retryable) unless every session the delete would erase was handled — settled in
  * full, or kept in a confirmed orphan record. DECISION (R1-b): an erase that cannot prove the usage survives
  * it is refused rather than proceeding; the user retries in a moment.
  */
@@ -244,7 +237,7 @@ async function recordOrphan(
     getMonitor(input.context).alert(
       ALERT_SIGNALS.LEDGER_INTEGRITY,
       `Chat ${row.id}: managed session ${row.managedSessionId} could not be settled NOR kept in an orphan record — ` +
-        `the delete or move is refused until it can be (${why}; ${(error as Error)?.message})`,
+        `the delete is refused until it can be (${why}; ${(error as Error)?.message})`,
       {
         severity: 'critical',
         scope: 'managed-delete-settle',
@@ -330,10 +323,6 @@ async function settleNow(input: DeleteSettleInput): Promise<DeleteSettleReport> 
   }
 
   /* Legacy / enhancer rows of these chats that nothing will ever finish. */
-  if (input.skipLegacyRows) {
-    return report;
-  }
-
   try {
     const store = getGenerationStore(input.context);
     const running = await store.listRunning({

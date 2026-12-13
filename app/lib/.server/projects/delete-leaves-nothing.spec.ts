@@ -1,18 +1,9 @@
 /**
- * Deleting a project deletes the project (SPEC §4.5.4b, §4.8, §5).
+ * Deleting a project leaves nothing of it on the server (SPEC §4.5.4d, §4.8, §5).
  *
- * 🔴 **This is written because it was not true.** `DELETE /api/projects/:id` removed the row and left
- * `messages/{projectId}.json` in object storage forever — and the id needed to find it again went with
- * the row, so it was unreachable as well as undeleted. "Delete my project" left the user's whole
- * conversation on our servers, silently, with the UI reporting success.
- *
- * It survived because the messages key was private to the messages route: nothing else could address a
- * conversation, so nothing else could reap one. That is the same shape as the orphaned snapshot
- * payloads §4.5.4b keeps turning up — bytes outliving the record that named them.
- *
- * The project id is the only handle on ANY of a user's bytes here (both the seed and the chat live at
- * keys derived from it), so this test asserts the property rather than the call: after a delete,
- * storage holds nothing belonging to that project.
+ * The project id is the only handle on what is stored for it, and it goes with the row, so anything left behind
+ * is unreachable as well as undeleted. This asserts the property rather than the calls: after a delete, storage
+ * holds nothing belonging to that project, including what an older version of the app had stored there.
  */
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -21,10 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FsObjectStore } from '~/lib/.server/storage/store';
 import { setObjectStore } from '~/lib/.server/storage';
 import { FsChatIndex, setChatIndex } from './chat-index';
-import { FsProjectStore, setProjectStore } from './store';
-import { listChats, putChat } from './message-store';
-import { putRemixSeed, seedKey } from '~/lib/.server/share/seed-store';
-import { putWorkingCopy, workingCopyKey } from './working-copy';
+import { FsProjectStore, getProjectStore, setProjectStore } from './store';
+import { getPublishedGameStore, setPublishedGameStore } from '~/lib/.server/share/published-games';
 import type { Project } from './types';
 
 const USER = { id: 'user-1', email: 'a@example.com', emailVerified: true } as const;
@@ -62,6 +51,7 @@ vi.mock('~/lib/.server/monitoring', async (importOriginal) => ({
 
 let tmp: string;
 let objects: FsObjectStore;
+let chats: FsChatIndex;
 let projects: FsProjectStore;
 let mine: Project;
 let theirs: Project;
@@ -77,12 +67,13 @@ beforeEach(async () => {
 
   setObjectStore(objects);
 
-  // Both stores, or this writes into the developer's real `.data/` — see `message-store.spec.ts`.
-  setChatIndex(new FsChatIndex(path.join(tmp, 'index')));
+  // Every store, or this writes into the developer's real `.data/`.
+  chats = new FsChatIndex(path.join(tmp, 'index'));
+  setChatIndex(chats);
   setProjectStore(projects);
 
-  mine = await projects.create({ userId: USER.id, name: 'Mine', templateId: 'racing' });
-  theirs = await projects.create({ userId: 'someone-else', name: 'Theirs', templateId: 'racing' });
+  mine = await projects.create({ userId: USER.id, templateId: 'racing' });
+  theirs = await projects.create({ userId: 'someone-else', templateId: 'racing' });
 });
 
 afterEach(async () => {
@@ -102,68 +93,48 @@ const deleteProject = async (projectId: string) => {
   } as never);
 };
 
-/**
- * A project has many chats (§4.5.6), so "give it a chat" gives it several — the reaper's job is to
- * sweep the prefix, and a fixture with one chat cannot tell a prefix sweep from a key delete.
- */
-const giveItAChat = async (projectId: string, count = 2) => {
+/** Rows with no AI session: what a session costs a delete is `delete-settle.spec.ts`'s business. */
+const giveItChats = async (projectId: string, count = 2) => {
   for (let i = 0; i < count; i++) {
-    await putChat(projectId, {
-      serverChatId: crypto.randomUUID(),
-      title: `Chat ${i}`,
-      createdAt: '2026-01-01T00:00:00.000Z',
-      updatedAt: '2026-01-01T00:00:00.000Z',
-      messages: [{ role: 'user', content: 'hi' }],
-    });
+    const claim = { id: crypto.randomUUID(), projectId, sessionId: 'sesn_done' };
+
+    await chats.claimManagedSession({ ...claim, now: '2026-01-01T00:00:00.000Z' });
+    await chats.releaseManagedSession(claim);
+  }
+};
+
+/** Everything an older version of the app stored for a project. */
+const oldCopiesOf = (projectId: string) => [
+  `messages/${projectId}.json`,
+  `messages/${projectId}/${crypto.randomUUID()}.json`,
+  `messages/${projectId}/${crypto.randomUUID()}.json`,
+  `seeds/${projectId}.json`,
+  `working/${projectId}.json`,
+];
+
+const storeAll = async (keys: string[]) => {
+  for (const key of keys) {
+    await objects.put(key, new TextEncoder().encode('{"content":"the user\u2019s game"}'));
   }
 };
 
 describe('deleting a project leaves nothing behind', () => {
-  it('deletes the conversations — the bug this file exists for', async () => {
-    await giveItAChat(mine.id);
-    expect(await listChats(mine.id)).toHaveLength(2);
+  it('forgets every chat, not merely the first', async () => {
+    await giveItChats(mine.id, 5);
+    expect(await chats.listByProject(mine.id)).toHaveLength(5);
 
     await deleteProject(mine.id);
 
-    expect(await listChats(mine.id)).toEqual([]);
+    expect(await chats.listByProject(mine.id)).toEqual([]);
   });
 
-  /**
-   * 🔴 A key-delete would pass the test above only if it happened to delete the single key a fixture
-   * created. With many chats it deletes nothing and reports success, so this pins the SWEEP.
-   */
-  it('deletes every chat, not merely the first', async () => {
-    await giveItAChat(mine.id, 5);
+  it('deletes the conversations and the copies an older version stored', async () => {
+    await storeAll(oldCopiesOf(mine.id));
+    expect(await objects.list('')).toHaveLength(5);
 
     await deleteProject(mine.id);
 
-    expect(await objects.list(`messages/${mine.id}/`)).toEqual([]);
-  });
-
-  it('deletes the remix seed', async () => {
-    await putRemixSeed(mine.id, { 'a.ts': { type: 'file', content: 'x', isBinary: false } });
-
-    await deleteProject(mine.id);
-
-    expect(await objects.get(seedKey(mine.id))).toBeNull();
-  });
-
-  /*
-   * The working copy (§4.5.4c) holds the project's ENTIRE file tree, so an orphaned one is the worst
-   * version of the bug this file exists for: the user deleted their game and the platform kept all of
-   * it. Unconditional, like the seed — a hint that disagrees with storage leaves the bytes behind.
-   */
-  it('deletes the working copy', async () => {
-    await putWorkingCopy(mine.id, {
-      projectId: mine.id,
-      seq: 1,
-      updatedAt: 'now',
-      files: { 'a.ts': { type: 'file', content: 'x', isBinary: false } },
-    });
-
-    await deleteProject(mine.id);
-
-    expect(await objects.get(workingCopyKey(mine.id))).toBeNull();
+    expect(await objects.list('')).toEqual([]);
   });
 
   /*
@@ -247,14 +218,34 @@ describe('deleting a project leaves nothing behind', () => {
    * than on the two things that happen to exist today.
    */
   it('leaves NOTHING in storage under that project id', async () => {
-    await giveItAChat(mine.id);
-    await putRemixSeed(mine.id, { 'a.ts': { type: 'file', content: 'x', isBinary: false } });
+    await giveItChats(mine.id);
+    await storeAll([...oldCopiesOf(mine.id), `media/tasks/${mine.id}/one.json`]);
 
     await deleteProject(mine.id);
 
     const everything = await objects.list('');
 
     expect(everything.filter((o) => o.key.includes(mine.id))).toEqual([]);
+  });
+
+  // The record of a paid render sits outside every other prefix, and its prompt is the user's own text.
+  it('deletes the records of its renders, and nobody else’s', async () => {
+    const render = {
+      userId: USER.id,
+      kind: 'image',
+      model: 'm',
+      prompt: 'a red kart',
+      status: 'completed',
+      costCredits: 1,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    } as const;
+
+    await objects.put(`media/tasks/${mine.id}/one.json`, new TextEncoder().encode(JSON.stringify(render)));
+    await objects.put(`media/tasks/${theirs.id}/two.json`, new TextEncoder().encode(JSON.stringify(render)));
+
+    await deleteProject(mine.id);
+
+    expect((await objects.list('media/tasks/')).map(({ key }) => key)).toEqual([`media/tasks/${theirs.id}/two.json`]);
   });
 
   it('reports success', async () => {
@@ -268,12 +259,14 @@ describe('deleting a project leaves nothing behind', () => {
 describe('a delete cannot reach across projects', () => {
   /** The walls come first: someone else's id is indistinguishable from a nonexistent one (§4.5.3). */
   it('404s for someone else’s project and touches nothing', async () => {
-    await giveItAChat(theirs.id);
+    await giveItChats(theirs.id);
+    await storeAll(oldCopiesOf(theirs.id));
 
     expect((await deleteProject(theirs.id)).status).toBe(404);
 
     expect(await projects.get(theirs.id)).not.toBeNull();
-    expect(await listChats(theirs.id)).toHaveLength(2);
+    expect(await chats.listByProject(theirs.id)).toHaveLength(2);
+    expect(await objects.list('')).toHaveLength(5);
   });
 
   it('404s for an id that does not exist, identically', async () => {
@@ -281,18 +274,62 @@ describe('a delete cannot reach across projects', () => {
   });
 
   it('leaves other projects’ bytes alone', async () => {
-    await giveItAChat(mine.id);
-    await giveItAChat(theirs.id);
+    const theirKeys = oldCopiesOf(theirs.id);
+
+    await giveItChats(mine.id);
+    await giveItChats(theirs.id);
+    await storeAll([...oldCopiesOf(mine.id), ...theirKeys]);
 
     await deleteProject(mine.id);
 
-    expect(await listChats(theirs.id)).toHaveLength(2);
+    expect(await chats.listByProject(theirs.id)).toHaveLength(2);
+    expect((await objects.list('')).map(({ key }) => key).sort()).toEqual(theirKeys.sort());
+  });
+});
+
+/**
+ * Games published by an older version get their record from the project files, the first time the records are
+ * read. Deleting or changing such a project before that would lose the only place that names the game.
+ */
+describe('the game of an old shared project', () => {
+  it.each(['delete', 'update'] as const)('keeps its link when the first thing that happens is: %s', async (change) => {
+    const data = path.join(tmp, 'data');
+    const shared = {
+      id: 'prj_old',
+      userId: USER.id,
+      name: 'Kart',
+      templateId: 'racing',
+      shareId: 'share1234',
+      sharedAt: '2026-01-02T00:00:00.000Z',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    await fs.mkdir(path.join(data, 'projects'), { recursive: true });
+    await fs.writeFile(path.join(data, 'projects', 'prj_old.json'), JSON.stringify(shared));
+
+    vi.stubEnv('PLATFORM_DATA_DIR', data);
+    vi.stubEnv('SUPABASE_URL', '');
+    setProjectStore(undefined);
+    setPublishedGameStore(undefined);
+
+    try {
+      const store = getProjectStore();
+
+      await (change === 'delete' ? store.delete('prj_old') : store.update('prj_old', { sandboxId: 'csb_1' }));
+
+      setPublishedGameStore(undefined);
+      expect(await getPublishedGameStore().get('share1234')).toMatchObject({ title: 'Kart', userId: USER.id });
+    } finally {
+      setPublishedGameStore(undefined);
+      vi.unstubAllEnvs();
+    }
   });
 });
 
 describe('deleting a project that has nothing stored', () => {
   /** The common case — a project deleted before it ever generated. The reaper must not throw. */
-  it('succeeds when there is no chat and no seed', async () => {
+  it('succeeds when there is no chat and no old copy', async () => {
     expect((await deleteProject(mine.id)).status).toBe(200);
     expect(await projects.get(mine.id)).toBeNull();
   });

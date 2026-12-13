@@ -17,7 +17,7 @@
  */
 import type { LoaderFunctionArgs } from '@remix-run/cloudflare';
 import { redirect } from '@remix-run/cloudflare';
-import { env } from '~/lib/.server/env';
+import { appUrlForRequest } from '~/lib/.server/platform-urls';
 import { exchangeCode, getOAuthConfig, safeReturnTo, verifyState } from '~/lib/.server/git/oauth';
 import { getGitTokenStore } from '~/lib/.server/git/token-store';
 import { buildProvider, type GitProviderId } from '~/lib/.server/git/resolve';
@@ -76,7 +76,7 @@ export async function loader({ request, params, context }: LoaderFunctionArgs) {
     throw new Response(`Saving to ${provider} is not configured on this server.`, { status: 503 });
   }
 
-  const appUrl = env(context, 'APP_URL') ?? url.origin;
+  const appUrl = appUrlForRequest(request, context);
   const returnTo = safeReturnTo(state.state.returnTo);
 
   try {

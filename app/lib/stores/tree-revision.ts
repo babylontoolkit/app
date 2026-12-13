@@ -24,10 +24,10 @@
  * since it last looked, and two replacements in a row must read as two. A boolean has to be cleared by
  * its reader, which makes the reader a writer and races the next restore.
  *
- * 🔴 It is bumped inside `FilesStore.restoreFiles` — **the one function all six restore doors pass
- * through** (mount, working-copy recovery, checkpoint undo, repo restore, git pull, remix seed), for
+ * 🔴 It is bumped inside `FilesStore.restoreFiles` — **the one function every restore door passes
+ * through** (mount, folder reload, checkpoint undo, repository import, branch switch, git pull), for
  * exactly the reason stated on `restore-flag.ts` beside it: a signal raised per-door is a signal the
- * seventh door forgets. The reported bug was discard; fixing it at the door would have left undo, a
+ * next door forgets. The reported bug was discard; fixing it at the door would have left undo, a
  * branch switch and a repo pull each showing the same phantom diff.
  *
  * A nanostore rather than the plain module counter `restore-flag.ts` uses, because a COMPONENT renders

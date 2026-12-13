@@ -158,7 +158,7 @@ describe('a skill version survives the container that built it', () => {
 
 /**
  * Each store owns ONE prefix. Without this, `list()` walks whatever else shares the bucket — in
- * production that is share builds, remix seeds, media and working copies, i.e. hundreds of megabytes
+ * production that is published builds, media and the platform's documents, i.e. hundreds of megabytes
  * enumerated to answer "which prompt versions exist".
  */
 describe('the stores are namespaced inside the shared object store', () => {

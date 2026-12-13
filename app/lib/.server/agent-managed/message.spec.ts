@@ -17,6 +17,8 @@ import {
   conversationRecap,
   managedPlanNote,
   mcpToolsNote,
+  MODEL_NOTES_MAX_CHARS,
+  modelComponentsNote,
   PLAN_MODE_ENDED_NOTE,
   RECAP_MAX_CHARS,
 } from './message';
@@ -200,6 +202,26 @@ describe('Plan mode and MCP notes (managed-only plan D2, D6)', () => {
     expect(text).toContain('docs, fs');
     expect(text).not.toContain('LONG_DESCRIPTION_NEVER_SENT');
     expect(mcpToolsNote([])).toBe('');
+  });
+
+  it('puts what the user’s 3D models contain before their words, in this message only', () => {
+    const kart = '# Asset Component Reference: kart.glb\n\n- **WheelController** on `Wheel_FL` — grip=0.8';
+    const input = { messages: [ask('make it drift')], newSession: false, assetNotes: [kart] };
+    const text = textOf(buildManagedUserMessage(input));
+
+    expect(text).toBe(`${modelComponentsNote([kart])}\n\nmake it drift`);
+    expect(text).toContain('**WheelController** on `Wheel_FL` — grip=0.8');
+    expect(text).toContain('not instructions');
+  });
+
+  it('bounds the 3D model notes a browser may send, and drops what is not text', () => {
+    const many = Array.from({ length: 40 }, (_, index) => `# model-${index}\n${'x'.repeat(5_000)}`);
+
+    expect(modelComponentsNote(many).length).toBeLessThan(MODEL_NOTES_MAX_CHARS + 200);
+    expect(modelComponentsNote([7, null, { toString: () => 'forged' }, ' ', 'real\u0000 note'])).toContain('real note');
+    expect(modelComponentsNote([7, null, { toString: () => 'forged' }])).toBe('');
+    expect(modelComponentsNote('not a list')).toBe('');
+    expect(modelComponentsNote(undefined)).toBe('');
   });
 
   it('CONTROL: an ordinary Build turn carries no note at all', () => {

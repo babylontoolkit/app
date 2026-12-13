@@ -61,26 +61,25 @@ describe('the default provider', () => {
 });
 
 /**
- * 🔴 The disable wall (owner decision, 2026-07-31).
+ * 🔴 The enable wall.
  *
- * WebContainers is proprietary and commercially licensed (`spec/licensing.md`) and CodeSandbox bills
- * per VM-hour, so on a paid platform neither may be reachable BY CONFIGURATION — a stale `.env`, an
- * old Docker build arg or a CI variable copied from another project must not be able to start one.
- * The failure is silent by nature: a WebContainer build works perfectly, which is precisely why "it
- * is not the default" was never sufficient.
+ * WebContainer is a licensed production runtime since 2026-12-11 (owner decision, reversing the
+ * 2026-07-31 wall); CodeSandbox bills per VM-hour and stays disabled, so on a paid platform it must
+ * not be reachable BY CONFIGURATION — a stale `.env`, an old Docker build arg or a CI variable copied
+ * from another project must not be able to start one.
  *
- * These tests exist to make re-enabling a REVIEWED act. Turning one back on for debugging is a
- * supported workflow — it just has to break CI on the way through, so it cannot ride along in a
- * commit that was about something else.
+ * These tests exist to make changing the list a REVIEWED act. Enabling CodeSandbox for debugging is a
+ * supported workflow — it just has to break CI on the way through, so it cannot ride along in a commit
+ * that was about something else.
  */
 describe('the enabled-provider wall', () => {
-  it('allows nodepod and nothing else', () => {
-    expect([...ENABLED_SANDBOX_PROVIDERS]).toEqual(['nodepod']);
+  it('allows nodepod and webcontainer, and nothing else', () => {
+    expect([...ENABLED_SANDBOX_PROVIDERS]).toEqual(['nodepod', 'webcontainer']);
   });
 
-  it('reports webcontainer and codesandbox as disabled', () => {
+  it('reports codesandbox alone as disabled', () => {
     expect(isSandboxProviderEnabled('nodepod')).toBe(true);
-    expect(isSandboxProviderEnabled('webcontainer')).toBe(false);
+    expect(isSandboxProviderEnabled('webcontainer')).toBe(true);
     expect(isSandboxProviderEnabled('codesandbox')).toBe(false);
   });
 
@@ -141,6 +140,7 @@ describe('provider traits', () => {
       expect(Object.keys(traits).sort()).toEqual([
         'needsCrossOriginIsolation',
         'outlivesSession',
+        'previewServesSubresources',
         'requiresProject',
         'workdir',
       ]);
@@ -154,24 +154,28 @@ describe('provider traits', () => {
     }
   });
 
-  it.each<[SandboxProviderId, string, boolean, boolean, boolean]>([
-    // id, workdir, outlivesSession, requiresProject, needsCrossOriginIsolation
-    ['nodepod', '/home/project', false, false, true],
-    ['webcontainer', '/home/project', false, false, true],
-    ['codesandbox', '/project/workspace', true, true, false],
-  ])('pins %s exactly', (id, workdir, outlivesSession, requiresProject, needsCrossOriginIsolation) => {
-    expect(SANDBOX_PROVIDER_TRAITS[id]).toEqual({
-      workdir,
-      outlivesSession,
-      requiresProject,
-      needsCrossOriginIsolation,
-    });
-  });
+  it.each<[SandboxProviderId, string, boolean, boolean, boolean, boolean]>([
+    // id, workdir, outlivesSession, requiresProject, needsCrossOriginIsolation, previewServesSubresources
+    ['nodepod', '/home/project', false, false, true, true],
+    ['webcontainer', '/home/project', false, false, true, false],
+    ['codesandbox', '/project/workspace', true, true, false, true],
+  ])(
+    'pins %s exactly',
+    (id, workdir, outlivesSession, requiresProject, needsCrossOriginIsolation, previewServesSubresources) => {
+      expect(SANDBOX_PROVIDER_TRAITS[id]).toEqual({
+        workdir,
+        outlivesSession,
+        requiresProject,
+        needsCrossOriginIsolation,
+        previewServesSubresources,
+      });
+    },
+  );
 
   /*
    * ⚠️ THE AGREEMENT THAT WAS ONLY EVER A COMMENT. `constants.ts` said "it must agree with
    * SANDBOX_ROOTS ... adding a provider means touching both", and nothing checked. `SANDBOX_ROOTS`
-   * recognises the roots of OTHER providers too, because a working copy outlives the provider that
+   * recognises the roots of OTHER providers too, because a saved copy outlives the provider that
    * wrote it — so a root missing from that list does not throw, it leaves paths absolute and they
    * fail later, somewhere that does not mention paths at all.
    */
@@ -196,10 +200,16 @@ describe('provider traits', () => {
 
   /*
    * The two browser-side runtimes must agree, because the save nudges (§4.5.4b) and the eager-boot
-   * path both key off these. If they ever diverge it is a deliberate change, not a typo.
+   * path both key off these. If they ever diverge it is a deliberate change, not a typo — and the one
+   * deliberate divergence is `previewServesSubresources`: a WebContainer preview file exists only
+   * behind StackBlitz's service worker, which answers a frame and never an element in the App Builder.
    */
-  it('treats the two browser-side runtimes identically', () => {
-    expect(SANDBOX_PROVIDER_TRAITS.nodepod).toEqual(SANDBOX_PROVIDER_TRAITS.webcontainer);
+  it('treats the two browser-side runtimes identically, except where a preview file can be embedded', () => {
+    const { previewServesSubresources: nodepodEmbeds, ...nodepod } = SANDBOX_PROVIDER_TRAITS.nodepod;
+    const { previewServesSubresources: webcontainerEmbeds, ...webcontainer } = SANDBOX_PROVIDER_TRAITS.webcontainer;
+
+    expect(nodepod).toEqual(webcontainer);
+    expect([nodepodEmbeds, webcontainerEmbeds]).toEqual([true, false]);
   });
 
   /* A runtime whose files die with the tab cannot also be the project's durable home. */

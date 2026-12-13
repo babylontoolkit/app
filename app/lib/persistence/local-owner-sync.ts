@@ -2,8 +2,8 @@
  * Wiring for `local-owner.ts` — session in, stamped records and a scoped viewer out.
  *
  * Everything that decides anything lives next door and is pure; this file only does the three things
- * that need a browser: publish the viewer, apply an adoption plan to IndexedDB, and drop the
- * `localStorage` caches that would otherwise print the PREVIOUS account's identity to the next one.
+ * that need a browser: publish the viewer, stamp the old chats found in this account's project folders, and
+ * drop the `localStorage` caches that would otherwise print the PREVIOUS account's identity to the next one.
  *
  * It runs as one module-level subscription rather than a hook. The session can change without any
  * particular component being mounted (`refreshSession` is called from the enhancer, from settlement,
@@ -11,23 +11,14 @@
  * happened to be on. Started once from `useSession`, which is already the single place the session
  * boots.
  */
-import {
-  LOCAL_OWNER_KEY,
-  localOwnerRevision,
-  planAdoption,
-  setLocalViewer,
-  viewerFromSession,
-  type LocalViewer,
-} from './local-owner';
+import { localViewer, planAdoption, setLocalViewer, viewerFromSession } from './local-owner';
+import { projectLibrary, type ProjectLibraryState } from '~/lib/local-project/project-library';
 import { sessionStore } from '~/lib/stores/session';
 import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('LocalOwner');
 
-/**
- * Which account this browser last rendered for. Distinct from `LOCAL_OWNER_KEY`, which records the
- * one-time legacy adoption and is written once ever; this one moves on every account switch.
- */
+/** Which account this browser last rendered for. */
 const LAST_SESSION_USER_KEY = 'bt_local_last_user';
 
 /**
@@ -63,116 +54,65 @@ export function startLocalOwnerSync(): void {
      */
     setLocalViewer(viewer);
 
-    if (session.loading) {
+    if (viewer.status === 'user') {
+      forgetPreviousAccountIdentity(viewer.id);
+    }
+  });
+
+  projectLibrary.listen((library) => {
+    adoptions = adoptions.then(() => adoptChatsOf(library));
+  });
+}
+
+/** One after another, so two readings of the folder never stamp the same records at the same time. */
+let adoptions: Promise<void> = Promise.resolve();
+
+/** Chats already looked up in this page load, as `<account>/<chat id>`. A chat needs looking up only once. */
+const adopted = new Set<string>();
+
+/** Claim the old browser records of the chats in this account's project folders. Never throws. */
+async function adoptChatsOf(library: ProjectLibraryState): Promise<void> {
+  const viewer = localViewer();
+
+  if (library.status !== 'ready' || viewer.status !== 'user') {
+    return;
+  }
+
+  const newChatIds = library.items
+    .flatMap((item) => (item.kind === 'project' && item.confirmed ? item.entry.chats : []))
+    .map((chat) => chat.id)
+    .filter((chatId) => !adopted.has(`${viewer.id}/${chatId}`));
+
+  if (newChatIds.length === 0) {
+    return;
+  }
+
+  try {
+    // Loaded late: `useChatHistory` opens the database, which pages without a chat never need.
+    const [{ getAll, stampChatOwners }, { db }] = await Promise.all([import('./db'), import('./useChatHistory')]);
+
+    if (!db) {
       return;
     }
 
-    void reconcile(viewer);
-  });
-}
+    await stampChatOwners(db, planAdoption(await getAll(db), new Set(newChatIds), viewer), viewer.id);
 
-/** Serialised so a burst of `refreshSession` calls cannot run two adoptions over the same records. */
-let inFlight: Promise<void> = Promise.resolve();
-
-function reconcile(viewer: LocalViewer): Promise<void> {
-  inFlight = inFlight.then(() => applyOwnership(viewer)).catch(() => undefined);
-
-  return inFlight;
-}
-
-async function applyOwnership(viewer: LocalViewer): Promise<void> {
-  const userId = viewer.status === 'user' ? viewer.id : null;
-
-  forgetPreviousAccountIdentity(userId);
-
-  if (!userId) {
-    return;
-  }
-
-  const unsyncedAdopted = readLocalStorage(LOCAL_OWNER_KEY) !== null;
-
-  /*
-   * The one-shot marker is already burnt AND every legacy record has been dealt with, so there is
-   * nothing an adoption pass could do but re-read the whole database on every session refresh.
-   */
-  if (unsyncedAdopted && adoptedThisLoad.has(userId)) {
-    return;
-  }
-
-  /*
-   * Imported lazily so this module can be started from `useSession` — which every page uses —
-   * without dragging the persistence layer (and its top-level `openDatabase()` await) into pages that
-   * never touch a chat. `db` lives in `useChatHistory`, not `db.ts`, which is where it has always been.
-   */
-  const [{ getAll, stampChatOwners }, { db }, { listAllChats }] = await Promise.all([
-    import('./db'),
-    import('./useChatHistory'),
-    import('./projects'),
-  ]);
-
-  if (!db) {
-    return;
-  }
-
-  let ownedServerChatIds = new Set<string>();
-  let serverAnswered = false;
-
-  try {
-    ownedServerChatIds = new Set((await listAllChats()).map((chat) => chat.serverChatId));
-    serverAnswered = true;
+    for (const chatId of newChatIds) {
+      adopted.add(`${viewer.id}/${chatId}`);
+    }
   } catch (error) {
-    /*
-     * Not an error worth surfacing: a signed-in user with a flaky connection just keeps whatever
-     * attribution they already have. `planAdoption` refuses to act — and refuses to burn the marker —
-     * on an unanswered server, because an empty list is shaped exactly like "you own no chats".
-     */
-    logger.debug(`Could not confirm chat ownership with the server: ${(error as Error).message}`);
-  }
-
-  const plan = planAdoption({
-    chats: await getAll(db),
-    ownedServerChatIds,
-    viewer,
-    unsyncedAdopted,
-    serverAnswered,
-  });
-
-  if (!plan.ownerId) {
-    return;
-  }
-
-  const stamped = await stampChatOwners(db, plan.chatIds, plan.ownerId);
-
-  if (plan.markUnsyncedAdopted) {
-    writeLocalStorage(LOCAL_OWNER_KEY, plan.ownerId);
-  }
-
-  adoptedThisLoad.add(userId);
-
-  if (stamped > 0) {
-    logger.info(`Attributed ${stamped} existing chat(s) to the signed-in account.`);
-
-    // Wake anything already rendering a list, or the user sees an empty sidebar and reads it as loss.
-    localOwnerRevision.set(localOwnerRevision.get() + 1);
+    logger.warn(`Could not claim this account's older chats in this browser: ${(error as Error)?.message}`);
   }
 }
-
-/** Accounts whose adoption pass has already run in this page load. */
-const adoptedThisLoad = new Set<string>();
 
 /**
  * Drop the previous account's cached third-party identities once the account actually changes.
  *
  * Only on a CHANGE, and never on the first observation: the initial load has no prior value to
  * compare against, and clearing there would wipe the connections of the person who just signed in.
- * A sign-OUT (`userId === null`) is also not a change of account — the same person may be signing
- * straight back in, and their own caches surviving a reload is the behaviour that already existed.
+ * A sign-OUT does not get here: the same person may be signing straight back in.
  */
-function forgetPreviousAccountIdentity(userId: string | null): void {
-  if (!userId) {
-    return;
-  }
-
+function forgetPreviousAccountIdentity(userId: string): void {
   const previous = readLocalStorage(LAST_SESSION_USER_KEY);
 
   writeLocalStorage(LAST_SESSION_USER_KEY, userId);
@@ -190,9 +130,8 @@ function forgetPreviousAccountIdentity(userId: string | null): void {
 
 /*
  * `localStorage` throws in a partitioned or storage-blocked context (Safari private browsing, an
- * embedded frame with third-party storage denied). Ownership must degrade to "we cannot remember the
- * marker" — which `planAdoption` reads as an un-run adoption, i.e. cautious — and never take the app
- * down on the session's own subscribe path.
+ * embedded frame with third-party storage denied). That must never take the app down on the session's own
+ * subscribe path.
  */
 function readLocalStorage(key: string): string | null {
   try {

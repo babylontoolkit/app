@@ -78,8 +78,6 @@ import { checkCreditGate, refundGeneration, settleGeneration } from '~/lib/.serv
 import { keepAlive } from '~/lib/.server/runtime/keep-alive';
 import { creditsForRawCost, getBillingConfigSafe, getModelTiers, rawCostUsd } from '~/lib/.server/billing/rates';
 import { ensureMarketPrices, marketPriceProvidersFor } from '~/lib/.server/billing/market-price-store';
-import { activeAssetLibrary, ensureAssetLibraryForContext } from '~/lib/.server/assets/library-store';
-import { assetLibraryIndexForRequest } from '~/lib/.server/assets/library-manifest';
 import {
   creationPhaseNote,
   parseCreationPhaseId,
@@ -88,7 +86,6 @@ import {
 } from '~/lib/agent/creation-plan';
 import { starterGameTypeFrom, starterGameTypeNote } from '~/lib/agent/starter-note';
 import { findRegistryEntry } from '~/lib/registry/entries';
-import { toolkitSystemsNoteForRequest } from '~/lib/agent/toolkit-systems';
 import {
   decideModelTier,
   tierDeclinedNotice,
@@ -125,12 +122,12 @@ import { createMcpRelayTools, type McpToolCallEvent } from './mcp-tools';
 import { createMediaTools, MEDIA_TOOL_NAMES, type MediaTaskEvent } from './media-tools';
 import { prefixChanges, stepPrefixHashes, type StepPrefixHashes } from './step-prefix';
 import { createBridgeTools } from './bridge-tools';
-import {
-  resolveBridgeTurn,
-  settleDropped,
-  takeFinishedJobsForNote,
-  type BridgeUiEvent,
-} from '~/lib/.server/bridge/service';
+import { NO_FINISHED_JOBS, readFinishedJobs } from '~/lib/.server/bridge/finished-jobs';
+import { startGameTurn } from '~/lib/.server/bridge/game-companion';
+import { resolveBridgeTurn, settleDropped, type BridgeUiEvent } from '~/lib/.server/bridge/service';
+import type { ProjectCompanion } from '~/lib/bridge/companions';
+import { platformOrDefault } from '~/lib/registry/platforms';
+import type { GamePlatformId } from '~/types/game-registry';
 import { bridgeTurnNotes } from './bridge-notes';
 import { cancelGenerationBridgeJobs } from '~/lib/.server/bridge/relay';
 import { resolveMediaProvider } from '~/lib/.server/media/provider';
@@ -373,33 +370,11 @@ export interface AgentRequest {
   chatMode?: 'discuss' | 'build';
 
   /**
-   * The user's "Use Asset Library" preference (§4.4d, Control Panel → Features, default ON).
-   *
-   * ONLY an explicit `false` opts out — absent/undefined means ON, so older clients and non-browser
-   * callers keep the shipped default. When false, the §4.4d library block is not pushed for this
-   * generation, and since the creation brief's sourcing rule is conditional on that block's presence,
-   * the pinned library behaves as if it never existed for THIS user's project — nothing about it can
-   * leak into their game. A preference, not security: it spends nothing and reveals nothing.
-   */
-  useAssetLibrary?: boolean;
-
-  /**
-   * The user's "Toolkit systems" preference (§4.4e, Control Panel → Features, default `'auto'`).
-   *
-   * Raw and untyped on purpose: it arrives in a browser body, and `toolkitSystemsNoteForRequest` owns
-   * the parse so the client and the server can never disagree about what a value means. Anything
-   * unrecognised — junk, an older client that omits the field — resolves DOWN to `'auto'`, which
-   * pushes NO block and costs nothing. A preference, not security: it spends nothing and reveals
-   * nothing, it only decides whether the model reaches for the built-in controllers.
-   */
-  toolkitSystems?: string;
-
-  /**
    * Which phase of the creation plan this turn is (§4.4e, `~/lib/agent/creation-plan`).
    *
-   * Raw and untyped for the `toolkitSystems` reason: it arrives in a browser body and
-   * `parseCreationPhaseId` owns the parse. Unrecognised resolves DOWN to `null` — "no phase" — which
-   * behaves exactly as creation did before phases existed. That direction is deliberate: the `art`
+   * Raw and untyped on purpose: it arrives in a browser body, and `parseCreationPhaseId` owns the
+   * parse. Unrecognised resolves DOWN to `null` — "no phase" — which behaves exactly as creation did
+   * before phases existed. That direction is deliberate: the `art`
    * phase carries the media tools, and inventing a more capable phase than the caller named is the
    * expensive direction.
    *
@@ -442,6 +417,13 @@ export interface AgentRequest {
    * this project, so the agent writes logic against an asset's actual components instead of guessing.
    */
   assetNotes?: string[];
+
+  /** The project row's game platform; absent reads as BabylonJS. */
+  gamePlatform?: GamePlatformId;
+
+  /** The game's companion project and the name to create one under (§4.17): for this turn, never stored or logged. */
+  companion?: ProjectCompanion;
+  companionName?: string;
 
   /**
    * MCP tools actually running in the project's WebContainer (§4.14) — used to make the "available
@@ -671,8 +653,8 @@ export interface AgentGeneration {
 
   /**
    * Managed engine (T10): the id the assistant message of this turn is STORED under, announced as soon
-   * as it is known so the route can hand it to the client (`start_step`) — then the browser's copy and
-   * the server-written transcript name the reply alike, and a resumed turn replaces its partial reply
+   * as it is known so the route can hand it to the client (`start_step`) — then a reply
+   * the browser saved part-way and the resumed one share a name, and the resumed turn replaces its partial reply
    * instead of adding a second one. Never set by the legacy engine.
    */
   onAssistantMessageId?(listener: (messageId: string) => void): void;
@@ -884,13 +866,6 @@ export async function runAgentGeneration(request: AgentRequest): Promise<AgentGe
       ensureMarketPrices(p, request.context),
     ),
   );
-
-  /*
-   * Same doorway: refresh the pinned Synty asset library so the prompt assembly below can read it
-   * synchronously (`activeAssetLibrary`). Never throws; an unreadable store degrades to "no library"
-   * and the prompt simply emits no block (§4.4d).
-   */
-  await ensureAssetLibraryForContext(request.context);
 
   /* Same doorway: the billing sweep (no-unbilled-usage D3). Lazily started, never throws, never blocks. */
   ensureBillingSweep(request.context);
@@ -1445,44 +1420,6 @@ export async function runAgentGeneration(request: AgentRequest): Promise<AgentGe
   }
 
   /*
-   * The Synty asset library index (§4.4d) — platform-stable bytes that change only when an admin
-   * PROMOTES a manifest, exactly like a prompt promotion. Placed after the starter files and before
-   * the per-conversation doc blocks (sharedness ordering: this is identical for every user with the
-   * feature on), and deliberately with NO breakpoint of its own — it is covered by whichever
-   * breakpoint follows (docs/skills or the game-code entry), so `MAX_CACHE_BREAKPOINTS` is untouched.
-   * When nothing is pinned there is NO block at all: telling the model about a library it cannot see
-   * is how invented asset paths ship (`library-manifest.ts`).
-   *
-   * PER-USER GATE (§4.4d, Control Panel → Features → "Use Asset Library", default ON): a user who
-   * switched the feature off gets NO block — and because the creation brief's sourcing rule is
-   * conditional on the block's presence, the library then behaves as if it never existed for their
-   * project. Only an explicit `false` opts out; absent means ON (older clients keep the default) —
-   * the decision is `assetLibraryIndexForRequest`, pure + pinned in `library-manifest.spec.ts`.
-   * The prefix simply has two stable shapes (with/without the block), both cache-warm on real traffic.
-   */
-  const assetLibraryIndex = assetLibraryIndexForRequest(request.useAssetLibrary, activeAssetLibrary());
-
-  if (assetLibraryIndex) {
-    system.push({ role: 'system', content: assetLibraryIndex });
-  }
-
-  /*
-   * The "Toolkit systems" override (§4.4e) — the same sharedness class as the block above: a per-user
-   * preference with only three possible values, stable for the whole conversation, so it sits here
-   * rather than in the volatile tail and likewise carries NO breakpoint of its own.
-   *
-   * 🔴 The DEFAULT pushes NOTHING. `20-hard-constraints.md` already states the balanced position in
-   * the cached prefix ("a menu, not a mapping"), so an `auto` note would restate the cached prompt at
-   * full rate on every turn forever (§4.2.8) — a regression that throws nothing and just costs money.
-   * Only an explicit `prefer`/`own` adds bytes, and only for the user who asked for it.
-   */
-  const toolkitSystemsNote = toolkitSystemsNoteForRequest(request.toolkitSystems);
-
-  if (toolkitSystemsNote) {
-    system.push({ role: 'system', content: toolkitSystemsNote });
-  }
-
-  /*
    * References the model loaded on an EARLIER turn of this conversation (`carriedReferenceIds`).
    *
    * Same slot the routed doc blocks used to occupy, and the same breakpoint arithmetic — but the set is
@@ -1682,6 +1619,12 @@ export async function runAgentGeneration(request: AgentRequest): Promise<AgentGe
   });
   const isDiscussTurn = discussNote !== null;
 
+  const { game, unsaved: unsavedCompanion } = startGameTurn(
+    { userId: user.id, projectId: request.projectId ?? '' },
+    platformOrDefault(request.gamePlatform).id,
+    request.companion,
+  );
+
   const bridgeTools =
     bridgeTurn.state === 'online' && bridgeTurn.device && request.projectId && !isDiscussTurn && !isFirstBuildTurn
       ? createBridgeTools({
@@ -1690,6 +1633,7 @@ export async function runAgentGeneration(request: AgentRequest): Promise<AgentGe
           generationId,
           deviceId: bridgeTurn.device.id,
           deviceName: bridgeTurn.device.name,
+          game,
           abortSignal: turnSignal,
           context: request.context,
           emit: emitBridgeEvent,
@@ -1788,13 +1732,22 @@ export async function runAgentGeneration(request: AgentRequest): Promise<AgentGe
   /*
    * Unity Bridge + local scene server notes (§4.17, D37) — the same placement rule as `discussNote`:
    * presence and job rows change turn to turn, so these ride past the last breakpoint.
+   *
+   * Reading the finished jobs erases nothing. This engine has no session that remembers the note, so they count
+   * as reported only when the turn has been answered and did not fail (the `finally` of `run()`).
    */
-  const finishedJobs =
+  const jobsReport =
     request.projectId && (bridgeTurn.state === 'online' || bridgeTurn.state === 'offline')
-      ? await takeFinishedJobsForNote(request.projectId, request.context)
-      : [];
+      ? await readFinishedJobs(request.projectId, request.context)
+      : NO_FINISHED_JOBS;
 
-  for (const note of bridgeTurnNotes({ bridgeTurn, finishedJobs })) {
+  for (const note of bridgeTurnNotes({
+    bridgeTurn,
+    finishedJobs: jobsReport.jobs,
+    gamePlatform: game.platform,
+    companion: game.companion,
+    companionName: request.companionName,
+  })) {
     system.push({ role: 'system', content: note });
   }
 
@@ -2682,12 +2635,12 @@ export async function runAgentGeneration(request: AgentRequest): Promise<AgentGe
       /* Liveness ticks on ANY part — a stream emitting tool events is alive even with no text yet. */
       lastChunkAt = Date.now();
       chunkCount += 1;
+      hasProviderAnswered ||= part.type !== 'step-start' && part.type !== 'error';
 
       if (part.type === 'text-delta') {
         const separator = stepSeparator?.beforeText(part.textDelta) ?? '';
 
         if (separator) {
-          assistantText += separator;
           yield { type: 'text', value: separator };
         }
 
@@ -2711,10 +2664,6 @@ export async function runAgentGeneration(request: AgentRequest): Promise<AgentGe
           const window = artifactScanTail + part.textDelta;
           emittedArtifact = window.includes(ARTIFACT_TAG);
           artifactScanTail = window.slice(-(ARTIFACT_TAG.length - 1));
-        }
-
-        if (assistantText.length < MAX_RECOVERED_CHARS) {
-          assistantText += part.textDelta;
         }
 
         yield { type: 'text', value: part.textDelta };
@@ -2775,6 +2724,9 @@ export async function runAgentGeneration(request: AgentRequest): Promise<AgentGe
    */
   let failed = false;
 
+  /** Did the provider take the request? Any part but an error, or the marker the SDK opens every step with. */
+  let hasProviderAnswered = false;
+
   /** Did the model actually SAY anything? Zero text is a failure, whatever `finishReason` claims. */
   let producedText = false;
 
@@ -2803,22 +2755,8 @@ export async function runAgentGeneration(request: AgentRequest): Promise<AgentGe
   const stepSeparator = toolLoop ? createStepTextSeparator() : null;
 
   /*
-   * The assistant text, kept so a settled generation can leave a record even if the browser never
-   * gets to save one (`transcript-recovery.ts`). TEXT ONLY — reasoning is not part of the transcript
-   * and is not replayed to the model (`llm/history.ts`).
-   *
-   * Bounded: a runaway generation must not grow server memory without limit. A creation artifact runs
-   * ~35k chars, so this is ~4x the largest real output and only ever truncates a pathological one.
-   */
-  const MAX_RECOVERED_CHARS = 150_000;
-  let assistantText = '';
-
-  /*
-   * Did this turn write anything? Tracked as a STICKY flag over the raw stream, not sniffed out of
-   * `assistantText` — that buffer stops growing at `MAX_RECOVERED_CHARS`, so a turn that narrated past
-   * the cap before finally emitting its artifact would read as "wrote nothing". Harmless while the only
-   * reader was the rescue (worst case: one extra pass); NOT harmless now that `isFailedBuildTurn`
-   * refunds on it, where the same miss gives a completed build away for free.
+   * Did this turn write anything? Tracked as a STICKY flag over the raw stream. `isFailedBuildTurn`
+   * refunds on it, so a miss would give a completed build away for free.
    *
    * The tail carries `ACTION_OPEN_TAG.length - 1` chars between deltas because the provider is free to split
    * `<boltAction` across two of them, and a containment test on each delta alone would never see it.
@@ -2862,56 +2800,6 @@ export async function runAgentGeneration(request: AgentRequest): Promise<AgentGe
   let emittedArtifact = false;
   let artifactScanTail = '';
 
-  /**
-   * Write the plain transcript IF the client has not (`transcript-recovery.ts` decides).
-   *
-   * Everything risky lives in that pure function; this is only the IO around it. Swallows its own
-   * errors for the same reason the monitoring transport does: a generation the user has already been
-   * charged for must not fail because a best-effort write did.
-   */
-  async function recoverTranscript(): Promise<void> {
-    if (!request.chatId || !request.projectId) {
-      return;
-    }
-
-    try {
-      const { planTranscriptRecovery } = await import('./transcript-recovery');
-      const { getChat, putChat } = await import('~/lib/.server/projects/message-store');
-
-      const existing = await getChat(request.projectId, request.chatId, request.context);
-
-      const plan = planTranscriptRecovery({
-        serverChatId: request.chatId,
-        existing,
-
-        /*
-         * The NORMALIZED messages — a recovered transcript must not preserve the transport envelope.
-         * It is not something the user typed, and this record is what the conversation becomes when the
-         * client dies before saving (§4.5.6).
-         */
-        requestMessages: messages0.map((m) => ({
-          id: m.id,
-          role: m.role,
-          content: String(m.content ?? ''),
-        })),
-        assistantText,
-        now: new Date().toISOString(),
-      });
-
-      if (!plan) {
-        return;
-      }
-
-      await putChat(request.projectId, plan, request.context);
-      logger.warn(
-        `Generation ${generationId}: the client did not save this turn — recovered ${plan.messages.length} ` +
-          `messages to chat ${request.chatId} server-side.`,
-      );
-    } catch (error) {
-      logger.error(`Transcript recovery failed for ${generationId}: ${(error as Error)?.message}`);
-    }
-  }
-
   /*
    * May this tool-loop turn resume after the provider broke it (`shouldResumeTurn`)? Progress means a
    * step was billed this turn — the work that step did is in the project.
@@ -2947,6 +2835,11 @@ export async function runAgentGeneration(request: AgentRequest): Promise<AgentGe
   }
 
   async function* runTurn(): AsyncGenerator<AgentChunk> {
+    /* Here and not where it was found: the route listens only once the turn runs. */
+    if (unsavedCompanion) {
+      emitBridgeEvent(unsavedCompanion);
+    }
+
     try {
       /*
        * D2: the durable record BEFORE the first provider call. A process that dies mid-turn leaves this
@@ -3489,6 +3382,13 @@ export async function runAgentGeneration(request: AgentRequest): Promise<AgentGe
       failed = !request.abortSignal?.aborted && !(toolLoop && isDeliberateLoopStop(loopState.stopReason));
       throw error;
     } finally {
+      /* First, because it waits for nothing: whatever the settlement below does, the jobs are settled. */
+      if (hasProviderAnswered && !failed && !request.abortSignal?.aborted) {
+        void keepAlive(request.context, jobsReport.confirm(), `bridge jobs reported ${generationId}`);
+      } else {
+        jobsReport.release();
+      }
+
       /* Whether the gateway streamed billed output on its own (below) — decided before D7's additions. */
       const streamedOutput = totals.completionTokens > 0;
 
@@ -3814,23 +3714,6 @@ export async function runAgentGeneration(request: AgentRequest): Promise<AgentGe
       });
 
       await getGenerationLog(request.context).record(generationRow);
-
-      /*
-       * A PAID generation must leave a record even if the browser never saves one (§4.5.6).
-       *
-       * The client owns persistence and runs it AFTER the stream; settlement is server-side and runs
-       * the moment the stream ends. A tab that dies in between takes the whole turn with it — measured:
-       * `/bt-landing` finished, settled 427 credits, and the conversation re-opened with no trace it had
-       * ever run. This writes the plain version so that window is no longer silent.
-       *
-       * ⚠️ RECORD, NEVER FILES. The platform stores no project files (§4.5.4b, `no-server-storage.spec`)
-       * — do not extend this to stash the artifact's bytes anywhere.
-       *
-       * Non-throwing and last: recovery failing must never fail a generation the user already paid for.
-       */
-      if (!failed) {
-        await recoverTranscript();
-      }
 
       /*
        * Ops + funnel (§5A). A HARD FAILURE is recorded to the rolling failure-rate window; a stop is

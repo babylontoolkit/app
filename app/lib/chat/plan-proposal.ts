@@ -161,7 +161,7 @@ export function planArtifactToExecute(content: string, annotations?: unknown): s
  * 🔴 **The skill's OWN argument grammar, not a sentence** (owner, 2026-08-09). `bt-execute` is
  * `/bt-execute <plan> <task-id>`, where `ALL` is the literal token for "every remaining task, in
  * order". The first draft wrote an instruction naming the file instead, on the reasoning that guessing
- * at a grammar this repo does not own (skills are authored in `babylontoolkit/skills`) was the risky
+ * at a grammar this repo does not own (skills are authored in `codewrxai/skills`) was the risky
  * side. It is the opposite: the skill PARSES those two positions, and its own SKILL.md says that with
  * no task id it must *"list the available task ids and ask the user what to run — DO NOT guess"*. So
  * prose does not degrade to "run everything", it degrades to a round trip that asks the question this

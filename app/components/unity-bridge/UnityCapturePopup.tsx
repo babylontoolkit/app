@@ -46,7 +46,7 @@ export function UnityCapturePopup() {
   return (
     <DialogRoot open onOpenChange={(next) => !next && close()}>
       <Dialog className={full ? '!w-[95vw] p-6' : '!w-[640px] max-w-[95vw] p-6'} onClose={close}>
-        <DialogTitle>Unity capture</DialogTitle>
+        <DialogTitle>Desktop Client Bridge capture</DialogTitle>
         {capture.label && (
           <div className="text-xs text-bolt-elements-textTertiary mt-1">{captureSubtitle(capture.label)}</div>
         )}
@@ -60,7 +60,7 @@ export function UnityCapturePopup() {
         >
           <img
             src={src}
-            alt={capture.label ? captureSubtitle(capture.label) : 'Unity capture'}
+            alt={capture.label ? captureSubtitle(capture.label) : 'Unity Editor capture'}
             className={full ? 'max-w-none' : 'max-w-full max-h-[60vh] rounded-md'}
           />
         </button>

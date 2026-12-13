@@ -155,7 +155,7 @@ export function findOversizedBlob(
  * is now LINKED to the project.
  *
  * The adapter bug is fixed at its source; this exists because the map is not ours alone. It arrives
- * from a browser body, it can be restored from a checkpoint or a working copy written days ago by a
+ * from a browser body, it can be restored from a checkpoint or a project folder written days ago by a
  * different provider, and a repo written from a broken map keeps its damage on every later round trip
  * (the reasoning behind `normalizeRepoFileMap`). One malformed entry must not be able to make Save do
  * nothing forever.
@@ -163,9 +163,8 @@ export function findOversizedBlob(
  * **Dropping is provably lossless, which is why it is not a refusal.** A path with children is a
  * directory — that is not a judgement call, and the "file" at that path cannot be a real file the user
  * wrote. Refusing the push instead would trade a corrupt entry for a project that can never be saved
- * at all, and §4.5.4b makes the repo the only permanent copy. The drop is REPORTED (`onDropped`) for
- * the same reason `depositRemixSeed` reports: a best-effort correction that cannot fail the request
- * must still say what it did.
+ * at all, and §4.5.4b makes the repo the only permanent copy. The drop is REPORTED (`onDropped`) because
+ * a best-effort correction that cannot fail the request must still say what it did.
  */
 function dropDirectoryBlobs(blobs: TreeBlob[], onDropped?: (path: string) => void): TreeBlob[] {
   const directories = new Set<string>();

@@ -52,6 +52,7 @@
  * single definition is the only thing that stops the two disagreeing about what a phase IS or
  * whether a build is over — the two-writers drift this codebase keeps rediscovering.
  */
+import type { GamePlatformId } from '~/types/game-registry';
 import type { TurnOutcomeState } from './turn-outcome';
 
 export type CreationPhaseId = 'design' | 'game' | 'game-systems' | 'frontend' | 'art' | 'verify';
@@ -832,24 +833,125 @@ export function managedBuildPhases(plan: CreationPlan | undefined | null): Creat
   return plan.phases.slice(plan.next).filter((id) => !RETIRED_PHASES.includes(id));
 }
 
+/**
+ * The phase tasks that change off BabylonJS (game-platform-pill T6). A BabylonJS build keeps the
+ * table's own tasks word for word; every other platform swaps in its own line for each phase named
+ * here, and keeps the table's task for the rest. ThreeJS has a game mode in `src/scripts/`
+ * registered with `SceneManager.RegisterClass`; Unreal Engine and Unity Engine have no game class at all — the game is
+ * the export in the frame, and the work is the overlay and the messages wired to it.
+ */
+const PLATFORM_PHASE_TASKS: Record<Exclude<GamePlatformId, 'babylonjs'>, Partial<Record<CreationPhaseId, string>>> = {
+  threejs: {
+    design:
+      'Design the game before anything is built. Write your todo list for this step first.\n' +
+      '1. Write `SPEC.md`: what this game is, how it plays (controls, rules, scoring, win and lose), and the ' +
+      'ThreeJS game mode that runs it (read its registered name off `src/scripts/`).\n' +
+      '2. Write `DESIGN.md`: the visual direction (palette, type, mood), the art the front end needs (each with ' +
+      'subject, aspect ratio and transparency) and an **Audio** list of 3-6 gameplay sounds with the event that fires each.\n' +
+      '3. Generate every image and every sound on those lists now, one generate call each (`kind: sound_effect` for ' +
+      'sounds; no music unless the user asked). Do not wait for them. Record each returned path in `DESIGN.md`.\n' +
+      'Do not write game code, the landing page, or the chrome in this step.',
+    game:
+      'Build the GAME described in `SPEC.md` as a ThreeJS game mode in `src/scripts/**`: a `SceneController` ' +
+      'subclass from `@threejs-toolkit/next/scenemanager` registered with ' +
+      "`SceneManager.RegisterClass('<Name>', <Name>)`, plus the script components (`ScriptComponent`) it needs. " +
+      'Follow `references/three-js-platform.md`; never import `@babylonjs/*`. Write your todo list first. Wire ' +
+      'the sounds on the Audio list to the events they name. Do NOT touch the landing page or the game chrome.\n' +
+      "Verify with `check_game` (pass the game mode's registered name) and keep fixing until it passes. If the " +
+      'request was a single narrow change that does not call for game code, do only what was asked and say so in one line.',
+    frontend:
+      'Design the complete front end, following the bt-landing skill (pre-loaded in your Skills), using ' +
+      '`DESIGN.md` as your design brief and the art in `public/assets/generated/`: the landing page ' +
+      '(`src/pages/Home.tsx` + `Home.css`, rewritten completely) AND the game chrome in `src/chrome/**` ' +
+      "(preloader, splash, overlay) in the same theme. Its play button calls navigate('/play', { gameMode, " +
+      'sceneUrl }) with the game mode from `SPEC.md` — read its registered name off `src/scripts/`. Write your ' +
+      "todo list first.\nVerify with `check_game` (pass the game mode's name) and keep fixing until it passes. " +
+      '🔴 THIS STEP IS NOT OPTIONAL on a first build: redesign both the landing page and the chrome, every time.',
+  },
+  unreal: {
+    design:
+      'Design the web app around the Unreal Engine game before anything is built. Write your todo list first.\n' +
+      '1. Write `SPEC.md`: what the game is, its scenes (`src/config/scenes.ts`), and the messages the overlay ' +
+      'and the game exchange over `GameManager.EventBus`. There is no game class in this project.\n' +
+      '2. Write `DESIGN.md`: the visual direction and the art the front end and overlay need.\n' +
+      '3. Generate every image on that list now, one call each; do not wait. Record each returned path in `DESIGN.md`.\n' +
+      'Do not write the landing page or the chrome in this step.',
+    game:
+      'Wire the overlay and the messages to the game frame, as `SPEC.md` describes: the React overlay in ' +
+      '`src/chrome/**` listens and posts over `GameManager.EventBus` (never the `bridge:*` names), and the scenes ' +
+      'stay listed in `src/config/scenes.ts`. There is no game class — never add a GameMode or engine code. Follow ' +
+      '`references/unreal-engine-platform.md`. Do NOT touch the landing page. Verify with `check_game` until it passes.',
+    frontend:
+      'Design the complete front end, following the bt-landing skill (pre-loaded in your Skills), using ' +
+      '`DESIGN.md` and the art in `public/assets/generated/`: the landing page (`src/pages/Home.tsx` + `Home.css`, ' +
+      "rewritten completely) AND the chrome in `src/chrome/**`. Its play buttons call navigate('/play', { sceneUrl: " +
+      'sceneUrlOf(scene) }) for the scenes in `src/config/scenes.ts`. Write your todo list first.\nVerify with ' +
+      '`check_game` (no gameMode needed) and keep fixing until it passes. 🔴 THIS STEP IS NOT OPTIONAL on a first build.',
+  },
+  unity: {
+    design:
+      'Design the web app around the Unity game before anything is built. Write your todo list first.\n' +
+      '1. Write `SPEC.md`: what the game is, its scenes (`src/config/scenes.ts`), and the messages the overlay ' +
+      'and the game exchange over `GameManager.EventBus`. There is no game class in this project.\n' +
+      '2. Write `DESIGN.md`: the visual direction and the art the front end and overlay need.\n' +
+      '3. Generate every image on that list now, one call each; do not wait. Record each returned path in `DESIGN.md`.\n' +
+      'Do not write the landing page or the chrome in this step.',
+    game:
+      'Wire the overlay and the messages to the game frame, as `SPEC.md` describes: the React overlay in ' +
+      '`src/chrome/**` listens and posts over `GameManager.EventBus` (never the `bridge:*` names), and the scenes ' +
+      'stay listed in `src/config/scenes.ts`. There is no game class — never add a GameMode or engine code. Follow ' +
+      '`references/unity-engine-platform.md`. Do NOT touch the landing page. Verify with `check_game` until it passes.',
+    frontend:
+      'Design the complete front end, following the bt-landing skill (pre-loaded in your Skills), using ' +
+      '`DESIGN.md` and the art in `public/assets/generated/`: the landing page (`src/pages/Home.tsx` + `Home.css`, ' +
+      "rewritten completely) AND the chrome in `src/chrome/**`. Its play buttons call navigate('/play', { sceneUrl: " +
+      'sceneUrlOf(scene) }) for the scenes in `src/config/scenes.ts`. Write your todo list first.\nVerify with ' +
+      '`check_game` (no gameMode needed) and keep fixing until it passes. 🔴 THIS STEP IS NOT OPTIONAL on a first build.',
+  },
+};
+
+/** How a first build's closing line asks for the final check, per platform. */
+const FINAL_CHECK_CLAUSE: Record<GamePlatformId, string> = {
+  babylonjs: '`check_game` (with the GameMode’s class name)',
+  threejs: '`check_game` (with the game mode’s registered name)',
+  unreal: '`check_game`',
+  unity: '`check_game`',
+};
+
+/**
+ * One phase's task for a platform: the table's own task on BabylonJS (and for any phase a platform
+ * does not override), the platform's line otherwise.
+ * @param id - The phase.
+ * @param gamePlatform - The project's game platform; absent means BabylonJS.
+ * @returns The task text.
+ */
+export function phaseTaskFor(id: CreationPhaseId, gamePlatform?: GamePlatformId): string {
+  const tableTask = phaseById(id).task;
+
+  if (!gamePlatform || gamePlatform === 'babylonjs') {
+    return tableTask;
+  }
+
+  return PLATFORM_PHASE_TASKS[gamePlatform][id] ?? tableTask;
+}
+
 export const MANAGED_BUILD_OPEN = '[First build — do ALL of these steps in THIS turn, in order]';
 export const MANAGED_BUILD_CLOSE = '[End of first build steps]';
 
 /**
  * The guidance block appended to a managed first build's message: every owed phase, in order, with its
- * task. Empty for no phases. Pure.
+ * task — the platform's own task off BabylonJS (`phaseTaskFor`). Empty for no phases. Pure.
+ * @param phases - The phases the build still owes, in order.
+ * @param gamePlatform - The project's game platform; absent means BabylonJS (today's text exactly).
+ * @returns The guidance block, or '' when nothing is owed.
  */
-export function managedBuildGuidance(phases: readonly CreationPhaseId[]): string {
+export function managedBuildGuidance(phases: readonly CreationPhaseId[], gamePlatform?: GamePlatformId): string {
   if (phases.length === 0) {
     return '';
   }
 
   const steps = phases
-    .map((id, n) => {
-      const { label, task } = phaseById(id);
-
-      return `## Step ${n + 1} — ${label}\n${task}`;
-    })
+    .map((id, n) => `## Step ${n + 1} — ${phaseById(id).label}\n${phaseTaskFor(id, gamePlatform)}`)
     .join('\n\n');
 
   return (
@@ -859,8 +961,8 @@ export function managedBuildGuidance(phases: readonly CreationPhaseId[]): string
     'or ask for permission to continue. If part of a step is already done (an earlier attempt was ' +
     'interrupted), check the project and carry on from where it stands.\n\n' +
     `${steps}\n\n` +
-    'The build is finished only when every step is done and `check_game` (with the GameMode’s class ' +
-    'name) passes after your last change. Keep your todo list current across all the steps, and START ' +
+    `The build is finished only when every step is done and ${FINAL_CHECK_CLAUSE[gamePlatform ?? 'babylonjs']} ` +
+    'passes after your last change. Keep your todo list current across all the steps, and START ' +
     'EVERY todo with its step number (`Step 1: …`, `Step 2: …`) — the user’s progress card follows it.\n' +
     MANAGED_BUILD_CLOSE
   );

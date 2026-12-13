@@ -46,7 +46,7 @@ describe('bootupPreservedFilesystem — the fact that gates restore-over-sandbox
    * 🔴 Both wrong answers are silent data movers. Claiming `true` for FORK/CLEAN makes the mount
    * trust a disk holding TEMPLATE state — the user opens an empty project with no error. Claiming
    * `false` for RESUME/RUNNING makes the mount restore a client-held copy over the live disk — the
-   * MEASURED bug where a stale working copy reverted a generated Home.css to the starter's.
+   * MEASURED bug where a stale saved copy reverted a generated Home.css to the starter's.
    */
   it('trusts a disk that resumed warm or never slept', () => {
     expect(bootupPreservedFilesystem('RESUME')).toBe(true);
@@ -94,7 +94,7 @@ describe('path rebasing', () => {
   it('rebases a path carrying a DIFFERENT provider root, rather than nesting it', () => {
     /*
      * `SANDBOX_ROOTS` is a list precisely because a file map outlives the provider that produced it
-     * (a WebContainer-era working copy restored into a CodeSandbox project). Going through
+     * (a WebContainer-era saved copy restored into a CodeSandbox project). Going through
      * `toProjectRelativePath` — the one definition of "strip the sandbox root" — is what keeps those
      * keys from landing under `/project/workspace/home/project/…`.
      */
@@ -244,7 +244,7 @@ describe('watch event path normalization', () => {
    * absolute paths, but nothing enforced it: a workspace-relative path would make the enrichment read
    * fail (classifying every added file as a DIRECTORY, so its content is silently dropped) and would
    * key `FilesStore` under a second, relative key for a file it already holds. Two entries, no error,
-   * and a working copy that serializes both.
+   * and a saved copy that serializes both.
    */
   it('puts a workspace-relative path into workdir-absolute form', () => {
     expect(normalizeWatchEventPaths(WD, { type: 'change', paths: ['src/main.ts'] })).toEqual({
@@ -1405,11 +1405,11 @@ describe('the adapter translates the right calls', () => {
 
       expect(d.fs.watch).toHaveBeenCalledWith(WD, {
         recursive: true,
-        excludes: ['**/node_modules', '.git', '.codesandbox', 'dist'],
+        excludes: ['**/node_modules', '.git', '.codesandbox', 'dist', '**/.btk'],
       });
 
       // And the list really is the map layer's, not a copy that can drift away from it.
-      expect(MAP_EXCLUDE_GLOBS).toEqual(['**/node_modules', '.git', '.codesandbox', 'dist']);
+      expect(MAP_EXCLUDE_GLOBS).toEqual(['**/node_modules', '.git', '.codesandbox', 'dist', '**/.btk']);
     });
 
     it('does not enrich at all when the caller did not ask for content', async () => {

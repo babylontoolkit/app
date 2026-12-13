@@ -38,11 +38,11 @@ vi.mock('~/lib/webcontainer', () => ({
 }));
 
 /**
- * 🔴 **Both providers this file drives are DISABLED in the shipping build** (owner decision,
- * 2026-07-31: WebContainers is proprietary and CodeSandbox bills per VM-hour, so neither may be
- * reachable by configuration — `ENABLED_SANDBOX_PROVIDERS`). The code stays, complete and dormant,
- * which is only worth anything if it stays TESTED: a dormant provider whose tests were deleted is a
- * provider that no longer works, discovered on the day someone re-enables it to debug something.
+ * 🔴 **CodeSandbox is DISABLED in the shipping build** (it bills per VM-hour, so it may not be
+ * reachable by configuration — `ENABLED_SANDBOX_PROVIDERS`; WebContainer has been enabled since
+ * 2026-12-11). The code stays, complete and dormant, which is only worth anything if it stays TESTED:
+ * a dormant provider whose tests were deleted is a provider that no longer works, discovered on the
+ * day someone re-enables it to debug something.
  *
  * So the enable list is widened here for the state-machine tests, through an explicit switch that
  * every test declares by which loader it calls. The wall itself is asserted with the REAL list at the
@@ -457,44 +457,38 @@ describe('an unrecognised VITE_SANDBOX_PROVIDER', () => {
 });
 
 /**
- * 🔴 **THE DISABLE WALL, AT THE SEAM** (owner decision, 2026-07-31).
+ * 🔴 **THE ENABLE WALL, AT THE SEAM.**
  *
- * `resolveSandboxProviderId` already refuses a disabled id, so these builds land on Nodepod and never
- * reach the vendor branches at all. That is the behaviour worth pinning, because the thing being
- * protected is not a preference:
- *
- *   - **WebContainers is proprietary and commercially licensed** (`spec/licensing.md`). On a paid
- *     platform, running it without a StackBlitz agreement is a licence violation — and it would not
- *     announce itself, because the runtime works perfectly. "Not the default" was never enough.
- *   - **CodeSandbox mints billable VMs.**
+ * `resolveSandboxProviderId` already refuses a disabled id, so such a build lands on Nodepod and never
+ * reaches the vendor branch at all. Since 2026-12-11 that wall holds CodeSandbox alone — it mints
+ * billable VMs — while WebContainer is a licensed production runtime the shipping list allows
+ * (`ENABLED_SANDBOX_PROVIDERS`).
  *
  * The tests deliberately do NOT go through `loadSeam` — they use the real enable list, which is the
  * whole point. A wall asserted through the mock that widens it is not a wall.
  */
 describe('a disabled provider', () => {
-  it.each(['webcontainer', 'codesandbox'])('cannot be selected by configuration: %s', async (provider) => {
-    const seam = await loadShippingSeam(provider);
+  it('cannot be selected by configuration: codesandbox', async () => {
+    const seam = await loadShippingSeam('codesandbox');
 
     expect(seam.SANDBOX_PROVIDER).toBe('nodepod');
   });
 
   /*
-   * The consequence that matters. Not "the id is nodepod" — that a WebContainer is never BOOTED, no
-   * StackBlitz WASM is ever fetched, and no VM is ever minted, on a build configured to ask for one.
+   * The consequence that matters. Not "the id is nodepod" — that no VM is ever minted on a build
+   * configured to ask for one.
    */
-  it('never touches either vendor runtime, however the build is configured', async () => {
-    for (const provider of ['webcontainer', 'codesandbox']) {
-      const seam = await loadShippingSeam(provider);
+  it('never touches the CodeSandbox runtime, however the build is configured', async () => {
+    const seam = await loadShippingSeam('codesandbox');
 
-      await seam.bootForProject('prj_a').catch(() => {
-        /* Nodepod is not mocked here; whether its boot succeeds is beside the point. */
-      });
+    await seam.bootForProject('prj_a').catch(() => {
+      /* Nodepod is not mocked here; whether its boot succeeds is beside the point. */
+    });
 
-      expect(webcontainerBooted).not.toHaveBeenCalled();
-      expect(createWebContainerProvider).not.toHaveBeenCalled();
-      expect(bootCodeSandbox).not.toHaveBeenCalled();
-      expect(createCodeSandboxProvider).not.toHaveBeenCalled();
-    }
+    expect(bootCodeSandbox).not.toHaveBeenCalled();
+    expect(createCodeSandboxProvider).not.toHaveBeenCalled();
+    expect(webcontainerBooted).not.toHaveBeenCalled();
+    expect(createWebContainerProvider).not.toHaveBeenCalled();
   });
 
   /*
@@ -508,5 +502,22 @@ describe('a disabled provider', () => {
     await seam.bootForProject('prj_a');
 
     expect(bootCodeSandbox).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * WebContainer is enabled in the SHIPPING list (owner decision, 2026-12-11), so a build configured for
+ * it boots it through the real wall — no widened mock — and the tab never falls back to Nodepod.
+ */
+describe('an enabled vendor provider', () => {
+  it('boots WebContainer when the build asks for it', async () => {
+    const seam = await loadShippingSeam('webcontainer');
+    const provider = await seam.bootForProject();
+
+    expect(seam.SANDBOX_PROVIDER).toBe('webcontainer');
+    expect(webcontainerBooted).toHaveBeenCalled();
+    expect(createWebContainerProvider).toHaveBeenCalledWith({ runtime: 'wc' });
+    expect(provider).toEqual(providerDouble('webcontainer'));
+    expect(bootCodeSandbox).not.toHaveBeenCalled();
   });
 });

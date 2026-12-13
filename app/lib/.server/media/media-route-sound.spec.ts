@@ -80,7 +80,7 @@ beforeEach(async () => {
 
   const projects = new FsProjectStore(path.join(tmp, 'projects'));
   setProjectStore(projects);
-  project = await projects.create({ userId: USER.id, name: 'Coins', templateId: 'blank' });
+  project = await projects.create({ userId: USER.id, templateId: 'blank' });
 
   await ledger.append({ userId: USER.id, delta: 1000, reason: 'grant' });
 

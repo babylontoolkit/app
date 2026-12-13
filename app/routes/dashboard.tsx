@@ -1,16 +1,15 @@
 /**
- * `/dashboard` — "All Projects" (SPEC §4.1 Dashboard).
+ * `/dashboard` — "Your Projects" (SPEC §4.1 Dashboard).
  *
- * The one screen that shows a user their real project library. The sidebar lists *local* chats
- * (this-browser-only IndexedDB); this page lists the authoritative SERVER projects, so a build made on
- * another device is here too. It renders client-only because ownership is a session concern and the
- * "open in the same conversation" resolution needs IndexedDB — both live in the browser (§4.5.5).
+ * A view of the projects folder on this computer. It renders in the browser only, because the folder, the
+ * permission to read it and the signed-in account are all known there and nowhere else.
  */
 import { json, type MetaFunction } from '@remix-run/cloudflare';
 import { ClientOnly } from 'remix-utils/client-only';
 import { Header } from '~/components/header/Header';
 import { Menu } from '~/components/sidebar/Menu.client';
 import BackgroundRays from '~/components/ui/BackgroundRays';
+import { PublishedGames } from '~/components/projects/PublishedGames.client';
 import { ProjectsDashboard } from '~/components/projects/ProjectsDashboard.client';
 import { brand } from '~/config/brand';
 
@@ -41,7 +40,12 @@ export default function Dashboard() {
             </div>
           }
         >
-          {() => <ProjectsDashboard />}
+          {() => (
+            <>
+              <ProjectsDashboard />
+              <PublishedGames />
+            </>
+          )}
         </ClientOnly>
       </div>
     </div>

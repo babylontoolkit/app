@@ -1,62 +1,20 @@
 /**
- * The post-checkpoint top-up of BOTH saved copies (SPEC §4.5.4c, §4.12, §4.16).
+ * Adding late files to this browser's undo history (SPEC §4.12, §4.16).
  *
- * ## What changed, and why the old assertions had to be inverted
- *
- * This module shipped as `refresh-working-copy.ts` and wrote only the SERVER copy: it read the current
- * local checkpoint purely to BORROW its `seq`. That is the defect, not a simplification — the local
- * checkpoint is what an ordinary reload restores, with `protectNothing`, and a `protectNothing` restore
- * DELETES what the incoming map does not have. So a late §4.16 render was not merely un-backed-up; it
- * was actively removed on the next refresh (*"they were created and showing, but a refresh LOSES them"*).
- *
- * Two of this file's original tests therefore asserted the bug, in good faith:
- *
- *   - **"reuses the current local checkpoint seq"** — the seq MOVES now. `unsavedWork` is
- *     `localSeq > syncedSeq` (`mount-source.ts`), so folding a late file into the seq the project was
- *     already synced at reports *"everything saved"* while a genuinely unpushed file exists. The test
- *     survives inverted: the server copy must be written at the NEW checkpoint's seq.
- *   - **"does nothing before the first checkpoint — there is no seq to borrow"** — that no-op meant the
- *     very first render of a brand-new project reached NEITHER copy. A top-up allocates its own seq now,
- *     so it can simply be the first checkpoint. The test is kept **at that spot, renamed**, asserting the
- *     opposite; it is a deliberate behaviour change and deleting it would erase the record of that.
+ * The files themselves are already in the project folder. What these tests protect is the undo point: it
+ * is restored as the WHOLE truth, so an undo point that never learned about a late render deletes it when
+ * the user goes back (*"they were created and showing, but a refresh LOSES them"*).
  *
  * ## Every rule below fails silently
  *
- * A lax serialize OMITS binaries it could not read, and this map is restored as the whole truth — so a
- * lax top-up arranges for `havok.wasm` to be deleted on the next reload, i.e. the defect wearing the
- * fix's clothes. A local write that takes the server write down with it removes the recovery path for
- * exactly the browser whose storage just filled up. Serializing mid-stream is what froze the tab. And a
- * top-up that writes only LOCALLY is the mirror of the original bug — hence the CONTROL.
+ * A lax serialize OMITS binaries it could not read, so a lax top-up arranges for `havok.wasm` to be deleted
+ * on the next undo. Serializing mid-stream is what froze the tab. Appending every editor save pushes the
+ * generation checkpoints out of the twenty-slot history. And a restore that is still writing must never be
+ * photographed as the user's own work.
  *
- * ## The real `runCheckpointSerialize` runs here (deliberate)
- *
- * `checkpoint-run.ts` is NOT mocked; only `workbenchStore.serializeFiles` is stubbed. A mocked outcome
- * would prove which branch the module takes on a `{kind:'failed'}` object it was handed — never that a
- * serialize which actually throws reaches that branch, and never that the strict flag is really passed.
- * The cost is that a failure case runs the real retry/backoff policy, which the fake clock absorbs.
- *
- * ## Mutation verification (hand-discharged 2026-08-15)
- *
- * The `createLocalSnapshot` call was removed from `push()` (`snapshot` left `undefined`, so the server
- * copy falls back to the previous checkpoint's seq — exactly the shipped behaviour this task replaces),
- * the suite re-run, and the file restored byte-for-byte (`diff` clean). **7 of the 16 tests this file
- * held at the time** fail — the file has since grown to 21 (the T4 amend-wiring block and the
- * post-serialize restore re-check), and both numbers are recorded on purpose: a denominator is a fact
- * about a suite at a moment, and a stale one reads as a description of the suite you are looking at.
- * A separate mutation — removing the post-serialize `isRestoreInFlight()` re-check — fails exactly 1
- * ("discards a top-up when a restore begins DURING the serialize"). The seven are:
- * "writes a local checkpoint, then the server copy AT THE NEW SEQ", "carries the previous checkpoint's
- * messageId forward", "creates the first checkpoint when there is none — REPLACES the old no-op",
- * "defers while streaming, then writes once the stream ends", "collapses a burst of deliveries into a
- * single write", "still writes again for a delivery after the window closes", and "CONTROL — the server
- * copy is still written, from the live store that holds the late file".
- *
- * Two results there are worth keeping: the inherited defer/coalescing tests only fail because they were
- * EXTENDED to count local writes as well as uploads — as originally written they passed against the
- * server-only module, which is exactly why they could not see this bug for as long as it existed. And
- * "reports unsaved work once the local checkpoint lands" SURVIVES the mutation, because `unsavedWork` is
- * set after the call rather than from its result; that is honest reporting of a weak spot, not a
- * failure of the mutation — the flag is asserted, the ordering is not.
+ * The real `runCheckpointSerialize` runs here: only `workbenchStore.serializeFiles` is stubbed, so a
+ * serialize that really throws is what reaches the failure branch, and the strict flag is really passed. The
+ * fake clock absorbs its retries.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -72,36 +30,22 @@ function serializedProject() {
   };
 }
 
-/** The live file map the SERVER writer reads from (it does not take the serialized map). */
-function liveFiles() {
-  return serializedProject();
-}
-
-/* Typed args, so the seq assertions read `calls[0][1]` rather than indexing an empty tuple. */
-const writeWorkingCopyFromStore = vi.fn(
-  async (_projectId: string, _seq: number, _messageId?: string) => 'saved' as string,
-);
 const createLocalSnapshot = vi.fn(async (_db: unknown, _input: any) => ({ id: 'snp_new', seq: 13 }) as any);
 const amendLocalSnapshot = vi.fn(async (_db: unknown, _input: any) => true as boolean);
 const listLocalSnapshots = vi.fn(async () => [] as any[]);
 const getCurrentLocalSnapshotId = vi.fn(async () => undefined as string | undefined);
 const serializeFiles = vi.fn(async (_opts?: { strict?: boolean }) => serializedProject() as any);
-const filesGet = vi.fn(() => liveFiles() as any);
 const unsavedWorkSet = vi.fn((_value: boolean) => undefined);
 const projectIdGet = vi.fn(() => 'prj_1' as string | undefined);
 
 let streaming = false;
 let restoreInFlight = false;
 
-/** What the live store held at the moment the SERVER writer was invoked — the CONTROL's evidence. */
-let storeAtServerWrite: Record<string, unknown> | undefined;
-
 vi.mock('~/lib/stores/streaming', () => ({ streamingState: { get: () => streaming } }));
 vi.mock('~/lib/stores/restore-flag', () => ({ isRestoreInFlight: () => restoreInFlight }));
 vi.mock('~/lib/stores/workbench', () => ({
   workbenchStore: {
     serializeFiles: (...args: unknown[]) => serializeFiles(...(args as [{ strict?: boolean }?])),
-    files: { get: () => filesGet() },
   },
 }));
 vi.mock('~/lib/persistence/useChatHistory', () => ({
@@ -114,13 +58,6 @@ vi.mock('~/lib/persistence/local-snapshots', () => ({
   amendLocalSnapshot: (...args: unknown[]) => amendLocalSnapshot(...(args as [unknown, any])),
   listLocalSnapshots: (...args: unknown[]) => listLocalSnapshots(...(args as [])),
   getCurrentLocalSnapshotId: (...args: unknown[]) => getCurrentLocalSnapshotId(...(args as [])),
-}));
-vi.mock('~/lib/persistence/working-copy-writer', () => ({
-  writeWorkingCopyFromStore: (...args: unknown[]) => {
-    /* Photograph the live store here: the server writer reads it, so "was it called" is not enough. */
-    storeAtServerWrite = filesGet();
-    return writeWorkingCopyFromStore(...(args as [string, number, string?]));
-  },
 }));
 
 let refreshSavedCopiesSoon: (reason: string) => void;
@@ -161,11 +98,8 @@ beforeEach(async () => {
   listLocalSnapshots.mockResolvedValue([]);
   getCurrentLocalSnapshotId.mockResolvedValue(undefined);
   serializeFiles.mockResolvedValue(serializedProject());
-  filesGet.mockReturnValue(liveFiles());
-  writeWorkingCopyFromStore.mockResolvedValue('saved');
   streaming = false;
   restoreInFlight = false;
-  storeAtServerWrite = undefined;
   ({ refreshSavedCopiesSoon } = await import('./refresh-saved-copies'));
 });
 
@@ -179,24 +113,13 @@ async function settle() {
   await vi.runAllTimersAsync();
 }
 
-/**
- * The wiring T4 added, which nothing executed until these tests existed.
- *
- * The parts were each correct and independently tested — `planTopUp` returns `amend`, and
- * `amendLocalSnapshot` amends — while the code JOINING them had never run: every fixture here left the
- * current row as an ordinary checkpoint, so `planTopUp` returned `append` every time. Worse than
- * uncovered: `amendLocalSnapshot` was missing from the mock factory, so the first real amend would have
- * thrown a *vitest* error into this module's local-write `catch` and been logged as a quota failure — a
- * mock fault wearing a code fault's clothes. That is the wiring-between-correct-parts gap this codebase
- * has recorded repeatedly, and it is why these two cases are not optional.
- */
 describe('the second top-up amends the first rather than growing the history', () => {
   /*
    * An editor save schedules a top-up every four seconds. Appending each one would push twenty
    * auto-saves through the twenty-slot history in about a minute and evict every generation checkpoint
    * §4.12's undo reaches for — so the second save must rewrite the first top-up, not add a row.
    */
-  it('amends the previous top-up and writes the server copy at ITS seq', async () => {
+  it('amends the previous top-up and adds no new row', async () => {
     withPreviousTopUp();
 
     refreshSavedCopiesSoon('editor save');
@@ -205,11 +128,7 @@ describe('the second top-up amends the first rather than growing the history', (
     expect(amendLocalSnapshot).toHaveBeenCalledTimes(1);
     expect(amendLocalSnapshot.mock.calls[0][1]).toMatchObject({ snapshotId: 's2', files: serializedProject() });
 
-    // No new row, and the server copy stays on the amended row's seq rather than inventing a newer one.
     expect(createLocalSnapshot).not.toHaveBeenCalled();
-    expect(writeWorkingCopyFromStore).toHaveBeenCalledTimes(1);
-    expect(writeWorkingCopyFromStore.mock.calls[0][1]).toBe(13);
-    expect(writeWorkingCopyFromStore.mock.calls[0][2]).toBe('msg_7');
   });
 
   /*
@@ -228,7 +147,6 @@ describe('the second top-up amends the first rather than growing the history', (
     expect(amendLocalSnapshot).toHaveBeenCalledTimes(1);
     expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
     expect(createLocalSnapshot.mock.calls[0][1]).toMatchObject({ kind: 'top-up', messageId: 'msg_7' });
-    expect(writeWorkingCopyFromStore.mock.calls[0][1]).toBe(14);
   });
 
   /*
@@ -247,26 +165,15 @@ describe('the second top-up amends the first rather than growing the history', (
   });
 });
 
-describe('it tops up BOTH copies — the local checkpoint is the one a reload reads', () => {
-  /*
-   * 🔴 The whole defect. The old module borrowed the checkpoint's seq and wrote the server copy alone,
-   * so the local checkpoint — the copy `selectMountSource` prefers, and the copy a `protectNothing`
-   * restore treats as the whole truth — never learned the file existed and deleted it on next mount.
-   *
-   * The seq MOVES, and that inverts the original assertion: a late file is genuinely unpushed, so
-   * folding it into the already-synced seq would report "everything saved" over unsaved work.
-   */
-  it('writes a local checkpoint, then the server copy AT THE NEW SEQ', async () => {
+describe('a late file reaches the undo history', () => {
+  it('writes a new undo point that holds the late file', async () => {
     withExistingCheckpoint();
-    createLocalSnapshot.mockResolvedValue({ id: 'snp_new', seq: 13, messageId: 'msg_7' });
 
     refreshSavedCopiesSoon('media 1');
     await settle();
 
     expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
-    expect(writeWorkingCopyFromStore).toHaveBeenCalledTimes(1);
-    expect(writeWorkingCopyFromStore.mock.calls[0][1]).toBe(13);
-    expect(writeWorkingCopyFromStore.mock.calls[0][1]).not.toBe(12);
+    expect(Object.keys(createLocalSnapshot.mock.calls[0][1].files).sort()).toEqual([HOME, LATE_ASSET].sort());
   });
 
   /*
@@ -304,13 +211,8 @@ describe('it tops up BOTH copies — the local checkpoint is the one a reload re
     expect(serializeFiles).toHaveBeenCalledWith({ strict: true });
   });
 
-  /*
-   * REPLACES the original "does nothing before the first checkpoint — there is no seq to borrow".
-   * That no-op was a real hole: the first render of a brand-new project reached NEITHER saved copy. A
-   * top-up allocates its own seq now, so it can simply BE the first checkpoint. Kept here, inverted,
-   * rather than deleted — the behaviour change is the point of the task and deserves a record.
-   */
-  it('creates the first checkpoint when there is none — REPLACES the old no-op', async () => {
+  /* A render can land before the first generation has checkpointed. */
+  it('creates the first checkpoint when there is none', async () => {
     listLocalSnapshots.mockResolvedValue([]);
     getCurrentLocalSnapshotId.mockResolvedValue(undefined);
     createLocalSnapshot.mockResolvedValue({ id: 'snp_first', seq: 0, messageId: undefined });
@@ -320,8 +222,6 @@ describe('it tops up BOTH copies — the local checkpoint is the one a reload re
 
     expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
     expect(createLocalSnapshot.mock.calls[0][1].messageId).toBeUndefined();
-    expect(writeWorkingCopyFromStore).toHaveBeenCalledTimes(1);
-    expect(writeWorkingCopyFromStore.mock.calls[0][1]).toBe(0);
   });
 
   /* The seq moved past `syncedSeq`, so the chip must say so in THIS session too, not only after a reload. */
@@ -341,7 +241,6 @@ describe('it tops up BOTH copies — the local checkpoint is the one a reload re
     await settle();
 
     expect(createLocalSnapshot).not.toHaveBeenCalled();
-    expect(writeWorkingCopyFromStore).not.toHaveBeenCalled();
   });
 
   /*
@@ -358,7 +257,6 @@ describe('it tops up BOTH copies — the local checkpoint is the one a reload re
 
     expect(serializeFiles).not.toHaveBeenCalled();
     expect(createLocalSnapshot).not.toHaveBeenCalled();
-    expect(writeWorkingCopyFromStore).not.toHaveBeenCalled();
   });
 
   /*
@@ -383,21 +281,16 @@ describe('it tops up BOTH copies — the local checkpoint is the one a reload re
     // It got as far as serializing — this is the post-serialize gate, not the pre-serialize one.
     expect(serializeFiles).toHaveBeenCalled();
     expect(createLocalSnapshot).not.toHaveBeenCalled();
-    expect(writeWorkingCopyFromStore).not.toHaveBeenCalled();
   });
 
-  /*
-   * CONTROL for the case above: with the restore never starting, the identical fixture writes both
-   * copies. Without it, an implementation that had simply stopped writing after a serialize would pass.
-   */
-  it('CONTROL — the same fixture writes both copies when no restore intervenes', async () => {
+  /* Control for the case above: the same fixture writes when no restore intervenes. */
+  it('CONTROL — writes the undo point when no restore intervenes', async () => {
     withExistingCheckpoint();
 
     refreshSavedCopiesSoon('editor save');
     await settle();
 
     expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
-    expect(writeWorkingCopyFromStore).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -418,38 +311,15 @@ describe('a failed serialize leaves the existing checkpoint exactly as it was', 
     expect(unsavedWorkSet).not.toHaveBeenCalled();
   });
 
-  /*
-   * …and the server copy still goes out under the PREVIOUS checkpoint's seq — i.e. a failed local write
-   * degrades to exactly what this module did before it wrote local checkpoints at all, rather than to
-   * nothing. `selectMountSource` consults the working copy as a BOOLEAN, so the two copies carrying
-   * different seqs cannot mislead a mount.
-   */
-  it('still writes the server copy, at the previous seq', async () => {
-    withExistingCheckpoint();
-    serializeFiles.mockRejectedValue(new Error('Failed to read 22 binary file(s)'));
-
-    refreshSavedCopiesSoon('media 1');
-    await settle();
-
-    expect(writeWorkingCopyFromStore).toHaveBeenCalledTimes(1);
-    expect(writeWorkingCopyFromStore.mock.calls[0][1]).toBe(12);
-    expect(writeWorkingCopyFromStore.mock.calls[0][2]).toBe('msg_7');
-  });
-
-  /*
-   * `QuotaExceededError` is a NORMAL outcome on a 5–10MB map, not an exceptional one. It must not take
-   * the server copy down with it: that copy is the recovery path for precisely the browser whose storage
-   * is full.
-   */
-  it('lets the server write proceed when the local write throws', async () => {
+  /* A full browser is a NORMAL outcome on a 5–10MB map. The file is on disk, so nothing is raised at the user. */
+  it('does not throw when the browser is full, and claims no unsaved work', async () => {
     withExistingCheckpoint();
     createLocalSnapshot.mockRejectedValue(new DOMException('quota', 'QuotaExceededError'));
 
     refreshSavedCopiesSoon('media 1');
     await expect(settle()).resolves.not.toThrow();
 
-    expect(writeWorkingCopyFromStore).toHaveBeenCalledTimes(1);
-    expect(writeWorkingCopyFromStore.mock.calls[0][1]).toBe(12);
+    expect(unsavedWorkSet).not.toHaveBeenCalled();
   });
 });
 
@@ -457,8 +327,7 @@ describe('it never serializes mid-generation (§4.16 — the freeze)', () => {
   /*
    * 🔴 The refresh fired 4s after the first media render landed — squarely mid-stream, while more
    * renders were still arriving — and serializing the project there is what pinned the main thread.
-   * While the stream is live it must reschedule, never serialize. Now that a top-up also writes an
-   * IndexedDB row, the cost of getting this wrong went up rather than down.
+   * While the stream is live it must reschedule, never serialize.
    */
   it('defers while streaming, then writes once the stream ends', async () => {
     withExistingCheckpoint();
@@ -469,21 +338,18 @@ describe('it never serializes mid-generation (§4.16 — the freeze)', () => {
     await vi.advanceTimersByTimeAsync(COALESCE_MS + 1);
     expect(serializeFiles).not.toHaveBeenCalled();
     expect(createLocalSnapshot).not.toHaveBeenCalled();
-    expect(writeWorkingCopyFromStore).not.toHaveBeenCalled();
 
-    // Stream ends; the rescheduled window fires and both copies are finally written — exactly once.
+    // Stream ends; the rescheduled window fires and the undo point is written — exactly once.
     streaming = false;
     await vi.advanceTimersByTimeAsync(COALESCE_MS + 1);
     expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
-    expect(writeWorkingCopyFromStore).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('coalescing', () => {
   /*
    * A creation commissions up to four images that land seconds apart, and every write is the WHOLE
-   * project — now twice over (an IndexedDB row AND an upload). One per image is four of each for one
-   * logical change, and four rows out of a 20-slot history that §4.12 undo depends on.
+   * project. One per image is four rows out of the twenty-slot history that §4.12 undo depends on.
    */
   it('collapses a burst of deliveries into a single write', async () => {
     withExistingCheckpoint();
@@ -495,7 +361,6 @@ describe('coalescing', () => {
     await settle();
 
     expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
-    expect(writeWorkingCopyFromStore).toHaveBeenCalledTimes(1);
   });
 
   /* Control: the coalescing must not be swallowing writes that are genuinely separate. */
@@ -509,56 +374,5 @@ describe('coalescing', () => {
     await settle();
 
     expect(createLocalSnapshot).toHaveBeenCalledTimes(2);
-    expect(writeWorkingCopyFromStore).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe('it is best-effort', () => {
-  /* The local checkpoint is the copy that makes the data safe — a failed upload must stay quiet. */
-  it('swallows an upload failure rather than surfacing it', async () => {
-    withExistingCheckpoint();
-    writeWorkingCopyFromStore.mockRejectedValueOnce(new Error('offline'));
-
-    refreshSavedCopiesSoon('media 1');
-    await expect(settle()).resolves.not.toThrow();
-  });
-
-  /* A 'skipped-too-large' result is a normal degradation, not an error — it must not throw either. */
-  it('handles a size-gated skip without surfacing it', async () => {
-    withExistingCheckpoint();
-    writeWorkingCopyFromStore.mockResolvedValueOnce('skipped-too-large');
-
-    refreshSavedCopiesSoon('media 1');
-    await expect(settle()).resolves.not.toThrow();
-  });
-});
-
-describe('CONTROL', () => {
-  /*
-   * 🔴 Every assertion above is satisfied by a module that writes the local checkpoint and then stops —
-   * which is the ORIGINAL bug pointing the other way. The server working copy is §4.5.4c crash
-   * recovery: it is the only copy that survives this browser, and dropping it would leave a user whose
-   * tab died with nothing at all.
-   *
-   * "Was it called" is too weak: the server writer does not take the serialized map, it re-reads the
-   * LIVE store. So this asserts the call happened at a point where the live store still holds the late
-   * asset — the same file the local checkpoint just captured — and that both copies therefore describe
-   * the same project rather than two different ones.
-   */
-  it('CONTROL — the server copy is still written, from the live store that holds the late file', async () => {
-    withExistingCheckpoint();
-
-    refreshSavedCopiesSoon('media 1');
-    await settle();
-
-    expect(writeWorkingCopyFromStore).toHaveBeenCalledTimes(1);
-    expect(writeWorkingCopyFromStore.mock.calls[0][0]).toBe('prj_1');
-
-    /* The local checkpoint got the real bytes… */
-    expect(Object.keys(createLocalSnapshot.mock.calls[0][1].files).sort()).toEqual([HOME, LATE_ASSET].sort());
-
-    /* …and the server write was made against a store that still holds them. */
-    expect(storeAtServerWrite).toBeDefined();
-    expect(Object.keys(storeAtServerWrite!)).toContain(LATE_ASSET);
   });
 });

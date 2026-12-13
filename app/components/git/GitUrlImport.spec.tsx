@@ -20,7 +20,7 @@
  */
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 const seams = vi.hoisted(() => ({
   importRepositoryIntoWorkspace: vi.fn(),
@@ -32,6 +32,7 @@ const seams = vi.hoisted(() => ({
 
 vi.mock('~/lib/git/import-repository', () => ({
   importRepositoryIntoWorkspace: seams.importRepositoryIntoWorkspace,
+  projectNameFromRepo: () => 'AppTemplate',
 }));
 
 vi.mock('react-toastify', () => ({ toast: { error: seams.toastError, success: vi.fn() } }));
@@ -99,6 +100,38 @@ afterEach(() => {
   restoreNavigation();
 });
 
+const importButton = () => screen.getByRole('button', { name: 'Import it' });
+
+/** Open the page and say yes to its question. */
+function renderAndConfirm(page = <GitUrlImport />) {
+  const view = render(page);
+  fireEvent.click(importButton());
+
+  return view;
+}
+
+describe('the question before the import', () => {
+  it('shows the address and the folder, and imports nothing until the click', async () => {
+    render(<GitUrlImport />);
+
+    expect(screen.getByRole('link', { name: STARTER_TEMPLATE_URL }).getAttribute('href')).toBe(STARTER_TEMPLATE_URL);
+    expect(screen.getByText(/^apptemplate in your projects folder/)).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(seams.importRepositoryIntoWorkspace).not.toHaveBeenCalled();
+
+    fireEvent.click(importButton());
+    await vi.waitFor(() => expect(seams.importRepositoryIntoWorkspace).toHaveBeenCalledTimes(1));
+  });
+
+  it('never makes a link of an address that is not a web address', () => {
+    seams.searchParams = new URLSearchParams({ url: 'javascript:alert(1)' });
+    render(<GitUrlImport />);
+
+    expect(screen.getByText('javascript:alert(1)')).toBeTruthy();
+    expect(screen.getAllByRole('link').map((link) => link.textContent)).toEqual(['Cancel']);
+  });
+});
+
 describe('GitUrlImport is wired to the one import path', () => {
   /**
    * 🔴 The branch. This door has no picker, so the ONLY correct value is absent — the server resolves the
@@ -106,7 +139,7 @@ describe('GitUrlImport is wired to the one import path', () => {
    * every `main` repository and a flat "not found" on every `master` one.
    */
   it('drives the shared module with the `url` param and NO branch', async () => {
-    render(<GitUrlImport />);
+    renderAndConfirm();
 
     await vi.waitFor(() => expect(seams.importRepositoryIntoWorkspace).toHaveBeenCalled());
 
@@ -121,7 +154,7 @@ describe('GitUrlImport is wired to the one import path', () => {
    */
   it('carries a StarterTemplates URL through intact', async () => {
     seams.searchParams = new URLSearchParams({ url: 'https://github.com/babylontoolkit/RacingTemplate.git' });
-    render(<GitUrlImport />);
+    renderAndConfirm();
 
     await vi.waitFor(() => expect(seams.importRepositoryIntoWorkspace).toHaveBeenCalled());
     expect(seams.importRepositoryIntoWorkspace.mock.calls[0][0].repo).toBe(
@@ -135,7 +168,7 @@ describe('GitUrlImport is wired to the one import path', () => {
    * component owns is that it forwards the real identity rather than wrapping it in one of its own.
    */
   it('passes the real importChat through, not a wrapper', async () => {
-    render(<GitUrlImport />);
+    renderAndConfirm();
 
     await vi.waitFor(() => expect(seams.importRepositoryIntoWorkspace).toHaveBeenCalled());
     expect(seams.importRepositoryIntoWorkspace.mock.calls[0][0].importChat).toBe(seams.importChat);
@@ -148,7 +181,7 @@ describe('GitUrlImport is wired to the one import path', () => {
   it('waits for history to be ready, then imports exactly once', async () => {
     seams.historyReady = false;
 
-    const { rerender } = render(<GitUrlImport />);
+    const { rerender } = renderAndConfirm();
 
     expect(screen.getByText('chat')).toBeTruthy(); // control: it really did render
     expect(seams.importRepositoryIntoWorkspace).not.toHaveBeenCalled();
@@ -165,7 +198,7 @@ describe('GitUrlImport is wired to the one import path', () => {
    * the effect a NEW `searchParams` object, so its dependency array fires every time.
    */
   it('imports once across re-renders that change the searchParams identity', async () => {
-    const { rerender } = render(<GitUrlImport />);
+    const { rerender } = renderAndConfirm();
 
     await vi.waitFor(() => expect(seams.importRepositoryIntoWorkspace).toHaveBeenCalled());
 
@@ -182,7 +215,7 @@ describe('GitUrlImport is wired to the one import path', () => {
    * cloned twice — two projects, two VMs, one of them orphaned. A ref is set synchronously.
    */
   it('imports once under StrictMode’s double-invoked effect', async () => {
-    render(
+    renderAndConfirm(
       <StrictMode>
         <GitUrlImport />
       </StrictMode>,
@@ -213,7 +246,7 @@ describe('GitUrlImport is wired to the one import path', () => {
       message: 'That repository is over the 256MB import limit.',
     });
 
-    render(<GitUrlImport />);
+    renderAndConfirm();
 
     await vi.waitFor(() => expect(seams.toastError).toHaveBeenCalled());
     expect(seams.toastError).toHaveBeenCalledWith(expect.stringContaining('256MB'));
@@ -227,14 +260,14 @@ describe('GitUrlImport is wired to the one import path', () => {
     seams.importRepositoryIntoWorkspace.mockResolvedValue({ ok: false, message: 'Connect GitHub and try again.' });
 
     const setHref = watchNavigation();
-    render(<GitUrlImport />);
+    renderAndConfirm();
 
     await vi.waitFor(() => expect(seams.toastError).toHaveBeenCalled());
     expect(setHref).not.toHaveBeenCalled();
   });
 
   it('says nothing on success — the workspace is the feedback', async () => {
-    render(<GitUrlImport />);
+    renderAndConfirm();
 
     await vi.waitFor(() => expect(seams.importRepositoryIntoWorkspace).toHaveBeenCalled());
     expect(seams.toastError).not.toHaveBeenCalled();
@@ -248,7 +281,7 @@ describe('GitUrlImport is wired to the one import path', () => {
     const prompt = vi.spyOn(window, 'prompt').mockReturnValue(null);
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
 
-    render(<GitUrlImport />);
+    renderAndConfirm();
     await vi.waitFor(() => expect(seams.importRepositoryIntoWorkspace).toHaveBeenCalled());
 
     expect(prompt).not.toHaveBeenCalled();

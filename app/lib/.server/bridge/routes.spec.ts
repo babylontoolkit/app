@@ -4,8 +4,8 @@
  * D54 (owner, 2026-09-29): there is NO project link. D55: the dialog's GET reports only the device the
  * agent would drive (the most recently seen present one) and the production origin; the dialog mints a
  * single-use install code (`invite`) and the helper claims it (`claim`) — the only pairing flow. The
- * helper's poll speaks protocol 2 — a protocol-1 helper is told to update (426), because it would still
- * expect a `unityProjectKey` on every dispatch.
+ * helper's poll speaks protocol 5 — an older helper is told to update (426), because it would run a job in the
+ * project it has selected itself instead of the one the job names.
  *
  * D58 (owner, 2026-09-29): the per-computer Allow scripts switch is back — on by default, turned in the
  * dialog through `POST /api/bridge/devices {action:'allowScripts'}`, own device only (404 otherwise).
@@ -57,7 +57,6 @@ const hello = (overrides: Partial<BridgeHello> = {}): BridgeHello => ({
   os: 'darwin',
   projectsDir: 'Unity',
   unityProjects: [{ key: 'k1', name: 'Racer' }],
-  currentProject: 'Racer',
   scriptsDisabledLocally: false,
   ...overrides,
 });
@@ -71,8 +70,8 @@ beforeEach(async () => {
   setBridgeStore(store);
   projects = new FsProjectStore(path.join(tmp, 'projects'));
   setProjectStore(projects);
-  mine = await projects.create({ userId: USER.id, name: 'Mine', templateId: 'racing' });
-  theirs = await projects.create({ userId: 'someone-else', name: 'Theirs', templateId: 'racing' });
+  mine = await projects.create({ userId: USER.id, templateId: 'racing' });
+  theirs = await projects.create({ userId: 'someone-else', templateId: 'racing' });
   resetBridgeRelayForTests();
 });
 
@@ -187,7 +186,10 @@ describe('GET /api/projects/:projectId/bridge', () => {
 
     expect(view.state).toBe('online');
     expect(view.device.online).toBe(true);
-    expect(view.device.hello).toMatchObject({ projectsDir: 'Unity', currentProject: 'Racer' });
+    expect(view.device.hello).toMatchObject({
+      projectsDir: 'Unity',
+      unityProjects: [{ key: 'k1', name: 'Racer' }],
+    });
   });
 
   it('a disabled bridge still answers 200 with enabled:false', async () => {
@@ -235,7 +237,7 @@ describe('install codes: POST /api/bridge/devices {invite} → POST /api/bridge/
 
     expect(again.status).toBe(410);
     expect(((await again.json()) as { message: string }).message).toBe(
-      'That install code is not valid or has expired. Copy a fresh command from the Unity Bridge dialog.',
+      'That install code is not valid or has expired. Copy a fresh command from the Desktop Client Bridge dialog.',
     );
   });
 
@@ -329,16 +331,18 @@ describe("POST /api/bridge/devices {action:'allowScripts'} (D58)", () => {
 });
 
 describe('POST /api/bridge/poll', () => {
-  it('a protocol-1 hello → 426 telling the user to update the Desktop Agent', async () => {
+  it.each([1, 4])('a protocol-%s hello → 426 telling the user to update the Desktop Agent', async (protocol) => {
     await store.putDevice(device());
 
-    const response = await poll({ hello: hello({ protocol: 1 }) });
+    const response = await poll({ hello: hello({ protocol }) });
 
     expect(response.status).toBe(426);
-    expect(((await response.json()) as { message: string }).message).toMatch(/bt-agent update/);
+    expect(((await response.json()) as { message: string }).message).toBe(
+      'Update the Desktop Agent: run the install command from the Desktop Client Bridge dialog again.',
+    );
   });
 
-  it('a protocol-2 hello is accepted and persisted', async () => {
+  it('a protocol-5 hello is accepted and persisted', async () => {
     await store.putDevice(device());
 
     const response = await poll({ hello: hello() });

@@ -11,7 +11,7 @@
 import type { LoaderFunctionArgs } from '@remix-run/cloudflare';
 import { redirect } from '@remix-run/cloudflare';
 import { requireVerifiedUser } from '~/lib/.server/supabase/auth';
-import { env } from '~/lib/.server/env';
+import { appUrlForRequest } from '~/lib/.server/platform-urls';
 import { buildAuthorizeUrl, getOAuthConfig, safeReturnTo } from '~/lib/.server/git/oauth';
 import type { GitProviderId } from '~/lib/.server/git/provider';
 import { randomBytes } from 'node:crypto';
@@ -41,7 +41,7 @@ export async function loader({ request, params, context }: LoaderFunctionArgs) {
     });
   }
 
-  const appUrl = env(context, 'APP_URL') ?? new URL(request.url).origin;
+  const appUrl = appUrlForRequest(request, context);
   const returnTo = safeReturnTo(new URL(request.url).searchParams.get('returnTo') ?? undefined);
 
   const authorizeUrl = buildAuthorizeUrl({

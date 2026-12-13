@@ -75,7 +75,7 @@ export function SaveDivergenceDialog() {
          * SECOND implementation of what `applyBranchTree` does for a switch and a discard — which is
          * the one-half-of-a-pair-guarded shape this codebase keeps rediscovering. The steps it was
          * missing were the ones nobody had thought to add here yet: `resetAllFileModifications`,
-         * `clearDeletedPaths`, the server working copy, and the reinstall.
+         * `clearDeletedPaths`, and the reinstall.
          *
          * ⚠️ The before-checkpoint is now STRICT. That is the real upgrade: this is *the* moment the
          * version being replaced exists nowhere else — it is the unsaved side, so there is no repo to
@@ -102,8 +102,7 @@ export function SaveDivergenceDialog() {
 
           /*
            * The divergence signal carries only a project id and a remote head, so the branch name
-           * comes from `repoStatus` — the same store the working-copy stamp reads (`repo-status.ts`).
-           * One reader, one answer.
+           * comes from `repoStatus`, which every other branch control reads too (`repo-status.ts`).
            */
           branch: repo?.branch ?? 'your repository',
           operation: 'pull',
@@ -152,9 +151,9 @@ export function SaveDivergenceDialog() {
           <div>
             <DialogTitle>There are two versions of this project</DialogTitle>
             <DialogDescription>
-              Your {where} repository has changes that were made somewhere else — another device, or an editor on your
-              computer. This browser also has changes that were never saved. We will not mix them together, so it is
-              your call.
+              Your {where} repository has changes that were made somewhere else, perhaps on another computer. The
+              project folder on this computer also has changes that are not in the repository. We will not mix them
+              together, so it is your call.
             </DialogDescription>
           </div>
 
@@ -164,7 +163,7 @@ export function SaveDivergenceDialog() {
 
           <div className="flex flex-col gap-2">
             <DialogButton type="primary" onClick={() => choose('push-to-new-branch')} disabled={busy !== undefined}>
-              {busy === 'push-to-new-branch' ? 'Saving…' : 'Keep what is in this browser (saved separately)'}
+              {busy === 'push-to-new-branch' ? 'Saving…' : 'Keep the version on this computer (saved separately)'}
             </DialogButton>
             <DialogButton type="secondary" onClick={() => choose('pull-overwrite')} disabled={busy !== undefined}>
               {busy === 'pull-overwrite' ? 'Updating…' : 'Use the version from my repository instead'}

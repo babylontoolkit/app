@@ -58,7 +58,7 @@ export async function recordManagedBuildPhases(input: {
     }
 
     if (advanced.next !== plan.next) {
-      await store.update(input.projectId, { creationHandoff: { ...project.creationHandoff, plan: advanced } });
+      await store.update(input.projectId, { creationHandoff: { plan: advanced } });
     }
 
     return { complete: false };

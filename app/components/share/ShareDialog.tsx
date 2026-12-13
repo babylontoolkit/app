@@ -1,310 +1,488 @@
 /**
  * The Share dialog (SPEC §4.8).
  *
- * The user-facing half of publishing: name the game, optionally submit it to the gallery, hit Share.
- * Behind the button, `useShareGame` builds the project in the WebContainer and posts `dist/` to the
- * publish route, which runs the checklist. This dialog's real job is rendering the THREE non-trivial
- * outcomes the checklist produces:
+ * The user-facing half of publishing: write the game's card, build, and get a public link; later, change the
+ * card, publish a new version, or take the game offline.
  *
- * - **blocked** — a secret was found. A refusal, shown in red, with the offending files. No "publish
- *   anyway"; the only way forward is to remove the secret (§4.8: a secret is never a warning).
- * - **needs-acknowledgement** — debug overlays or similar. Shown once as a warning with a "Publish
- *   anyway" button, because it is the user's game and they may ship a rough one.
- * - **published** — the share URL, with copy + open, and an Unpublish that takes it back down.
- *
- * Uses the shared `~/components/ui/Dialog` primitive rather than the deploy family's hand-rolled Radix,
- * because this is a simple form, not a multi-step wizard.
+ * It says what leaves the computer and nothing else does: the finished game and its card. The server makes the
+ * public link, and this dialog shows it as it came; a link built here would be wrong on every deployed server
+ * (the share domain is a server setting, SPEC §2.5 rule 2).
  */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'react-toastify';
-import { Dialog, DialogRoot, DialogTitle, DialogDescription, DialogButton } from '~/components/ui/Dialog';
-import { useShareGame, type ShareOutcome } from './useShareGame';
+import { Dialog, DialogButton, DialogDescription, DialogRoot, DialogTitle } from '~/components/ui/Dialog';
+import { PublishedGameError, takePublishedGameOffline, updatePublishedGame } from '~/lib/share/published-games-client';
+import type { PublishedGameCard } from '~/types/published-game';
 import type { ChecklistFinding } from '~/types/share';
+import { cardOfNewGame, changedCard, draftOfGame, newCardDraft, type CardDraft } from './game-card-form';
+import { GameCardFields } from './GameCardFields';
+import { loadProjectGame, rememberProjectGame, type ProjectGame, type ProjectGameLink } from './project-game';
+import { FailureNotice, FindingsNotice, Notice, type ShareFailure } from './ShareNotices';
+import { useShareGame, type ShareOutcome } from './useShareGame';
 
 interface ShareDialogProps {
+  projectId: string;
   isOpen: boolean;
   onClose: () => void;
 
-  /** Pre-filled from the project name. */
+  /** Suggested as the title when the project's folder has no name for it. */
   defaultTitle?: string;
-
-  /** If the project is already shared, its id — so the dialog opens on the "live" state. */
-  existingShareId?: string;
-
-  /**
-   * The already-shared project's public URL, as the server minted it (`toWireProject`).
-   *
-   * 🔴 **Never rebuilt here.** This dialog used to compute
-   * `window.location.origin + '/play/' + shareId`, which is the correct answer on a developer's
-   * machine and the wrong one from every deployed instance — the share address depends on
-   * `SHARE_DOMAIN`, and the browser has no channel to it (no root loader, nothing on `/api/me`, and
-   * `brand.ts` forbids `process.env` in a client-imported module). The URL is a value that arrives,
-   * not a string this component knows how to make (SPEC §2.5 rule 2).
-   */
-  existingShareUrl?: string;
 }
 
-/**
- * Why the publish failed, with the build log when there is one.
- *
- * Rendered in BOTH branches of the dialog: "Update with latest changes" runs the same build as a
- * first publish, so a live game whose code has since stopped compiling fails in exactly the same way
- * and deserves exactly the same answer.
- */
-function BuildFailurePanel({ message, detail }: { message: string; detail?: string }) {
-  /*
-   * `overflow-auto` on BOTH axes with `whitespace-pre`: a compiler diagnostic is column-aligned (the
-   * `~~~~` underline sits under the offending token) and wrapping it destroys the one thing it is
-   * drawing. `max-h` keeps a hundred-error log from pushing the buttons off the dialog.
-   */
-  const logClass =
-    'text-[11px] leading-relaxed font-mono text-bolt-elements-textSecondary ' +
-    'bg-bolt-elements-background-depth-3 rounded p-2 max-h-48 overflow-auto whitespace-pre';
-
-  return (
-    <div className="rounded-lg border border-red-500/40 bg-red-500/5 p-3 flex flex-col gap-2">
-      <span className="text-sm font-medium text-red-500">Your game didn't build, so it wasn't shared</span>
-      <span className="text-xs text-bolt-elements-textSecondary break-words">{message}</span>
-      {detail && <pre className={logClass}>{detail}</pre>}
-      <span className="text-xs text-bolt-elements-textTertiary">
-        Fix it in the editor — or ask in the chat — then try sharing again.
-      </span>
-    </div>
-  );
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : 'Something went wrong. Please try again.';
 }
 
-export function ShareDialog({ isOpen, onClose, defaultTitle, existingShareId, existingShareUrl }: ShareDialogProps) {
-  const { isPublishing, publish, unpublish } = useShareGame();
-  const [title, setTitle] = useState(defaultTitle ?? '');
-  const [description, setDescription] = useState('');
-  const [submitToGallery, setSubmitToGallery] = useState(false);
-  const [shareId, setShareId] = useState<string | undefined>(existingShareId);
-  const [shareUrl, setShareUrl] = useState<string | undefined>(existingShareUrl);
-  const [findings, setFindings] = useState<ChecklistFinding[]>([]);
-  const [awaitingAck, setAwaitingAck] = useState(false);
+export function ShareDialog({ projectId, isOpen, onClose, defaultTitle }: ShareDialogProps) {
+  const [projectGame, setProjectGame] = useState<ProjectGame | undefined>();
+  const [loadError, setLoadError] = useState<string | undefined>();
 
-  /**
-   * The last failure, kept ON the dialog rather than only in a toast.
-   *
-   * 🔴 A toast cannot do this job: it auto-dismisses, it is one line, and it renders no monospace —
-   * so a compiler diagnostic put in one is unreadable and then gone. The user needs to read a file
-   * path and a line number, and very likely to keep reading it while fixing the code. It stays until
-   * the next attempt.
-   */
-  const [failure, setFailure] = useState<{ message: string; detail?: string } | undefined>();
+  const load = useCallback(() => {
+    setLoadError(undefined);
+    setProjectGame(undefined);
+    loadProjectGame(projectId).then(setProjectGame, (error) => setLoadError(messageOf(error)));
+  }, [projectId]);
 
-  /**
-   * Set when the game published but its source could not be stored, so nobody can remix it (§4.8).
-   *
-   * Only ever known from a publish we just performed — the server does not report it on an already-live
-   * game, so re-opening the dialog shows nothing rather than a stale or invented claim.
-   */
-  const [remixBlockedReason, setRemixBlockedReason] = useState<string | undefined>();
-
-  /**
-   * Adopt a share id that arrives AFTER mount — `ShareButton` reads it from the project on open, and a
-   * `useState` initialiser only ever sees the first render's value.
-   *
-   * Deliberately one-way: it FILLS IN, and never clears. `undefined` here means "not known yet" far
-   * more often than it means "not shared", and letting it clear would wipe the link off a dialog the
-   * user just published from — the very bug this exists to fix, arriving from the other direction.
-   * Unpublishing clears it explicitly, and a re-open re-reads the truth from the server.
-   */
-  useEffect(() => {
-    if (existingShareId) {
-      setShareId(existingShareId);
-    }
-
-    // Same one-way rule, same reason: the URL and the id are two halves of one fact and must not drift.
-    if (existingShareUrl) {
-      setShareUrl(existingShareUrl);
-    }
-  }, [existingShareId, existingShareUrl]);
-
-  const handleOutcome = (outcome: ShareOutcome) => {
-    if (outcome.status === 'published') {
-      setShareId(outcome.shareId);
-      setShareUrl(outcome.url);
-      setFindings([]);
-      setAwaitingAck(false);
-      setFailure(undefined);
-      setRemixBlockedReason(outcome.remixBlockedReason);
-
-      // The publish DID succeed — celebrating it is right. The remix caveat is shown in the dialog below.
-      toast.success('Your game is live! 🎉');
-    } else if (outcome.status === 'blocked') {
-      setFindings(outcome.findings);
-      setAwaitingAck(false);
-    } else if (outcome.status === 'needs-acknowledgement') {
-      setFindings(outcome.findings);
-      setAwaitingAck(true);
-    } else {
-      setFailure({ message: outcome.message, detail: outcome.detail });
-
-      /*
-       * The toast still fires — the dialog can be scrolled away from, and a failure that changes
-       * nothing visible reads as a button that did nothing. The panel below is where the detail is.
-       */
-      toast.error(outcome.message);
-    }
-  };
-
-  const doPublish = async (acknowledgeWarnings = false) => {
-    // Clear the previous failure FIRST: a stale error panel above a running build reads as this one failing.
-    setFailure(undefined);
-    handleOutcome(await publish({ title, description, submitToGallery, acknowledgeWarnings }));
-  };
-
-  const doUnpublish = async () => {
-    if (await unpublish()) {
-      setShareId(undefined);
-      setShareUrl(undefined);
-      setRemixBlockedReason(undefined);
-      toast.success('Your game is no longer shared.');
-    } else {
-      toast.error('Could not unpublish. Please try again.');
-    }
-  };
-
-  const copyLink = () => {
-    if (shareUrl) {
-      /*
-       * Absolute in production (the server minted it from `SHARE_DOMAIN`), relative in local dev — and
-       * a relative path on the clipboard is useless, so it is resolved against this origin, which IS
-       * the machine serving it. `new URL` is the resolution; it is never string concatenation, because
-       * concatenation is how the old bug got written.
-       */
-      const absolute = new URL(shareUrl, window.location.origin).toString();
-      navigator.clipboard.writeText(absolute).then(() => toast.success('Link copied.'));
-    }
-  };
-
-  const blocking = findings.filter((f) => f.level === 'blocking');
-  const warnings = findings.filter((f) => f.level === 'warning');
+  useEffect(load, [load]);
 
   return (
     <DialogRoot open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <Dialog className="!max-w-lg !w-[90vw]" onClose={onClose}>
-        <div className="p-6 flex flex-col gap-4">
-          <div>
-            <DialogTitle>{shareId ? 'Your game is shared' : 'Share your game'}</DialogTitle>
-            <DialogDescription>
-              {shareId
-                ? remixBlockedReason
-                  ? 'Anyone with the link can play it.'
-                  : 'Anyone with the link can play it. Sharing it lets others remix it too.'
-                : 'We build your game and host it at a public link. Nobody can see your project — only the finished game.'}
-            </DialogDescription>
-          </div>
-
-          {shareId ? (
-            <div className="flex flex-col gap-3">
-              <div className="flex items-center gap-2 rounded-lg border border-bolt-elements-borderColor px-3 py-2 bg-bolt-elements-background-depth-2">
-                <span className="text-sm text-bolt-elements-textPrimary truncate flex-1">{shareUrl}</span>
-                <button
-                  className="i-ph:copy text-bolt-elements-textSecondary hover:text-bolt-elements-textPrimary"
-                  onClick={copyLink}
-                  title="Copy link"
-                />
-                <a
-                  className="i-ph:arrow-square-out text-bolt-elements-textSecondary hover:text-bolt-elements-textPrimary"
-                  href={shareUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  title="Open"
-                />
-              </div>
-              {remixBlockedReason && (
-                <div className="rounded-lg border border-yellow-500/40 bg-yellow-500/5 p-3 flex flex-col gap-1">
-                  <span className="text-sm font-medium text-yellow-600 dark:text-yellow-400">
-                    This game can't be remixed
-                  </span>
-                  <span className="text-xs text-bolt-elements-textSecondary">{remixBlockedReason}</span>
-                </div>
-              )}
-
-              {failure && <BuildFailurePanel message={failure.message} detail={failure.detail} />}
-
-              <div className="flex justify-between items-center">
-                <DialogButton type="danger" onClick={doUnpublish} disabled={isPublishing}>
-                  Unpublish
-                </DialogButton>
-                <DialogButton type="primary" onClick={() => doPublish(true)} disabled={isPublishing}>
-                  {isPublishing ? 'Re-publishing…' : 'Update with latest changes'}
-                </DialogButton>
-              </div>
-            </div>
+        <div className="p-6 flex flex-col gap-4 max-h-[88vh] overflow-y-auto">
+          {projectGame ? (
+            <LoadedShareDialog
+              projectId={projectId}
+              projectGame={projectGame}
+              defaultTitle={defaultTitle}
+              onTakenOffline={load}
+              onClose={onClose}
+            />
           ) : (
-            <div className="flex flex-col gap-3">
-              <label className="flex flex-col gap-1 text-sm text-bolt-elements-textSecondary">
-                Title
-                <input
-                  className="px-3 py-2 rounded-lg border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 text-bolt-elements-textPrimary"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="My awesome game"
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-sm text-bolt-elements-textSecondary">
-                Description (optional)
-                <input
-                  className="px-3 py-2 rounded-lg border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 text-bolt-elements-textPrimary"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="A short blurb for the play page"
-                />
-              </label>
-              <label className="flex items-center gap-2 text-sm text-bolt-elements-textSecondary">
-                <input
-                  type="checkbox"
-                  checked={submitToGallery}
-                  onChange={(e) => setSubmitToGallery(e.target.checked)}
-                />
-                Submit to the public gallery (a moderator reviews it first)
-              </label>
-
-              {blocking.length > 0 && (
-                <div className="rounded-lg border border-red-500/40 bg-red-500/5 p-3 flex flex-col gap-1">
-                  <span className="text-sm font-medium text-red-500">This game can't be shared yet:</span>
-                  {blocking.map((f) => (
-                    <span key={f.code + f.path} className="text-xs text-red-400">
-                      {f.message}
-                    </span>
-                  ))}
+            <>
+              <DialogTitle>Share your game</DialogTitle>
+              <DialogDescription>{loadError ?? 'Looking up your published games…'}</DialogDescription>
+              {loadError && (
+                <div className="flex justify-end">
+                  <DialogButton type="primary" onClick={load}>
+                    Try again
+                  </DialogButton>
                 </div>
               )}
-
-              {failure && <BuildFailurePanel message={failure.message} detail={failure.detail} />}
-
-              {awaitingAck && warnings.length > 0 && (
-                <div className="rounded-lg border border-yellow-500/40 bg-yellow-500/5 p-3 flex flex-col gap-1">
-                  <span className="text-sm font-medium text-yellow-600 dark:text-yellow-400">Before you share:</span>
-                  {warnings.map((f) => (
-                    <span key={f.code + f.path} className="text-xs text-yellow-600 dark:text-yellow-400">
-                      {f.message}
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              <div className="flex justify-end gap-2 mt-1">
-                <DialogButton type="secondary" onClick={onClose}>
-                  Cancel
-                </DialogButton>
-                {awaitingAck ? (
-                  <DialogButton type="primary" onClick={() => doPublish(true)} disabled={isPublishing}>
-                    {isPublishing ? 'Publishing…' : 'Publish anyway'}
-                  </DialogButton>
-                ) : (
-                  <DialogButton type="primary" onClick={() => doPublish(false)} disabled={isPublishing}>
-                    {isPublishing ? 'Building & publishing…' : 'Share'}
-                  </DialogButton>
-                )}
-              </div>
-            </div>
+            </>
           )}
         </div>
       </Dialog>
     </DialogRoot>
+  );
+}
+
+interface LoadedShareDialogProps {
+  projectId: string;
+  projectGame: ProjectGame;
+  defaultTitle?: string;
+
+  /** The game is gone: look everything up again. */
+  onTakenOffline: () => void;
+  onClose: () => void;
+}
+
+function LoadedShareDialog({ projectId, projectGame, defaultTitle, onTakenOffline, onClose }: LoadedShareDialogProps) {
+  const { games, maxBuildMb, linkedRepositoryUrl } = projectGame;
+  const suggestedTitle = projectGame.projectName ?? defaultTitle;
+  const [link, setLink] = useState<ProjectGameLink>(projectGame.link);
+
+  /** The game to update when the folder names none. */
+  const [chosenGame, setChosenGame] = useState<PublishedGameCard | undefined>();
+  const game = link.kind === 'live' ? link.game : chosenGame;
+
+  const [draft, setDraft] = useState<CardDraft>(() => (game ? draftOfGame(game) : newCardDraft(suggestedTitle)));
+  const { isPublishing, publish } = useShareGame();
+  const [isSaving, setIsSaving] = useState(false);
+  const [findings, setFindings] = useState<ChecklistFinding[]>([]);
+  const [awaitsAcknowledgement, setAwaitsAcknowledgement] = useState(false);
+  const [titleError, setTitleError] = useState<string | undefined>();
+  const [repositoryError, setRepositoryError] = useState<string | undefined>();
+  const [failure, setFailure] = useState<ShareFailure | undefined>();
+  const [linkProblem, setLinkProblem] = useState<string | undefined>();
+  const isBusy = isPublishing || isSaving;
+
+  const changeDraft = (change: Partial<CardDraft>) => {
+    setDraft((current) => ({ ...current, ...change }));
+
+    if ('repositoryUrl' in change) {
+      setRepositoryError(undefined);
+    }
+
+    if ('title' in change) {
+      setTitleError(undefined);
+    }
+  };
+
+  const chooseGame = (shareId: string) => {
+    const chosen = games.find((candidate) => candidate.shareId === shareId);
+
+    setChosenGame(chosen);
+    setDraft(chosen ? draftOfGame(chosen) : newCardDraft(suggestedTitle));
+    clearMessages();
+  };
+
+  /** Before every attempt: an old error above a running build reads as this one failing. */
+  const clearMessages = () => {
+    setFailure(undefined);
+    setTitleError(undefined);
+    setRepositoryError(undefined);
+    setFindings([]);
+    setAwaitsAcknowledgement(false);
+  };
+
+  const showGame = (published: PublishedGameCard) => {
+    setLink({ kind: 'live', game: published });
+    setChosenGame(undefined);
+    setDraft(draftOfGame(published));
+  };
+
+  const showOutcome = (outcome: ShareOutcome) => {
+    switch (outcome.status) {
+      case 'published': {
+        showGame(outcome.game);
+        setLinkProblem(outcome.linkProblem);
+        toast.success('Your game is live!');
+        break;
+      }
+      case 'blocked':
+      case 'needs-acknowledgement': {
+        setFindings(outcome.findings);
+        setAwaitsAcknowledgement(outcome.status === 'needs-acknowledgement');
+        break;
+      }
+      case 'repository-refused': {
+        setRepositoryError(outcome.message);
+        break;
+      }
+      case 'error': {
+        const title = outcome.buildFailed ? "Your game didn't build, so it wasn't shared" : "Your game wasn't shared";
+
+        setFailure({ title, message: outcome.message, detail: outcome.detail });
+        toast.error(outcome.message);
+        break;
+      }
+    }
+  };
+
+  /** Clear the old messages and say whether the card can be sent. */
+  const prepareCard = (): boolean => {
+    clearMessages();
+
+    if (draft.title.trim() === '') {
+      setTitleError('Give your game a title.');
+
+      return false;
+    }
+
+    return true;
+  };
+
+  const doPublish = async () => {
+    const acknowledgeWarnings = awaitsAcknowledgement;
+
+    if (!prepareCard()) {
+      return;
+    }
+
+    const card = game ? changedCard(draft, game) : cardOfNewGame(draft);
+
+    showOutcome(await publish({ projectId, card, game, maxBuildMb, acknowledgeWarnings }));
+  };
+
+  const changeGame = async (failureTitle: string, change: () => Promise<void>) => {
+    clearMessages();
+    setIsSaving(true);
+
+    try {
+      await change();
+    } catch (error) {
+      if (error instanceof PublishedGameError && error.field === 'repositoryUrl') {
+        setRepositoryError(error.message);
+      } else {
+        setFailure({ title: failureTitle, message: messageOf(error) });
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const saveCard = async (published: PublishedGameCard) => {
+    if (!prepareCard()) {
+      return;
+    }
+
+    await changeGame('The details were not saved', async () => {
+      showGame(await updatePublishedGame(published.shareId, changedCard(draft, published)));
+      toast.success('Saved.');
+    });
+  };
+
+  const takeOffline = (published: PublishedGameCard) =>
+    changeGame('Your game is still online', async () => {
+      await takePublishedGameOffline(published.shareId);
+      toast.success('Your game is offline.');
+
+      // A folder that still names the game only leads to the "no longer online" note, so this may fail quietly.
+      await rememberProjectGame(projectId, undefined).catch(() => undefined);
+      onTakenOffline();
+    });
+
+  const saveLink = async (published: PublishedGameCard) => {
+    try {
+      await rememberProjectGame(projectId, published.shareId);
+      setLinkProblem(undefined);
+    } catch (error) {
+      setLinkProblem(messageOf(error));
+    }
+  };
+
+  if (link.kind === 'removed') {
+    return <RemovedGame title={link.game.title} onClose={onClose} />;
+  }
+
+  const liveGame = link.kind === 'live' ? link.game : undefined;
+  const messages = (
+    <>
+      <FindingsNotice findings={findings} />
+      {failure && <FailureNotice {...failure} />}
+    </>
+  );
+  const fields = (
+    <GameCardFields
+      draft={draft}
+      onChange={changeDraft}
+      titleError={titleError}
+      repositoryError={repositoryError}
+      linkedRepositoryUrl={linkedRepositoryUrl}
+      galleryStatus={game?.galleryStatus}
+      disabled={isBusy}
+    />
+  );
+  const uploadNote = (
+    <p className="text-xs text-bolt-elements-textSecondary">
+      We upload the finished game (up to {maxBuildMb} MB) and these details. Your project files and chats stay on your
+      computer.
+    </p>
+  );
+
+  if (liveGame) {
+    const hasChanges = Object.keys(changedCard(draft, liveGame)).length > 0;
+
+    return (
+      <>
+        <div>
+          <DialogTitle>Your game is online</DialogTitle>
+          <DialogDescription>
+            Anyone with the link can play it.{' '}
+            {liveGame.repositoryUrl ? 'They can remix it too.' : 'Nobody can remix it.'}
+          </DialogDescription>
+        </div>
+        <GameLink url={liveGame.url} />
+        {linkProblem && (
+          <Notice tone="warning" title="Your project does not remember this game yet">
+            <span>
+              {linkProblem} Until it is saved, sharing this project again would make a second game with another link.
+            </span>
+            <DialogButton type="secondary" onClick={() => saveLink(liveGame)}>
+              Save it again
+            </DialogButton>
+          </Notice>
+        )}
+        {fields}
+        {messages}
+        {uploadNote}
+        <div className="flex flex-wrap justify-between items-center gap-2">
+          <TakeOfflineButton onConfirm={() => takeOffline(liveGame)} disabled={isBusy} />
+          <div className="ml-auto flex flex-wrap gap-2">
+            {hasChanges && (
+              <DialogButton type="secondary" onClick={() => saveCard(liveGame)} disabled={isBusy}>
+                {isSaving ? 'Saving…' : 'Save details only'}
+              </DialogButton>
+            )}
+            <DialogButton type="primary" onClick={doPublish} disabled={isBusy}>
+              {publishLabel({ isPublishing, awaitsAcknowledgement, isUpdate: true })}
+            </DialogButton>
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <div>
+        <DialogTitle>Share your game</DialogTitle>
+        <DialogDescription>
+          We build your game and put it online at a public link. Nobody can see your project, only the finished game.
+        </DialogDescription>
+      </div>
+      <LinkNotice link={link} canChoose={games.length > 0} />
+      {games.length > 0 && (
+        <GamePicker games={games} chosen={chosenGame?.shareId} onChoose={chooseGame} disabled={isBusy} />
+      )}
+      {fields}
+      {messages}
+      {uploadNote}
+      <div className="flex justify-end gap-2">
+        <DialogButton type="secondary" onClick={onClose}>
+          Cancel
+        </DialogButton>
+        <DialogButton type="primary" onClick={doPublish} disabled={isBusy}>
+          {publishLabel({ isPublishing, awaitsAcknowledgement, isUpdate: Boolean(chosenGame) })}
+        </DialogButton>
+      </div>
+    </>
+  );
+}
+
+function publishLabel(state: { isPublishing: boolean; awaitsAcknowledgement: boolean; isUpdate: boolean }): string {
+  if (state.isPublishing) {
+    return 'Building and publishing…';
+  }
+
+  if (state.awaitsAcknowledgement) {
+    return 'Publish anyway';
+  }
+
+  return state.isUpdate ? 'Publish a new version' : 'Share';
+}
+
+function RemovedGame({ title, onClose }: { title: string; onClose: () => void }) {
+  return (
+    <>
+      <div>
+        <DialogTitle>This game was taken down</DialogTitle>
+        <DialogDescription>
+          Our team took &ldquo;{title}&rdquo; offline, so this project cannot be shared again. Your project itself is
+          untouched.
+        </DialogDescription>
+      </div>
+      <div className="flex justify-end">
+        <DialogButton type="secondary" onClick={onClose}>
+          Close
+        </DialogButton>
+      </div>
+    </>
+  );
+}
+
+/** What the user should know before sharing a project whose game we could not match. */
+function LinkNotice({ link, canChoose }: { link: ProjectGameLink; canChoose: boolean }) {
+  if (link.kind === 'missing') {
+    return (
+      <Notice tone="warning" title="The game this project was shared as is not online">
+        <span>
+          It was taken offline, or it belongs to another account. Share it as a new game
+          {canChoose ? ', or pick one of your games below' : ''}.
+        </span>
+      </Notice>
+    );
+  }
+
+  if (link.kind === 'folder-closed') {
+    return (
+      <Notice tone="warning" title="Your projects folder is not open">
+        <span>
+          We cannot tell if this project was shared before. Open the folder first, or you may end up with two games.
+        </span>
+      </Notice>
+    );
+  }
+
+  return null;
+}
+
+const NEW_GAME = '';
+
+interface GamePickerProps {
+  games: PublishedGameCard[];
+  chosen?: string;
+  onChoose: (shareId: string) => void;
+  disabled?: boolean;
+}
+
+function GamePicker({ games, chosen, onChoose, disabled }: GamePickerProps) {
+  return (
+    <label className="flex flex-col gap-1 text-sm text-bolt-elements-textSecondary">
+      Share it as
+      <select
+        className="px-3 py-2 rounded-lg border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 text-bolt-elements-textPrimary"
+        value={chosen ?? NEW_GAME}
+        onChange={(event) => onChoose(event.target.value)}
+        disabled={disabled}
+      >
+        <option value={NEW_GAME}>A new game</option>
+        <optgroup label="Update one of my published games">
+          {games.map((game) => (
+            <option key={game.shareId} value={game.shareId}>
+              {game.title} ({new Date(game.publishedAt).toLocaleDateString()})
+            </option>
+          ))}
+        </optgroup>
+      </select>
+    </label>
+  );
+}
+
+function GameLink({ url }: { url: string }) {
+  const copyLink = () => {
+    // Relative in local development; resolved here, never concatenated.
+    const absolute = new URL(url, window.location.origin).toString();
+
+    navigator.clipboard.writeText(absolute).then(
+      () => toast.success('Link copied.'),
+      () => toast.error('The link could not be copied. Select it and copy it yourself.'),
+    );
+  };
+
+  return (
+    <div className="flex items-center gap-2 rounded-lg border border-bolt-elements-borderColor px-3 py-2 bg-bolt-elements-background-depth-2">
+      <span className="text-sm text-bolt-elements-textPrimary truncate flex-1">{url}</span>
+      <button
+        type="button"
+        className="i-ph:copy text-bolt-elements-textSecondary hover:text-bolt-elements-textPrimary"
+        onClick={copyLink}
+        title="Copy link"
+        aria-label="Copy link"
+      />
+      <a
+        className="i-ph:arrow-square-out text-bolt-elements-textSecondary hover:text-bolt-elements-textPrimary"
+        href={url}
+        target="_blank"
+        rel="noreferrer"
+        title="Open"
+        aria-label="Open the game"
+      />
+    </div>
+  );
+}
+
+/** Asks once more: the link is not given out again, so everyone who has it loses the game. */
+function TakeOfflineButton({ onConfirm, disabled }: { onConfirm: () => void; disabled?: boolean }) {
+  const [isAsking, setIsAsking] = useState(false);
+
+  if (!isAsking) {
+    return (
+      <DialogButton type="danger" onClick={() => setIsAsking(true)} disabled={disabled}>
+        Take offline
+      </DialogButton>
+    );
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-1 text-xs text-bolt-elements-textSecondary">
+      <span>This link will never work again.</span>
+      <DialogButton type="danger" onClick={onConfirm} disabled={disabled}>
+        Take it offline
+      </DialogButton>
+      <DialogButton type="secondary" onClick={() => setIsAsking(false)} disabled={disabled}>
+        Keep it
+      </DialogButton>
+    </div>
   );
 }

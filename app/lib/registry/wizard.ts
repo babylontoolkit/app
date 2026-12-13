@@ -8,7 +8,9 @@
  * why the config is validated rather than trusted.
  */
 import wizardConfig from '~/config/wizard.json';
-import type { GameRegistryEntry } from '~/types/game-registry';
+import type { GamePlatformId, GameRegistryEntry } from '~/types/game-registry';
+import { findRegistryEntry } from './entries';
+import { DEFAULT_GAME_PLATFORM, isGamePlatformId, platformOfEntry } from './platforms';
 
 export interface WizardMechanic {
   id: string;
@@ -18,6 +20,13 @@ export interface WizardMechanic {
 
   /** Gate (e.g. `gameBackend`) — hidden until the requirement is met. */
   requires?: string;
+
+  /**
+   * The game platforms this mechanic is offered on. Absent means every platform. A mechanic whose
+   * `backing` is a Babylon Toolkit system lists `babylonjs` only: on ThreeJS, Unreal Engine or Unity Engine its
+   * fragment would point the model at a system the project does not have.
+   */
+  platforms?: GamePlatformId[];
 }
 
 export interface WizardVibe {
@@ -50,11 +59,36 @@ export interface WizardSelection {
   twist?: string;
 }
 
-/** Every mechanic offered for a genre: its own, plus the cross-genre toggles shown everywhere. */
-export function mechanicsFor(registryId: string, config: WizardConfig = WIZARD_CONFIG): WizardMechanic[] {
-  const genre = config.genres.find((entry) => entry.registryId === registryId);
+/**
+ * The platform a registry id belongs to, read from the bundled registry. An id it does not know is a
+ * new project on the App Builder's default platform (BabylonJS); a known entry without a platform is
+ * still BabylonJS (`platformOfEntry`).
+ * @param registryId - A registry entry id.
+ * @returns The entry's platform.
+ */
+function platformOfRegistryId(registryId: string): GamePlatformId {
+  const entry = findRegistryEntry(registryId);
 
-  return [...(genre?.mechanics ?? []), ...config.crossGenre];
+  return entry ? platformOfEntry(entry) : DEFAULT_GAME_PLATFORM;
+}
+
+/**
+ * Every mechanic offered for a genre on a platform: its own, plus the cross-genre toggles, keeping
+ * only those offered on that platform (Toolkit-backed mechanics are BabylonJS-only).
+ * @param registryId - The genre's registry entry id.
+ * @param config - The wizard config; the bundled one by default.
+ * @param platform - The project's game platform; by default the entry's own platform.
+ * @returns The mechanics to offer, genre-specific first.
+ */
+export function mechanicsFor(
+  registryId: string,
+  config: WizardConfig = WIZARD_CONFIG,
+  platform: GamePlatformId = platformOfRegistryId(registryId),
+): WizardMechanic[] {
+  const genre = config.genres.find((entry) => entry.registryId === registryId);
+  const offeredOnPlatform = (mechanic: WizardMechanic) => !mechanic.platforms || mechanic.platforms.includes(platform);
+
+  return [...(genre?.mechanics ?? []), ...config.crossGenre].filter(offeredOnPlatform);
 }
 
 /**
@@ -67,7 +101,7 @@ export function compileWizardPrompt(selection: WizardSelection, config: WizardCo
   const { entry, vibeId, mechanicIds, twist } = selection;
 
   const vibe = config.vibes.find((candidate) => candidate.id === vibeId);
-  const available = mechanicsFor(entry.id, config);
+  const available = mechanicsFor(entry.id, config, platformOfEntry(entry));
   const chosen = mechanicIds
     .map((id) => available.find((mechanic) => mechanic.id === id))
     .filter((mechanic): mechanic is WizardMechanic => Boolean(mechanic));
@@ -91,7 +125,7 @@ export function compileWizardPrompt(selection: WizardSelection, config: WizardCo
 
 /** The friendly summary shown in place of the compiled prompt. */
 export function summarizeSelection(selection: WizardSelection, config: WizardConfig = WIZARD_CONFIG): string {
-  const available = mechanicsFor(selection.entry.id, config);
+  const available = mechanicsFor(selection.entry.id, config, platformOfEntry(selection.entry));
   const labels = selection.mechanicIds
     .map((id) => available.find((mechanic) => mechanic.id === id)?.label)
     .filter(Boolean);
@@ -139,6 +173,14 @@ export function validateWizardConfig(config: WizardConfig, entries: GameRegistry
 
       if (!mechanic.backing?.trim()) {
         problems.push(`Mechanic "${mechanic.id}" names no backing Toolkit system.`);
+      }
+    }
+  }
+
+  for (const mechanic of [...config.crossGenre, ...config.genres.flatMap((genre) => genre.mechanics)]) {
+    for (const platform of mechanic.platforms ?? []) {
+      if (!isGamePlatformId(platform)) {
+        problems.push(`Mechanic "${mechanic.id}" names an unknown game platform "${platform}".`);
       }
     }
   }

@@ -110,8 +110,8 @@ describe('the cache breakpoint budget', () => {
       const system = [
         block('base prompt', true),
         block('# Project files (the manifest)', true),
-        block('asset library index', false),
-        block('toolkit systems note', false),
+        block('a platform note', false),
+        block('a preference note', false),
         block('mcp note', false),
         block('discuss note', false),
       ];
@@ -123,7 +123,7 @@ describe('the cache breakpoint budget', () => {
       const system = [
         block('base prompt', true),
         block('# Project files (the manifest)', true),
-        block('asset library index', false),
+        block('a platform note', false),
         block('slash skill + preloaded + carried, ONE block', true),
         block('phase note', false),
       ];
@@ -166,7 +166,7 @@ describe('the cache breakpoint budget', () => {
       const system = [
         block('base prompt', true),
         block('# Project files (the manifest)', true),
-        block('asset library index', true),
+        block('a platform note', true),
         block('routed doc block', true),
         block('skills', true),
       ];

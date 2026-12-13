@@ -1,5 +1,6 @@
 import type { ServerBuild } from '@remix-run/cloudflare';
 import { createPagesFunctionHandler } from '@remix-run/cloudflare-pages';
+import { DEFAULT_SHARE_DOMAIN } from '../app/config/brand';
 import { normalizeShareDomain, shareHostRewrite } from '../app/lib/share-host';
 
 export const onRequest: PagesFunction = async (context) => {
@@ -27,9 +28,11 @@ export const onRequest: PagesFunction = async (context) => {
    * environments cannot drift into serving different projects for the same URL.
    */
   const env = context.env as unknown as Record<string, string | undefined> | undefined;
-  const domain = normalizeShareDomain(env?.SHARE_DOMAIN);
+
+  // This entry only runs deployed, so the production default applies here without asking (`resolveShareDomain`).
+  const domain = normalizeShareDomain(env?.SHARE_DOMAIN) ?? DEFAULT_SHARE_DOMAIN;
   const url = new URL(context.request.url);
-  const rewritten = domain ? shareHostRewrite(url.pathname, url.hostname, domain) : undefined;
+  const rewritten = shareHostRewrite(url.pathname, url.hostname, domain);
 
   if (rewritten) {
     url.pathname = rewritten;

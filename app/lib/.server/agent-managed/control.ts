@@ -25,13 +25,21 @@ import { SUPERSEDE_WAIT_MS } from './session-health';
 import { settleManagedTurn } from './settle';
 import type { SessionEventLike } from './events';
 import { awaitingToolResults, listCurrentTurnEvents } from './turn';
+import { GAME_PLATFORM_NOTE_PATTERN } from './message';
 
 const logger = createScopedLogger('managed-control');
 
 const CHAT_NOT_FOUND = 'Chat not found.';
 
-/** The chat's session id, `null` for a chat with none; throws 404 for another project's chat. */
-async function sessionFor(projectId: string, chatId: unknown, context: unknown): Promise<string | null> {
+/**
+ * The session bound to a chat of a project the caller owns.
+ * @param projectId - The owned project.
+ * @param chatId - The chat id from the request, untrusted.
+ * @param context - The Remix context the chat index is read through.
+ * @returns The session id, or `null` for a chat with none.
+ * @throws NotFoundError for a malformed chat id and for another project's chat.
+ */
+export async function sessionFor(projectId: string, chatId: unknown, context: unknown): Promise<string | null> {
   if (typeof chatId !== 'string' || !isServerChatId(chatId)) {
     throw new NotFoundError(CHAT_NOT_FOUND);
   }
@@ -77,6 +85,7 @@ export function currentTurnUserText(events: SessionEventLike[]): string | undefi
     .join('')
     .replace(MANIFEST, '')
     .replace(BUILD_GUIDANCE, '')
+    .replace(GAME_PLATFORM_NOTE_PATTERN, '')
     .trim();
 
   return text ? text.slice(0, RESUME_USER_TEXT_MAX) : undefined;

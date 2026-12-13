@@ -61,10 +61,12 @@ export const WORKSPACE_WRITE_TIMEOUT_MS = 30_000;
 export const WORKSPACE_RUN_TIMEOUT_MS = 300_000;
 
 /*
- * Above the check's worst case: typecheck 120 s + home (nav 15 s + 3 s) + play (nav 15 s + scene poll
- * 25 s + one re-navigation 15 s) + screenshot ≈ 195 s. The relay must never give up before the check.
+ * Above the check's worst case: typecheck 120 s + two waits for a stopped preview (at the first question
+ * and when the Home page opens) 90 s + home (nav 15 s, once more after the preview came back 15 s, + 3 s)
+ * + play (nav 15 s + scene poll 25 s + one re-navigation 15 s) + screenshot 25 s + the navigation back
+ * 15 s ≈ 338 s. The relay must never give up before the check.
  */
-export const WORKSPACE_CHECK_TIMEOUT_MS = 240_000;
+export const WORKSPACE_CHECK_TIMEOUT_MS = 360_000;
 export const RUN_OUTPUT_TAIL_CHARS = 12_000;
 export const CHECK_MAX_ERRORS = 30;
 export const CHECK_ERROR_MAX_CHARS = 300;
@@ -81,5 +83,8 @@ export const PLAY_MIN_SETTLE_MS = 3_000;
 export const PLAY_SCENE_DEADLINE_MS = 25_000;
 export const HOME_SETTLE_MS = 3_000;
 export const PREVIEW_NAV_READY_MS = 15_000;
+
+/** How long a game check waits for a stopped preview to be started again. */
+export const PREVIEW_RECOVERY_WAIT_MS = 45_000;
 export const NAV_STATE_STORE_KEY = '__bt_nav_state'; // mirrors starter src/babylon/system/platform.tsx:61
 export const DISALLOWED_RUN_SCRIPTS = ['dev', 'preview'] as const;

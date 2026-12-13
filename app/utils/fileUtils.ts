@@ -4,6 +4,9 @@ import ignore from 'ignore';
 export const IGNORE_PATTERNS = [
   'node_modules/**',
   '.git/**',
+
+  // The project's own chats and facts: importing a project folder by hand must not send them to the AI.
+  '**/.btk/**',
   'dist/**',
   'build/**',
   '.next/**',

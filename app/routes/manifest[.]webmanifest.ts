@@ -19,8 +19,8 @@ export function loader() {
     background_color: '#0a0a0a',
     theme_color: '#0a0a0a',
     icons: [
-      { src: brand.assets.favicon, sizes: '48x48', type: 'image/x-icon' },
-      { src: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png' },
+      { src: brand.assets.favicon, sizes: '16x16 24x24 32x32 48x48 64x64 128x128 256x256', type: 'image/x-icon' },
+      { src: '/apple-touch-icon.png?v=8', sizes: '180x180', type: 'image/png' },
       { src: brand.assets.logo, sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
     ],
   };

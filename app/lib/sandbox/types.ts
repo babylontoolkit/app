@@ -50,7 +50,7 @@ export interface SandboxDirent {
  * (2026-08-09). A provider is free to return a live view into its own storage — Nodepod's VFS does
  * exactly that — so transferring the returned buffer to a worker, or writing through it, corrupts the
  * sandbox rather than the caller's copy. It cost a whole project's binaries once (see
- * `FilesStore.readBinaryFile` and `working-copy-detach.spec.ts`); the failure is invisible on the two
+ * `FilesStore.readBinaryFile`); the failure is invisible on the two
  * providers that decode off a transport, which is why it must be a rule here rather than a habit.
  *
  * ⚠️ The same aliasing runs the other way on `writeFile`: Nodepod stores the exact `Uint8Array` it is
@@ -319,13 +319,13 @@ export interface SandboxProvider {
    * Did THIS session's boot bring back the filesystem from a previous session?
    *
    * 🔴 **This is the fact that decides whether a mount may restore a client-held copy over the
-   * sandbox.** WebContainer is always `false` — its FS is empty on every page load, so the working
-   * copy / local checkpoint IS the project and restoring it is the only way to have one. A
+   * sandbox.** WebContainer is always `false` — its FS is empty on every page load, so the
+   * project's folder or local checkpoint IS the project and writing it in is the only way to have one. A
    * server-backed provider that resumed warm answers `true`: the disk is exactly as the last session
    * left it and is NEWER than anything the client holds, so writing a client copy over it is data
-   * loss wearing recovery's clothes (MEASURED live on CodeSandbox — a stale working copy reverted a
-   * generated `Home.css` to the starter's, silently, on reopen). `spec/sandbox-codesandbox.md` §1:
-   * the working copy stays a recovery buffer and never becomes the primary wake mechanism.
+   * loss wearing recovery's clothes (MEASURED live on CodeSandbox — a stale saved copy reverted a
+   * generated `Home.css` to the starter's, silently, on reopen). See
+   * `spec/sandbox-codesandbox.md` §1.
    */
   readonly bootRestoredFilesystem: boolean;
 

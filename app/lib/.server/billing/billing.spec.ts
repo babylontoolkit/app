@@ -16,6 +16,7 @@ import {
   getModelTier,
   grantHeadroom,
   KIE_MODEL_RATES,
+  llmRatesFromList,
   MIN_GRANT_HEADROOM,
   MODEL_RATES,
   providerRates,
@@ -335,13 +336,14 @@ describe('rate table', () => {
 
   /*
    * ⚠️ The ONE recorded exception class (2026-09-29): Anthropic publishes cache reads BELOW 0.1x for
-   * the 5.5 / 5.1 generation — Opus 5.5 $0.20 (0.05x), Fable 5.1 $0.25 (0.025x). Those rows state the
+   * the 5.5 / 5.1 / 5.2 generation — Opus 5.5 $0.20 (0.05x), Fable 5.1 $0.25 (0.025x), Fable 5.2 $0.20 (0.025x). Those rows state the
    * vendor's number in `MODEL_RATES`; they are listed here by provider/model so the exception cannot
    * spread silently to any other row, and so each is still pinned to an exact figure.
    */
   const OFF_MULTIPLE_CACHE_READS: Record<string, number> = {
     'Anthropic/claude-opus-5-5': 0.2,
     'Anthropic/claude-fable-5-1': 0.25,
+    'Anthropic/claude-fable-5-2': 0.2,
   };
 
   it('bills cache READS at 0.1x input on every DERIVED (claude) row — the margin lever', () => {
@@ -617,6 +619,25 @@ describe('rate table', () => {
  */
 describe("KIE's baked llm rows — per-family derivation through llmRatesFromList", () => {
   /*
+   * The gpt-* and gemini-* rows left the baked list 2026-12-11 (Claude-only Marketplace list), so the
+   * family rules are exercised against KIE's last quoted rows, kept here as a fixture.
+   */
+  const RETIRED_FAMILY_RATES = llmRatesFromList({
+    ...BAKED_MARKET_PRICES,
+    llm: {
+      'gpt-5-6-sol': { inputPerMTok: 1.4, outputPerMTok: 8.4, cachedInputPerMTok: 0.14, cacheWritePerMTok: 1.75 },
+      'gpt-5-6-luna': {
+        inputPerMTok: 0.056,
+        outputPerMTok: 0.336,
+        cachedInputPerMTok: 0.0056,
+        cacheWritePerMTok: 0.07,
+      },
+      'gpt-5-6-terra': { inputPerMTok: 0.56, outputPerMTok: 3.36, cachedInputPerMTok: 0.056, cacheWritePerMTok: 0.7 },
+      'gemini-3-5-flash': { inputPerMTok: 0.45, outputPerMTok: 2.7 },
+    },
+  });
+
+  /*
    * 🔴 THE GPT ROWS' CACHE PRICES ARE QUOTED, NOT DERIVED — and the WRITE is the one that proves it.
    *
    * KIE's feed prices Cache Writes at **1.25x input** on this family (the five-minute tier), where
@@ -626,24 +647,24 @@ describe("KIE's baked llm rows — per-family derivation through llmRatesFromLis
    * if someone re-derived them to the same numbers by coincidence.
    */
   it("bills the gpt rows at KIE's QUOTED cache prices — the write is 1.25x, NOT the derived 2x", () => {
-    expect(KIE_MODEL_RATES['gpt-5-6-sol']).toEqual({
+    expect(RETIRED_FAMILY_RATES['gpt-5-6-sol']).toEqual({
       inputPerMTok: 1.4,
       outputPerMTok: 8.4,
       cacheReadPerMTok: 0.14,
       cacheWritePerMTok: 1.75,
     });
 
-    expect(KIE_MODEL_RATES['gpt-5-6-sol'].cacheWritePerMTok, 'NOT 2x input').not.toBeCloseTo(1.4 * 2, 5);
-    expect(KIE_MODEL_RATES['gpt-5-6-luna'].cacheWritePerMTok).toBeCloseTo(0.07, 9);
-    expect(KIE_MODEL_RATES['gpt-5-6-luna'].cacheReadPerMTok).toBeCloseTo(0.0056, 9);
+    expect(RETIRED_FAMILY_RATES['gpt-5-6-sol'].cacheWritePerMTok, 'NOT 2x input').not.toBeCloseTo(1.4 * 2, 5);
+    expect(RETIRED_FAMILY_RATES['gpt-5-6-luna'].cacheWritePerMTok).toBeCloseTo(0.07, 9);
+    expect(RETIRED_FAMILY_RATES['gpt-5-6-luna'].cacheReadPerMTok).toBeCloseTo(0.0056, 9);
 
-    expect(KIE_MODEL_RATES['gpt-5-6-terra'].cacheWritePerMTok).toBeCloseTo(0.7, 9);
-    expect(KIE_MODEL_RATES['gpt-5-6-terra'].cacheReadPerMTok).toBeCloseTo(0.056, 9);
+    expect(RETIRED_FAMILY_RATES['gpt-5-6-terra'].cacheWritePerMTok).toBeCloseTo(0.7, 9);
+    expect(RETIRED_FAMILY_RATES['gpt-5-6-terra'].cacheReadPerMTok).toBeCloseTo(0.056, 9);
   });
 
   /* Gemini: KIE quotes no cached rate at all, so cached tokens bill at the FULL input rate. */
   it('bills gemini cached tokens at full input — KIE publishes no cached rate for it', () => {
-    expect(KIE_MODEL_RATES['gemini-3-5-flash']).toEqual({
+    expect(RETIRED_FAMILY_RATES['gemini-3-5-flash']).toEqual({
       inputPerMTok: 0.45,
       outputPerMTok: 2.7,
       cacheReadPerMTok: 0.45,
@@ -801,10 +822,10 @@ describe('the platform model selector + the Anthropic price list', () => {
    */
   it('ignores a leftover KIE_DEFAULT_MODEL and LLM_PROVIDER=KIE', () => {
     vi.stubEnv('LLM_PROVIDER', 'KIE');
-    vi.stubEnv('KIE_DEFAULT_MODEL', 'gpt-5-6-sol');
+    vi.stubEnv('KIE_DEFAULT_MODEL', 'claude-opus-4-7');
 
     expect(getPlatformModel({})).toBe(PLATFORM_MODEL_BY_PROVIDER.Anthropic);
-    expect(BAKED_MARKET_PRICES.llm['gpt-5-6-sol'], 'control: KIE does price the stale selector').toBeDefined();
+    expect(BAKED_MARKET_PRICES.llm['claude-opus-4-7'], 'control: KIE does price the stale selector').toBeDefined();
   });
 
   /*
@@ -908,7 +929,9 @@ describe('the paid tier ladder in providerRates (§4.6.1a)', () => {
     stubTiers({ PREMIUM_MODEL: 'gpt-5-6-sol' });
 
     expect(MODEL_RATES['gpt-5-6-sol'], 'Anthropic will never sell a GPT model').toBeUndefined();
-    expect(BAKED_MARKET_PRICES.llm['gpt-5-6-sol'], 'control: KIE still carries a row to borrow').toBeDefined();
+
+    // KIE's gpt rows were removed 2026-12-11 (Claude-only list); the refusal below never depended on them.
+    expect(BAKED_MARKET_PRICES.llm['gpt-5-6-sol'], 'no non-Claude row is left to borrow').toBeUndefined();
 
     expect(() => getModelTier('premium', {})).toThrow(/Marketplace price list/);
     expect(providerRates({}).Anthropic).not.toHaveProperty('gpt-5-6-sol');
@@ -1812,9 +1835,6 @@ describe('the generation row a debit points at', () => {
       },
       async listByIds() {
         return [];
-      },
-      async hasBilledGeneration() {
-        return false;
       },
       async checkpoint() {
         return false;

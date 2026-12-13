@@ -147,6 +147,18 @@ export const MODEL_RATES: Record<string, ModelRates> = {
     cacheReadPerMTok: 0.25,
     cacheWritePerMTok: 20.0,
   },
+
+  /*
+   * Fable 5.2 (added 2026-12-11, owner: *"update our marketprice list for Fable 5.1 and Fable 5.2 so we
+   * can choose those model"*). Anthropic's list price: $8/$40, cache reads $0.20 (0.025x), the 1h cache
+   * write 2x input. Selectable as any rung's model (`PLATINUM_MODEL=claude-fable-5-2`).
+   */
+  'claude-fable-5-2': {
+    inputPerMTok: 8.0,
+    outputPerMTok: 40.0,
+    cacheReadPerMTok: 0.2,
+    cacheWritePerMTok: 16.0,
+  },
 };
 
 /**
@@ -155,8 +167,8 @@ export const MODEL_RATES: Record<string, ModelRates> = {
  */
 export const BAKED_ANTHROPIC_PRICES: MarketPriceList = {
   schemaVersion: 1,
-  capturedAt: '2026-09-29',
-  source: "Anthropic's published model pricing (first-party list prices), verified 2026-09-29",
+  capturedAt: '2026-12-11',
+  source: "Anthropic's published model pricing (first-party list prices), verified 2026-12-11",
   llm: Object.fromEntries(
     Object.entries(MODEL_RATES).map(([model, rates]) => [
       model,

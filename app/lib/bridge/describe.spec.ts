@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeOperation, MAX_OPERATION_TEXT } from './describe';
+import { consentTarget, describeOperation, MAX_OPERATION_TEXT } from './describe';
 
 describe('describeOperation — the exact operation a consent prompt shows (T25 step 4)', () => {
   it('unity.cli → unity <args…>, not the tool label', () => {
@@ -41,5 +41,81 @@ describe('describeOperation — the exact operation a consent prompt shows (T25 
         timeoutSeconds: 60,
       }),
     ).toBe('Blender script\nimport bpy');
+  });
+});
+
+describe('describeOperation — a project opened by its path or created in a folder shows where', () => {
+  it.each([
+    [
+      { kind: 'unity.project', action: 'open', path: '/Volumes/Games/Racer' },
+      'open Unity project /Volumes/Games/Racer',
+    ],
+    [
+      { kind: 'unreal.project', action: 'create', name: 'Arena', path: '/Volumes/Games' },
+      'create Unreal project Arena in /Volumes/Games',
+    ],
+    [
+      { kind: 'blender.project', action: 'adopt', path: '/Volumes/My Art/Ship' },
+      'adopt Blender project "/Volumes/My Art/Ship"',
+    ],
+    [{ kind: 'unity.project', action: 'list' }, 'list Unity projects'],
+  ] as const)('%o → %s', (operation, text) => {
+    expect(describeOperation(operation)).toBe(text);
+  });
+});
+
+describe('describeOperation — the place the user approves is never cut', () => {
+  const FOLDER = `/Users/me/${'Games-and-more/'.repeat(60)}Other`;
+
+  it.each([
+    [{ kind: 'unity.project', action: 'open', path: FOLDER }, `open Unity project ${FOLDER}`],
+    [{ kind: 'blender.project', action: 'adopt', path: FOLDER }, `adopt Blender project ${FOLDER}`],
+    [
+      { kind: 'unreal.project', action: 'open', path: `${FOLDER}/Arena.uproject` },
+      `open Unreal project ${FOLDER}/Arena.uproject`,
+    ],
+    [
+      { kind: 'unity.project', action: 'create', name: 'Racer', path: FOLDER },
+      `create Unity project Racer in ${FOLDER}`,
+    ],
+  ] as const)('a path of hundreds of characters is whole: %#', (operation, text) => {
+    expect(text.length).toBeGreaterThan(MAX_OPERATION_TEXT);
+    expect(describeOperation(operation)).toBe(text);
+  });
+
+  it('a takeover that names the project by its path shows the path, whole', () => {
+    const path = `${FOLDER}/Arena.uproject`;
+
+    expect(describeOperation({ kind: 'unreal.editor', action: 'takeover', name: 'Arena', path })).toContain(
+      `Take over Arena (${path}) that you have open in Unreal Editor`,
+    );
+    expect(describeOperation({ kind: 'unreal.editor', action: 'takeover', path })).toContain(
+      `Take over the Unreal project (${path}) that you have open`,
+    );
+  });
+
+  it('a name pads nothing out of view: it is cut, the folder after it is not', () => {
+    const text = describeOperation({ kind: 'blender.project', action: 'create', name: 'A'.repeat(900), path: FOLDER });
+
+    expect(text).toMatch(/^create Blender project A{119}… in /);
+    expect(text.endsWith(FOLDER)).toBe(true);
+  });
+});
+
+describe('consentTarget — the project a consent prompt names', () => {
+  it('is the project the operation works in, whatever its engine', () => {
+    expect(
+      consentTarget(
+        { kind: 'unity.command', name: 'delete_x', params: {}, target: { engine: 'unity', project: 'Archive/Kart' } },
+        'Studio Mac',
+      ),
+    ).toBe('Unity project Archive/Kart');
+  });
+
+  it('is the project an operation opens or creates, else the computer', () => {
+    expect(consentTarget({ kind: 'blender.project', action: 'adopt', name: 'Ship' }, 'Studio Mac')).toBe(
+      'Blender project Ship',
+    );
+    expect(consentTarget({ kind: 'unity.cli', args: ['install', '6000.5.10f1'] }, 'Studio Mac')).toBe('Studio Mac');
   });
 });

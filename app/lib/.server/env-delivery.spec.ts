@@ -9,7 +9,7 @@
  * declared, or listed below WITH a reason.
  */
 import { execSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const NOT_DELIVERED_BY_DESIGN: Record<string, string> = {
@@ -64,10 +64,19 @@ function declared(): Set<string> {
   return namesBindingsForwards();
 }
 
-function readsInApp(): Map<string, string> {
-  const files = execSync('git ls-files app', { encoding: 'utf8' })
+/**
+ * The app's non-test source files as the working tree has them: tracked files plus new untracked
+ * ones, minus files deleted but not yet committed. `git ls-files` alone lists the index, so an
+ * uncommitted rename made the scan open a file that is gone and skip the one that replaced it.
+ */
+function appSourceFiles(): string[] {
+  return execSync('git ls-files --cached --others --exclude-standard app', { encoding: 'utf8' })
     .split('\n')
-    .filter((f) => /\.(ts|tsx)$/.test(f) && !/\.spec\.|\.testkit\./.test(f));
+    .filter((file) => /\.(ts|tsx)$/.test(file) && !/\.spec\.|\.testkit\./.test(file) && existsSync(file));
+}
+
+function readsInApp(): Map<string, string> {
+  const files = appSourceFiles();
   const reads = new Map<string, string>();
 
   for (const file of files) {
@@ -112,9 +121,7 @@ describe('every server env read reaches production (worker-configuration.d.ts)',
   });
 
   it('every template-literal env key is accounted for in COMPUTED', () => {
-    const files = execSync('git ls-files app', { encoding: 'utf8' })
-      .split('\n')
-      .filter((f) => /\.(ts|tsx)$/.test(f) && !/\.spec\.|\.testkit\./.test(f));
+    const files = appSourceFiles();
     const unlisted: string[] = [];
 
     for (const file of files) {

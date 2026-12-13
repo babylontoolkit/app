@@ -44,7 +44,7 @@ describe('UnityCapturePopup', () => {
     const { container } = render(<UnityCapturePopup />);
 
     expect(container.innerHTML).toBe('');
-    expect(screen.queryByText('Unity capture')).toBeNull();
+    expect(screen.queryByText('Desktop Client Bridge capture')).toBeNull();
   });
 
   it('opens when a bridge-job part carrying an image arrives, showing the picture', () => {
@@ -52,7 +52,7 @@ describe('UnityCapturePopup', () => {
 
     act(() => updateBridgeFromPart(capturePart()));
 
-    expect(screen.getByText('Unity capture')).toBeTruthy();
+    expect(screen.getByText('Desktop Client Bridge capture')).toBeTruthy();
 
     // the view in plain words, never the tool label
     expect(screen.getByText('Game view')).toBeTruthy();
@@ -80,10 +80,10 @@ describe('UnityCapturePopup', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
 
     expect(bridgeCaptureStore.get()).toBeNull();
-    expect(screen.queryByText('Unity capture')).toBeNull();
+    expect(screen.queryByText('Desktop Client Bridge capture')).toBeNull();
 
     act(() => updateBridgeFromPart(capturePart()));
-    expect(screen.queryByText('Unity capture')).toBeNull();
+    expect(screen.queryByText('Desktop Client Bridge capture')).toBeNull();
   });
 
   it('never opens over a pending consent prompt; it opens once the prompt closes', () => {
@@ -102,13 +102,13 @@ describe('UnityCapturePopup', () => {
     });
 
     expect(bridgeConsentStore.get()).not.toBeNull();
-    expect(screen.queryByText('Unity capture')).toBeNull();
+    expect(screen.queryByText('Desktop Client Bridge capture')).toBeNull();
 
     act(() =>
       updateBridgeFromPart({ type: 'bridge-consent', toolCallId: 'call_1', closed: true, generationId: 'gen_1' }),
     );
 
-    expect(screen.getByText('Unity capture')).toBeTruthy();
+    expect(screen.getByText('Desktop Client Bridge capture')).toBeTruthy();
   });
 
   it('a part without an image never opens it (control)', () => {
@@ -124,6 +124,6 @@ describe('UnityCapturePopup', () => {
       }),
     );
 
-    expect(screen.queryByText('Unity capture')).toBeNull();
+    expect(screen.queryByText('Desktop Client Bridge capture')).toBeNull();
   });
 });

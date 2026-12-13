@@ -22,7 +22,7 @@ import { SandboxAdoptionError } from './errors';
  *
  * Inside `.codesandbox/` deliberately, because that directory is excluded at the MAP layer
  * (`MAP_EXCLUDED_DIRS`, shipped with T9): the sentinel therefore never appears in the file tree, the
- * model's context, a ZIP export, a working copy or a git push, and a repo restore can no longer plan
+ * model's context, a ZIP export, a checkpoint or a git push, and a repo restore can no longer plan
  * it for deletion. It is read through the provider's `fs` for exactly that reason — the map is not
  * where it lives.
  */

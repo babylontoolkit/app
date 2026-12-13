@@ -28,13 +28,13 @@ export const NODEPOD_PUBLIC_ASSETS = ['__sw__.js', '__worker__.js'];
 /**
  * Locate the installed package without deep-importing it.
  *
- * `@babylonjs-toolkit/nodepod`'s `exports` map does not expose `./package.json` or `./dist/*`, so
- * `require.resolve('@babylonjs-toolkit/nodepod/package.json')` throws. Resolving the package ENTRY and walking
+ * `@codewrx/nodepod-workspace`'s `exports` map does not expose `./package.json` or `./dist/*`, so
+ * `require.resolve('@codewrx/nodepod-workspace/package.json')` throws. Resolving the package ENTRY and walking
  * up from it is the form that works against an exports-restricted package.
  */
 export function nodepodDistDir() {
   const require = createRequire(import.meta.url);
-  const entry = require.resolve('@babylonjs-toolkit/nodepod');
+  const entry = require.resolve('@codewrx/nodepod-workspace');
 
   return dirname(entry);
 }

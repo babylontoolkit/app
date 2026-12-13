@@ -22,6 +22,8 @@
 import type { CoreMessage } from 'ai';
 import type { ManifestEntry } from '~/lib/context/file-manifest';
 import type { CollapsedPath } from '~/lib/common/sandbox-paths';
+import { platformOrDefault } from '~/lib/registry/platforms';
+import type { GamePlatformId } from '~/types/game-registry';
 
 export type InvariantId = 'INV-1' | 'INV-2' | 'INV-3a' | 'INV-3b' | 'INV-4';
 
@@ -133,8 +135,21 @@ function textPartsOf(content: unknown): string[] {
   });
 }
 
-/** The framework file every Babylon Toolkit project has, scaffolded or imported. */
-const FRAMEWORK_SENTINEL = 'src/babylon/globals.ts';
+/**
+ * The framework file every project of a game platform has, scaffolded or imported: the platform's first
+ * sentinel inside its framework folder (`package.json` is every platform's and proves nothing). For
+ * BabylonJS that is `src/babylon/globals.ts`, as it always was.
+ * @param gamePlatform - The project's game platform; absent means BabylonJS.
+ * @returns The project-relative sentinel path.
+ */
+export function frameworkSentinelFor(gamePlatform?: GamePlatformId): string {
+  const platform = platformOrDefault(gamePlatform);
+
+  return (
+    platform.sentinel_files.find((path) => path.startsWith(`${platform.framework_dir}/`)) ??
+    `${platform.framework_dir}/globals.ts`
+  );
+}
 
 export interface FirstBuildManifestInput {
   isFirstBuildTurn: boolean;
@@ -150,6 +165,9 @@ export interface FirstBuildManifestInput {
    * channel gets muted in week one.
    */
   scaffoldedClassPath?: string;
+
+  /** The project's game platform, which decides the framework sentinel. Absent means BabylonJS. */
+  gamePlatform?: GamePlatformId;
 }
 
 /**
@@ -180,8 +198,10 @@ export function checkFirstBuildManifest(input: FirstBuildManifestInput): Invaria
   const paths = new Set(input.entries.map((e) => e.path));
   const missing: string[] = [];
 
-  if (!paths.has(FRAMEWORK_SENTINEL)) {
-    missing.push(FRAMEWORK_SENTINEL);
+  const frameworkSentinel = frameworkSentinelFor(input.gamePlatform);
+
+  if (!paths.has(frameworkSentinel)) {
+    missing.push(frameworkSentinel);
   }
 
   if (input.scaffoldedClassPath && !paths.has(input.scaffoldedClassPath)) {

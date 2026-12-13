@@ -126,7 +126,7 @@ CodeSandbox resumes with the filesystem intact and is a plain HTTPS API callable
 >   charged exactly 500 (+media) on all three creations; a warm creation ran 79.7s vs 205/247s cold; the
 >   cache warmer ran live (`6 sent, 6 reads, 0 writes`). **That pricing model was RETIRED the next day**
 >   (2026-07-29, SPEC §4.4a): `CREATION_FLAT_CREDITS` is now refused if set, creation carries a flat
->   `PROJECT_CREATE_CREDITS` (default **150**) at project registration for the clone/install/serve work,
+>   `PROJECT_CREATE_CREDITS` (default **100**, template projects only) at project registration for the clone/install/serve work,
 >   and the build turn bills cost-derived like any other turn. Do not read 500 as what a creation costs
 >   today, and do not compare a post-cutover creation charge against it — the two numbers price different
 >   work. The timing and cache-warmer figures are unaffected.
@@ -220,9 +220,9 @@ which still retains full state but resumes in **10–60s** instead of 1–3s. On
 a CLEAN boot with setup re-run.
 
 So the resume path degrades in three named tiers — 1–3s warm, 10–60s archived, CLEAN if expired — and a
-provider must treat "resume was slow" as normal rather than as a fault. This also means the §4.5.4c working
-copy stays a **recovery buffer** and never becomes the primary wake mechanism, which is the opposite of
-what `spec/sandbox-cloudflare.md` §1 concluded for Cloudflare.
+provider must treat "resume was slow" as normal rather than as a fault. Writing the project again from the
+user's folder is only needed after a CLEAN boot, which is the opposite of what
+`spec/sandbox-cloudflare.md` §1 concluded for Cloudflare.
 
 **Processes do NOT survive.** MEASURED: after resume, `ps aux | grep vite` → 0, ports list empty. The
 filesystem comes back; the dev server must be restarted. That is a wake hook, not a blocker — and restarting
@@ -519,8 +519,7 @@ worked on the free plan; the restriction may be concurrency or tier ceiling (Bui
 - **A wake hook is required** — filesystem survives, processes do not. Restart the dev server on resume
   (MEASURED 0.4s warm). `exists()` on a sentinel is the cheap check, same shape as `waitForMountVisible`.
 - **Template = a pinned sandbox id** (or image), promoted from the Admin panel like the §4.4 commit SHA.
-- The §4.5.4c working copy stays a recovery buffer rather than becoming load-bearing infrastructure —
-  because resume preserves the disk. That is the main thing CodeSandbox buys over Cloudflare.
+- A wake does not have to write the project again, because resume preserves the disk. That is the main thing CodeSandbox buys over Cloudflare.
 - The API key is a platform secret: `app/lib/.server/**` only, never `VITE_`-prefixed, never in a response
   body (SPEC §5).
 - Billing: sandbox time is a **new cost input** that scales with wall-clock, not tokens. It needs its own

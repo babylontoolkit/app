@@ -153,6 +153,11 @@ export function introspectGltf(gltf: unknown): AssetIntrospection {
   return { components, nodes, classes };
 }
 
+/** The reference's first line, which is also its identity: one asset has one reference. */
+export function componentReferenceHeading(assetName: string): string {
+  return `# Asset Component Reference: ${assetName}`;
+}
+
 /**
  * Render a component reference as the markdown note that goes into the agent's context (§4.9).
  *
@@ -166,7 +171,7 @@ export function renderComponentReference(assetName: string, introspection: Asset
   }
 
   const lines = [
-    `# Asset Component Reference: ${assetName}`,
+    componentReferenceHeading(assetName),
     '',
     'This asset carries Babylon Toolkit components (authored with the Unity Exporter). Write game logic',
     'against these ACTUAL components and their tuned properties — do not re-invent an API for them:',

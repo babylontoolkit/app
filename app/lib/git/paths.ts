@@ -1,5 +1,5 @@
 /**
- * Path rules shared by the push, the remix seed, and the restore (SPEC §4.13, §4.5.4b, §5).
+ * Path rules shared by the push, the repository import, and the restore (SPEC §4.13, §4.5.4b, §5).
  *
  * These two functions were born inside `app/lib/.server/git/sync-logic.ts`, which is server-only —
  * Remix will not let client code import from `.server/**`, and correctly so. But the CLIENT now needs

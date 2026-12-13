@@ -111,7 +111,11 @@ function normaliseFeedRow(row: Record<string, unknown>, provider: PriceProvider)
 }
 
 export function MarketPricesSection() {
-  const [provider, setProvider] = useState<PriceProvider>('KIE');
+  /*
+   * Opens on Anthropic: since 2026-10-03 it is the only list that prices agent turns (KIE's and FAL's
+   * price media), so it is the list an operator comes here to read or change.
+   */
+  const [provider, setProvider] = useState<PriceProvider>('Anthropic');
   const [state, setState] = useState<MarketPricesState | null>(null);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -326,15 +330,13 @@ export function MarketPricesSection() {
           </table>
           <div className="px-3 py-1.5 text-[11px] text-bolt-elements-textTertiary border-t border-bolt-elements-borderColor space-y-1">
             <div>
-              Cache prices are per model FAMILY, derived from the model id. <strong>claude-*</strong>: derived per row
-              (0.1× input for reads, 2.0× input for 1-hour writes) — quoting them is refused. <strong>gpt-*</strong>:
-              KIE publishes both, so the row must quote <em>both</em> Cached in and Cache write — neither derives, and a
-              half-quoted row is refused. <strong>gemini-*</strong>: KIE quotes no cached rate, so cached tokens bill at
-              the full input rate — quoting them is refused.
+              Only Claude models are listed: every agent turn runs on Anthropic Managed Agents. Cache prices for a{' '}
+              <strong>claude-*</strong> row are derived (0.1× input for reads, 2.0× input for 1-hour writes) — quoting
+              them is refused.
             </div>
             <div>
-              Rows are keyed by the <strong>API model id</strong> (dashes: <code>gpt-5-6-sol</code>), never by the
-              display name in KIE's pricing feed (<code>gpt-5.6-sol</code>) — a feed name prices nothing real.
+              Rows are keyed by the <strong>API model id</strong> (dashes: <code>claude-fable-5-2</code>), never by the
+              display name in a pricing feed (<code>claude-fable-5.2</code>) — a feed name prices nothing real.
             </div>
           </div>
         </div>

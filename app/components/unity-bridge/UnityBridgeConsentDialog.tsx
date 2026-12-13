@@ -1,5 +1,5 @@
 /**
- * Asks the user before a consent-tier Unity operation runs (SPEC §4.17, D16).
+ * Asks the user before a consent-tier Desktop Client Bridge operation runs (SPEC §4.17, D16).
  *
  * Opens whenever `bridgeConsentStore` holds a request. There is deliberately NO "remember my choice"
  * control and no close button: every consent-tier call is answered by a person, once (spec B14). The
@@ -25,9 +25,10 @@ export function UnityBridgeConsentDialog() {
     <DialogRoot open>
       <Dialog showCloseButton={false} className="!z-[10000]">
         <div className="p-6 flex flex-col gap-3">
-          <DialogTitle>Allow this Unity operation?</DialogTitle>
-          <DialogDescription>{`The agent wants to run this on "${consent.target}":`}</DialogDescription>
-          <pre className="text-xs bg-bolt-elements-background-depth-3 text-bolt-elements-textPrimary rounded-md p-3 overflow-x-auto whitespace-pre-wrap break-all">
+          <DialogTitle>Allow this Desktop Client Bridge operation?</DialogTitle>
+          <DialogDescription className="break-words">{`The agent wants to run this on "${consent.target}":`}</DialogDescription>
+          {/* A project's path is never cut: it wraps anywhere, and a very long one scrolls with the buttons in view. */}
+          <pre className="text-xs bg-bolt-elements-background-depth-3 text-bolt-elements-textPrimary rounded-md p-3 max-h-[40vh] overflow-auto whitespace-pre-wrap break-all">
             {consent.operation}
           </pre>
           <p className="text-sm text-bolt-elements-textSecondary">

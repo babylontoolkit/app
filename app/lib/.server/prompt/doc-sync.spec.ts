@@ -675,7 +675,7 @@ describe('project SPEC.md workflow', () => {
 });
 
 /**
- * The installer doc's STEP 0 is a BLOCKING "detect the host, clone StarterAssets.git" procedure.
+ * The installer doc's STEP 0 is a BLOCKING "detect the host, clone AppTemplate.git" procedure.
  * This platform mounts the starter before the agent's first turn and has no `git`, so that procedure
  * is not merely useless here — following it would destroy or duplicate the user's project.
  *
@@ -694,7 +694,7 @@ describe('the no-clone override is unconditional', () => {
   );
 
   it('names the cloning procedure it is overriding, so the rule survives a docs rewrite', () => {
-    expect(identity).toMatch(/StarterAssets\.git/);
+    expect(identity).toMatch(/AppTemplate\.git/);
     expect(identity).toMatch(/git.{0,40}(does not exist|NOT available)/is);
   });
 });

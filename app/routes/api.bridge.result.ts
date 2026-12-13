@@ -9,7 +9,14 @@
  * Logout revokes the device and cancels every job it held that never started.
  */
 import { json, type ActionFunctionArgs } from '@remix-run/cloudflare';
-import { BRIDGE_MAX_IMAGE_BASE64, capText, type BridgeJobEvent, type BridgeResultPayload } from '~/lib/bridge/protocol';
+import {
+  BRIDGE_MAX_IMAGE_BASE64,
+  capText,
+  isBridgeImageMimeType,
+  type BridgeJobEvent,
+  type BridgeResultPayload,
+} from '~/lib/bridge/protocol';
+import { isProjectReference } from '~/lib/bridge/validate';
 import { requireBridgeDevice } from '~/lib/.server/bridge/auth';
 import { deliverBridgeEvent, dropDevice } from '~/lib/.server/bridge/relay';
 import { settleDropped } from '~/lib/.server/bridge/service';
@@ -48,14 +55,20 @@ function toEvent(raw: unknown): BridgeJobEvent | null {
       if (
         image &&
         typeof image.base64 === 'string' &&
-        image.mimeType === 'image/png' &&
+        isBridgeImageMimeType(image.mimeType) &&
         image.base64.length <= BRIDGE_MAX_IMAGE_BASE64
       ) {
-        payload.image = { base64: image.base64, mimeType: 'image/png' };
+        // PNG from a Unity capture; PNG or JPEG from an Unreal Editor tool (unreal-engine-control T6/T7).
+        payload.image = { base64: image.base64, mimeType: image.mimeType };
       }
 
       if (typeof result.exitCode === 'number' && Number.isFinite(result.exitCode)) {
         payload.exitCode = result.exitCode;
+      }
+
+      // The name of the project the job opened or created; anything that cannot be one is dropped.
+      if (isProjectReference(result.project)) {
+        payload.project = result.project;
       }
 
       return { jobId, type: 'final', result: payload };

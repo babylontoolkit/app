@@ -8,12 +8,11 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { runFolderGate, type FolderGateDeps } from './workspace-gate';
-import type { FolderGateRequest } from './folder-gate';
+import type { FolderGateRequest, WorkspaceIntent } from './folder-gate';
 import type { LocalProjectState } from './status';
 
 function harness(initial: LocalProjectState, over: Partial<FolderGateDeps> = {}) {
   let state = initial;
-  let skipped = false;
 
   const listeners = new Set<() => void>();
   const opened: FolderGateRequest[] = [];
@@ -30,11 +29,6 @@ function harness(initial: LocalProjectState, over: Partial<FolderGateDeps> = {})
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    readSkipped: () => skipped,
-    rememberSkipped: () => {
-      skipped = true;
-    },
-    required: true,
     ceilingMs: 8_000,
     setTimer: (run) => {
       const handle = nextTimer++;
@@ -64,7 +58,6 @@ function harness(initial: LocalProjectState, over: Partial<FolderGateDeps> = {})
     fireCeiling() {
       [...timers.values()].forEach((run) => run());
     },
-    wasSkipped: () => skipped,
   };
 }
 
@@ -80,12 +73,26 @@ describe('runFolderGate — holding a workspace until the folder is answered', (
     expect(h.opened).toHaveLength(0);
   });
 
-  it.each([
-    ['a browser that cannot pick a folder', { kind: 'unavailable' } as LocalProjectState],
-    ['a signed-out visitor', { kind: 'signed-out' } as LocalProjectState],
-  ])('proceeds for %s', async (_label, state) => {
-    const gate = runFolderGate('open', harness(state).deps);
+  it('proceeds for a signed-out visitor', async () => {
+    const gate = runFolderGate('open', harness({ kind: 'signed-out' }).deps);
     await expect(gate.outcome).resolves.toBe('proceed');
+  });
+
+  it('never opens a workspace in a browser that cannot pick a folder: it explains, and going back cancels', async () => {
+    const h = harness({ kind: 'unavailable' });
+    const gate = runFolderGate('create', h.deps);
+    const settled = vi.fn();
+    void gate.outcome.then(settled);
+
+    await flush();
+    h.fireCeiling();
+    await flush();
+
+    expect(h.opened.at(-1)).toMatchObject({ gate: 'unsupported', intent: 'create' });
+    expect(settled).not.toHaveBeenCalled();
+
+    gate.cancel();
+    await expect(gate.outcome).resolves.toBe('cancelled');
   });
 
   it('opens the panel and waits — carrying the intent the door asked with', async () => {
@@ -97,7 +104,7 @@ describe('runFolderGate — holding a workspace until the folder is answered', (
     await flush();
 
     expect(h.opened).toHaveLength(1);
-    expect(h.opened[0]).toMatchObject({ gate: 'choose', intent: 'open', required: true });
+    expect(h.opened[0]).toMatchObject({ gate: 'choose', intent: 'open' });
     expect(settled).not.toHaveBeenCalled();
   });
 
@@ -138,44 +145,39 @@ describe('runFolderGate — holding a workspace until the folder is answered', (
     expect(h.closed).toHaveBeenCalledTimes(1);
   });
 
-  describe('not now', () => {
-    it('records the skip and proceeds when the folder is not required', async () => {
-      const h = harness({ kind: 'unset' }, { required: false });
-      const gate = runFolderGate('create', h.deps);
-      await flush();
-
-      gate.skip();
-
-      await expect(gate.outcome).resolves.toBe('proceed');
-      expect(h.wasSkipped()).toBe(true);
-    });
-
-    /* 🔴 The decision is the only thing that may conclude "no folder needed" — skip just re-asks it. */
-    it('CONTROL: does nothing while the folder is required', async () => {
-      const h = harness({ kind: 'unset' });
-      const gate = runFolderGate('create', h.deps);
-      const settled = vi.fn();
-      void gate.outcome.then(settled);
-      await flush();
-
-      gate.skip();
-      await flush();
-
-      expect(settled).not.toHaveBeenCalled();
-      expect(h.closed).not.toHaveBeenCalled();
-    });
-  });
-
   describe('an account we cannot read yet', () => {
-    it('covers with the checking panel, then PROCEEDS at the ceiling — never cancels', async () => {
+    it.each<WorkspaceIntent>(['create', 'open', 'import', 'remix'])(
+      '%s: the time limit never lets it through, and Cancel is the way out',
+      async (intent) => {
+        const h = harness({ kind: 'unknown' });
+        const gate = runFolderGate(intent, h.deps);
+        const settled = vi.fn();
+        void gate.outcome.then(settled);
+        await flush();
+
+        expect(h.opened[0]).toMatchObject({ gate: 'checking' });
+
+        h.fireCeiling();
+        await flush();
+
+        expect(h.opened.at(-1)).toMatchObject({ gate: 'no-answer', intent });
+        expect(settled).not.toHaveBeenCalled();
+
+        gate.cancel();
+        await expect(gate.outcome).resolves.toBe('cancelled');
+      },
+    );
+
+    it('an answer after the time limit still asks for the folder, and opening it goes on', async () => {
       const h = harness({ kind: 'unknown' });
       const gate = runFolderGate('open', h.deps);
       await flush();
-
-      expect(h.opened[0]).toMatchObject({ gate: 'checking' });
-
       h.fireCeiling();
 
+      h.setState({ kind: 'needs-permission', folderName: 'Projects' });
+      expect(h.opened.at(-1)).toMatchObject({ gate: 'reconnect' });
+
+      h.setState({ kind: 'connected', folderName: 'Projects' });
       await expect(gate.outcome).resolves.toBe('proceed');
     });
 

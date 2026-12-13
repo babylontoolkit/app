@@ -2,8 +2,8 @@
  * The Admin tab (SPEC §4.10).
  *
  * A thin dashboard over the admin routes: the usage/cost report (which DIAGNOSES spend — cache hit
- * rate, failure rate, wasted-output tokens, per-model cost), the gallery curation queue (approve/reject
- * — nothing is public until an admin acts), and the abuse-report queue (unpublish/dismiss).
+ * rate, failure rate, wasted-output tokens, per-model cost), and the published games (gallery reviews, reports
+ * and removal, `PublishedGamesSection`).
  *
  * The routes themselves are the security boundary (`requireAdmin`, session `isAdmin`); this component
  * just renders what they return and shows "admins only" if they refuse. It never assumes the caller is
@@ -12,8 +12,8 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'react-toastify';
 import { MarketPricesSection } from './MarketPricesSection';
-import { AssetLibrarySection } from './AssetLibrarySection';
 import { ManagedAgentRow } from './ManagedAgentRow';
+import { PublishedGamesSection } from './PublishedGamesSection';
 
 interface UsageReport {
   generations: number;
@@ -63,6 +63,14 @@ interface VmReport {
   topUsers: Array<{ userId: string; vmHours: number; sandboxes: number; running: number }>;
 }
 
+/** The `/api/admin/usage` `webcontainer` field — `admin/webcontainer-report.ts`'s shape, verbatim (T3). */
+interface WebContainerSessionReport {
+  daily: Array<{ day: string; sessions: number }>;
+  monthly: Array<{ month: string; sessions: number }>;
+  topUsers: Array<{ userId: string; sessions: number }>;
+  total: number;
+}
+
 /**
  * The `/api/admin/usage` `sandboxStatus` field — `sandbox/provider-status.ts`'s shape, verbatim.
  * CodeSandbox has NO credit-balance endpoint (verified 2026-07-29); these are the provider's own live
@@ -87,36 +95,37 @@ interface SandboxStatus {
   fleetCount: number | null;
   reason: string | null;
 }
-interface Submission {
-  projectId: string;
-  shareId: string;
-
-  /** The public URL, minted server-side from `SHARE_DOMAIN`. Never built here. */
-  url?: string;
-  title: string;
-  description?: string;
-}
-interface Report {
-  id: string;
-  projectId: string;
-  shareId: string;
-  reason?: string;
-  createdAt: string;
-}
 interface TemplatePin {
   sha: string;
   ref: string;
   pinnedAt: string;
-  pinnedBy: 'auto' | 'promote' | 'rollback';
+
+  /** `local-folder` = loaded from a starter folder on disk by `scripts/load-starter-snapshot.ts`. */
+  pinnedBy: 'auto' | 'promote' | 'rollback' | 'local-folder';
   fileCount: number;
 }
-interface TemplateState {
+
+/** One game platform's starter pin — a row of the Starter templates panel. */
+interface PlatformTemplateState {
+  platform: string;
+  label: string;
   repo: string;
-  pinningEnabled: boolean;
   pin: TemplatePin | null;
   snapshots: Array<{ sha: string; size: number; storedAt?: string; active: boolean }>;
-  storage: string;
 }
+
+/** The `/api/admin/template?all=1` payload: one pin per game platform. */
+interface TemplateState {
+  pinningEnabled: boolean;
+  storage: string;
+  platforms: PlatformTemplateState[];
+}
+
+/** What a pin's provenance adds after its date, so an unreviewed pin is never mistaken for a promoted one. */
+const PIN_PROVENANCE_NOTE: Partial<Record<TemplatePin['pinnedBy'], string>> = {
+  auto: ' · auto (never reviewed)',
+  'local-folder': ' · loaded from a local folder',
+};
 
 /**
  * Whether the three **remote-VM provider** sections are shown (hide-don't-delete, §4.1a):
@@ -212,8 +221,6 @@ export function AdminTab() {
   const [refunds, setRefunds] = useState<RefundReport | null>(null);
   const [refundsHaveMore, setRefundsHaveMore] = useState(false);
   const [refundRows, setRefundRows] = useState<RefundReport['rows']>([]);
-  const [submissions, setSubmissions] = useState<Submission[]>([]);
-  const [reports, setReports] = useState<Report[]>([]);
   const [template, setTemplate] = useState<TemplateState | null>(null);
   const [sandboxTemplate, setSandboxTemplate] = useState<SandboxTemplateState | null>(null);
   const [prompt, setPrompt] = useState<PromptState | null>(null);
@@ -227,6 +234,9 @@ export function AdminTab() {
   const [vm, setVm] = useState<VmReport | null>(null);
   const [vmLoaded, setVmLoaded] = useState(false);
   const [sandboxStatus, setSandboxStatus] = useState<SandboxStatus | null>(null);
+
+  /** Like `vm`, `null` once loaded means the session store could not be read — shown as unavailable. */
+  const [webcontainerSessions, setWebcontainerSessions] = useState<WebContainerSessionReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [syncCount, setSyncCount] = useState(0);
 
@@ -250,11 +260,13 @@ export function AdminTab() {
           providerBalance?: ProviderBalance;
           vm?: VmReport | null;
           sandboxStatus?: SandboxStatus | null;
+          webcontainer?: WebContainerSessionReport | null;
         };
         setReport(payload.report);
         setProviderBalance(payload.providerBalance ?? null);
         setVm(payload.vm ?? null);
         setSandboxStatus(payload.sandboxStatus ?? null);
+        setWebcontainerSessions(payload.webcontainer ?? null);
         setVmLoaded(true);
       })
       .catch(() => undefined);
@@ -275,17 +287,7 @@ export function AdminTab() {
       })
       .catch(() => undefined);
 
-    fetch('/api/admin/gallery')
-      .then((r) => (r.ok ? r.json() : { submissions: [] }))
-      .then((data) => setSubmissions((data as { submissions: Submission[] }).submissions ?? []))
-      .catch(() => undefined);
-
-    fetch('/api/admin/reports')
-      .then((r) => (r.ok ? r.json() : { reports: [] }))
-      .then((data) => setReports((data as { reports: Report[] }).reports ?? []))
-      .catch(() => undefined);
-
-    fetch('/api/admin/template')
+    fetch('/api/admin/template?all=1')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => data && setTemplate(data as TemplateState))
       .catch(() => undefined);
@@ -330,17 +332,20 @@ export function AdminTab() {
   };
 
   /**
-   * Promotion and rollback both re-point what EVERY new project mounts (§4.4), so they confirm first —
-   * this is the one control on this tab whose blast radius is every future user, not one game.
+   * Promotion and rollback both re-point what EVERY new project on that game platform mounts (§4.4),
+   * so they confirm first — the blast radius is every future user of the platform, not one game.
    */
-  const moveTemplatePin = async (body: { action: 'promote'; ref?: string } | { action: 'rollback'; sha: string }) => {
+  const moveTemplatePin = async (
+    platform: string,
+    body: { action: 'promote'; ref?: string } | { action: 'rollback'; sha: string },
+  ) => {
     setBusy(true);
 
     try {
       const r = await fetch('/api/admin/template', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, platform }),
       });
       const data = (await r.json()) as { ok?: boolean; pin?: TemplatePin; message?: string };
 
@@ -462,32 +467,6 @@ export function AdminTab() {
       load();
     } finally {
       setBusy(false);
-    }
-  };
-
-  const curate = async (projectId: string, decision: 'approve' | 'reject') => {
-    const r = await fetch('/api/admin/gallery', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ projectId, decision }),
-    });
-
-    if (r.ok) {
-      toast.success(decision === 'approve' ? 'Featured in the gallery.' : 'Rejected.');
-      setSubmissions((s) => s.filter((x) => x.projectId !== projectId));
-    }
-  };
-
-  const resolve = async (report: Report, action: 'unpublish' | 'dismiss') => {
-    const r = await fetch('/api/admin/reports', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: report.id, projectId: report.projectId, action }),
-    });
-
-    if (r.ok) {
-      toast.success(action === 'unpublish' ? 'Game unpublished.' : 'Report dismissed.');
-      setReports((rs) => rs.filter((x) => x.id !== report.id));
     }
   };
 
@@ -656,6 +635,13 @@ export function AdminTab() {
           </>
         )}
       </section>
+
+      {/*
+       * WebContainer sessions (webcontainers-all-templates T3). StackBlitz licenses WebContainers per
+       * session, so a WebContainer build counts one per project opened per boot; these are the totals
+       * the licence is reckoned against. Admin-only — no user-facing screen shows the count.
+       */}
+      <WebContainerSessionsPanel loaded={vmLoaded} report={webcontainerSessions} />
 
       {/*
        * Sandbox VM time (plan T12). The launch decision was to BAKE VM compute into the margin rather
@@ -904,96 +890,7 @@ export function AdminTab() {
         )}
       </section>
 
-      <section>
-        <h3 className="text-sm font-semibold text-bolt-elements-textPrimary">Gallery submissions</h3>
-        {submissions.length === 0 ? (
-          <div className="mt-2 text-sm text-bolt-elements-textSecondary">Nothing awaiting review.</div>
-        ) : (
-          <div className="mt-2 flex flex-col gap-2">
-            {submissions.map((s) => (
-              <div
-                key={s.projectId}
-                className="flex items-center gap-2 px-3 py-2 rounded-md border border-bolt-elements-borderColor"
-              >
-                <div className="flex-1 min-w-0">
-                  <div className="text-sm text-bolt-elements-textPrimary truncate">{s.title}</div>
-                  {s.description && (
-                    <div className="text-xs text-bolt-elements-textSecondary truncate">{s.description}</div>
-                  )}
-                </div>
-                {/* `url` is server-minted (`api.admin.gallery`) — a curator previews the real public URL. */}
-                <a
-                  className="i-ph:play text-bolt-elements-textSecondary"
-                  href={s.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  title="Preview"
-                />
-                <button
-                  className="text-xs px-2 py-1 rounded bg-green-500/10 text-green-600 dark:text-green-400"
-                  onClick={() => curate(s.projectId, 'approve')}
-                >
-                  Approve
-                </button>
-                <button
-                  className="text-xs px-2 py-1 rounded bg-red-500/10 text-red-500"
-                  onClick={() => curate(s.projectId, 'reject')}
-                >
-                  Reject
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section>
-        <h3 className="text-sm font-semibold text-bolt-elements-textPrimary">Reported games</h3>
-        {reports.length === 0 ? (
-          <div className="mt-2 text-sm text-bolt-elements-textSecondary">No open reports.</div>
-        ) : (
-          <div className="mt-2 flex flex-col gap-2">
-            {reports.map((rep) => (
-              <div
-                key={rep.id}
-                className="flex items-center gap-2 px-3 py-2 rounded-md border border-bolt-elements-borderColor"
-              >
-                <div className="flex-1 min-w-0">
-                  <div className="text-sm text-bolt-elements-textPrimary truncate">
-                    {rep.reason || '(no reason given)'}
-                  </div>
-                  <div className="text-xs text-bolt-elements-textTertiary">{rep.shareId}</div>
-                </div>
-                {/*
-                 * The PLATFORM route, not a minted share URL: a report carries only a share id (it is
-                 * filed anonymously against `play_reports`), and resolving each one to a project just to
-                 * pretty up an admin link is a lookup per row for no benefit. `/app/:id` 301s to the
-                 * canonical address in production, so this lands in the right place either way.
-                 */}
-                <a
-                  className="i-ph:play text-bolt-elements-textSecondary"
-                  href={`/app/${rep.shareId}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  title="View"
-                />
-                <button
-                  className="text-xs px-2 py-1 rounded bg-red-500/10 text-red-500"
-                  onClick={() => resolve(rep, 'unpublish')}
-                >
-                  Unpublish
-                </button>
-                <button
-                  className="text-xs px-2 py-1 rounded bg-bolt-elements-background-depth-3 text-bolt-elements-textSecondary"
-                  onClick={() => resolve(rep, 'dismiss')}
-                >
-                  Dismiss
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+      <PublishedGamesSection />
 
       {/*
        * Agent properties (§4.3, §4.11). The supply chain to the MODEL: whatever is live here is the
@@ -1045,18 +942,18 @@ export function AdminTab() {
       </section>
 
       {/*
-       * Template pin (§4.4). This is the supply chain: whatever is pinned here is the code every new
-       * project starts from. Promotion is the ONLY way a push to the starter repo reaches users, and
+       * Template pins (§4.4), one per game platform. This is the supply chain: whatever is pinned here
+       * is the code every new project on that platform starts from. Promotion is the ONLY way a push to the starter repo reaches users, and
        * rollback is the way back — so both the current pin and its provenance are shown, never implied.
        */}
       <section>
-        <h3 className="text-sm font-semibold text-bolt-elements-textPrimary">Starter template</h3>
+        <h3 className="text-sm font-semibold text-bolt-elements-textPrimary">Starter templates</h3>
         {!template ? (
           <div className="mt-2 text-sm text-bolt-elements-textSecondary">Loading…</div>
         ) : (
-          <div className="mt-2 flex flex-col gap-2">
+          <div className="mt-2 flex flex-col gap-4">
             <div className="text-xs text-bolt-elements-textTertiary">
-              {template.repo} · snapshots in {template.storage}
+              One starter per game platform · snapshots in {template.storage}
             </div>
 
             {!template.pinningEnabled && (
@@ -1065,64 +962,80 @@ export function AdminTab() {
               </div>
             )}
 
-            <div className="flex items-center gap-2 px-3 py-2 rounded-md border border-bolt-elements-borderColor">
-              <div className="flex-1 min-w-0">
-                {template.pin ? (
-                  <>
-                    <div className="text-sm text-bolt-elements-textPrimary truncate">
-                      {template.pin.ref} · {template.pin.sha.slice(0, 8)} · {template.pin.fileCount} files
-                    </div>
-                    <div className="text-xs text-bolt-elements-textTertiary">
-                      pinned {new Date(template.pin.pinnedAt).toLocaleString()}
-                      {template.pin.pinnedBy === 'auto' && ' · auto (never reviewed)'}
-                    </div>
-                  </>
-                ) : (
-                  <div className="text-sm text-bolt-elements-textSecondary">
-                    No pin yet — the next new project fetches live and pins the result.
-                  </div>
-                )}
-              </div>
-              <button
-                className="text-xs px-2 py-1 rounded bg-bolt-elements-background-depth-3 text-bolt-elements-textSecondary disabled:opacity-50"
-                disabled={busy}
-                onClick={() => {
-                  if (confirm('Promote the latest starter commit? Every new project will mount it.')) {
-                    void moveTemplatePin({ action: 'promote' });
-                  }
-                }}
+            {template.platforms.map((platformPin) => (
+              <div
+                key={platformPin.platform}
+                className="flex flex-col gap-2"
+                data-template-platform={platformPin.platform}
               >
-                Promote
-              </button>
-            </div>
+                <div className="text-xs font-medium text-bolt-elements-textSecondary">
+                  {platformPin.label} <span className="text-bolt-elements-textTertiary">· {platformPin.repo}</span>
+                </div>
 
-            {template.snapshots
-              .filter((s) => !s.active)
-              .map((snap) => (
-                <div
-                  key={snap.sha}
-                  className="flex items-center gap-2 px-3 py-2 rounded-md border border-bolt-elements-borderColor"
-                >
+                <div className="flex items-center gap-2 px-3 py-2 rounded-md border border-bolt-elements-borderColor">
                   <div className="flex-1 min-w-0">
-                    <div className="text-sm text-bolt-elements-textPrimary truncate">{snap.sha.slice(0, 8)}</div>
-                    <div className="text-xs text-bolt-elements-textTertiary">
-                      {snap.storedAt ? new Date(snap.storedAt).toLocaleString() : 'stored'} ·{' '}
-                      {Math.round(snap.size / 1024)}KB
-                    </div>
+                    {platformPin.pin ? (
+                      <>
+                        <div className="text-sm text-bolt-elements-textPrimary truncate">
+                          {platformPin.pin.ref} · {platformPin.pin.sha.slice(0, 8)} · {platformPin.pin.fileCount} files
+                        </div>
+                        <div className="text-xs text-bolt-elements-textTertiary">
+                          pinned {new Date(platformPin.pin.pinnedAt).toLocaleString()}
+                          {PIN_PROVENANCE_NOTE[platformPin.pin.pinnedBy] ?? ''}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="text-sm text-bolt-elements-textSecondary">
+                        No pin yet — the next new {platformPin.label} project fetches live and pins the result.
+                      </div>
+                    )}
                   </div>
                   <button
-                    className="text-xs px-2 py-1 rounded bg-red-500/10 text-red-500 disabled:opacity-50"
+                    className="text-xs px-2 py-1 rounded bg-bolt-elements-background-depth-3 text-bolt-elements-textSecondary disabled:opacity-50"
                     disabled={busy}
                     onClick={() => {
-                      if (confirm(`Roll new projects back to ${snap.sha.slice(0, 8)}?`)) {
-                        void moveTemplatePin({ action: 'rollback', sha: snap.sha });
+                      if (
+                        confirm(
+                          `Promote the latest ${platformPin.repo} commit? Every new ${platformPin.label} project will mount it.`,
+                        )
+                      ) {
+                        void moveTemplatePin(platformPin.platform, { action: 'promote' });
                       }
                     }}
                   >
-                    Roll back
+                    Promote
                   </button>
                 </div>
-              ))}
+
+                {platformPin.snapshots
+                  .filter((s) => !s.active)
+                  .map((snap) => (
+                    <div
+                      key={snap.sha}
+                      className="flex items-center gap-2 px-3 py-2 rounded-md border border-bolt-elements-borderColor"
+                    >
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sm text-bolt-elements-textPrimary truncate">{snap.sha.slice(0, 8)}</div>
+                        <div className="text-xs text-bolt-elements-textTertiary">
+                          {snap.storedAt ? new Date(snap.storedAt).toLocaleString() : 'stored'} ·{' '}
+                          {Math.round(snap.size / 1024)}KB
+                        </div>
+                      </div>
+                      <button
+                        className="text-xs px-2 py-1 rounded bg-red-500/10 text-red-500 disabled:opacity-50"
+                        disabled={busy}
+                        onClick={() => {
+                          if (confirm(`Roll new ${platformPin.label} projects back to ${snap.sha.slice(0, 8)}?`)) {
+                            void moveTemplatePin(platformPin.platform, { action: 'rollback', sha: snap.sha });
+                          }
+                        }}
+                      >
+                        Roll back
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            ))}
           </div>
         )}
       </section>
@@ -1229,16 +1142,95 @@ export function AdminTab() {
       )}
 
       {/*
-       * Asset library (§4.4d). The Synty prototype manifest the model is told about — versioned +
-       * promoted here from the master at repo.babylontoolkit.com, never fetched at generation time.
-       */}
-      <AssetLibrarySection />
-
-      {/*
        * Marketplace prices (§4.6). The platform's cost basis — what we believe KIE charges for LLM
        * tokens and media generation. Versioned + promoted here; the env price vars are retired.
        */}
       <MarketPricesSection />
+    </div>
+  );
+}
+
+/**
+ * The "WebContainer sessions" panel: headline totals, then a per-day and a per-month table side by side.
+ *
+ * @param props.loaded - Whether `/api/admin/usage` has answered yet.
+ * @param props.report - The report, or `null` when the session store could not be read.
+ */
+function WebContainerSessionsPanel({ loaded, report }: { loaded: boolean; report: WebContainerSessionReport | null }) {
+  const today = report?.daily[report.daily.length - 1];
+  const thisMonth = report?.monthly[report.monthly.length - 1];
+
+  return (
+    <section>
+      <h3 className="text-sm font-semibold text-bolt-elements-textPrimary">WebContainer sessions</h3>
+      {!loaded ? (
+        <div className="mt-2 text-sm text-bolt-elements-textSecondary">Loading…</div>
+      ) : !report ? (
+        <div className="mt-2 px-3 py-2 rounded-md border border-bolt-elements-borderColor text-sm text-bolt-elements-textSecondary">
+          <span className="text-bolt-elements-textPrimary font-medium">Unavailable</span> — the session store could not
+          be read. Usage and cost above are unaffected.
+        </div>
+      ) : (
+        <>
+          <div className="mt-2 grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <Stat label="Today" value={(today?.sessions ?? 0).toLocaleString()} />
+            <Stat label="This month" value={(thisMonth?.sessions ?? 0).toLocaleString()} />
+            <Stat label="Last 12 months" value={report.total.toLocaleString()} />
+          </div>
+          <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <SessionTable
+              caption="Per day (UTC, last 31 days)"
+              rows={[...report.daily].reverse().map((row) => ({ label: row.day, sessions: row.sessions }))}
+            />
+            <SessionTable
+              caption="Per month (UTC, last 12 months)"
+              rows={[...report.monthly].reverse().map((row) => ({ label: row.month, sessions: row.sessions }))}
+            />
+          </div>
+          {report.topUsers.length > 0 && (
+            <div className="mt-3 text-xs text-bolt-elements-textSecondary">
+              {report.topUsers.map((user) => (
+                <div key={user.userId} className="flex justify-between py-0.5">
+                  <span className="font-mono">{user.userId}</span>
+                  <span>
+                    {user.sessions.toLocaleString()} session{user.sessions === 1 ? '' : 's'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          {report.total === 0 && (
+            <div className="mt-2 text-xs text-bolt-elements-textTertiary">
+              No WebContainer sessions recorded yet. Sessions are counted only on a WebContainer build, one per project
+              opened.
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+/**
+ * One bucket table of the WebContainer panel, newest bucket first, scrolling past a dozen rows.
+ *
+ * @param props.caption - What the buckets are.
+ * @param props.rows - One row per bucket.
+ */
+function SessionTable({ caption, rows }: { caption: string; rows: Array<{ label: string; sessions: number }> }) {
+  return (
+    <div className="rounded-md border border-bolt-elements-borderColor px-3 py-2">
+      <div className="text-xs text-bolt-elements-textTertiary">{caption}</div>
+      <div className="mt-1 max-h-64 overflow-y-auto text-xs text-bolt-elements-textSecondary">
+        {rows.map((row) => (
+          <div key={row.label} className="flex justify-between py-0.5">
+            <span className="font-mono">{row.label}</span>
+            <span className={row.sessions > 0 ? 'text-bolt-elements-textPrimary' : undefined}>
+              {row.sessions.toLocaleString()}
+            </span>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

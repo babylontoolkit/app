@@ -1,8 +1,9 @@
 import React from 'react';
 
 /*
- * Domain-appropriate starter prompts. This platform builds Babylon Toolkit 3D web games only (SPEC
- * §2.3 removes generic-website example prompts), so every example seeds a game the registry can match.
+ * Domain-appropriate starter prompts. This platform builds 3D web games on the project's game platform
+ * (BabylonJS by default, or ThreeJS, Unreal Engine or Unity Engine — SPEC §2.3 removes generic-website example
+ * prompts), so every example seeds a game the registry can match.
  */
 const EXAMPLE_PROMPTS = [
   { text: 'Make me a mario kart racer clone complete with drifting mechanics' },

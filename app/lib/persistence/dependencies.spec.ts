@@ -154,6 +154,12 @@ describe('devScriptFromManifest', () => {
     expect(devScriptFromManifest('{"scripts":{"start":"serve","dev":"vite"}}')).toBe('dev');
   });
 
+  /** A folder the user brings in may only know how to serve its finished build. */
+  it('falls back to "preview" last', () => {
+    expect(devScriptFromManifest('{"scripts":{"build":"vite build","preview":"vite preview"}}')).toBe('preview');
+    expect(devScriptFromManifest('{"scripts":{"preview":"vite preview","start":"vite"}}')).toBe('start');
+  });
+
   it('is undefined when there is no dev/start script — nothing to run', () => {
     expect(devScriptFromManifest('{"scripts":{"build":"vite build"}}')).toBeUndefined();
   });

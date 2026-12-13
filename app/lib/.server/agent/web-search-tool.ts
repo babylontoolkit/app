@@ -15,6 +15,9 @@
  * never spend we cannot bill. Unmetered mode is unchanged: a failed debit warns and the search runs free.
  * A free backend (DuckDuckGo/SearXNG) never bills. Nothing here throws into the tool.
  *
+ * 🔴 The words searched for are the user's: never put them in a ledger note or a log line (§4.5.4d). The ledger
+ * cannot be edited afterwards.
+ *
  * A thin, NON-THROWING wrapper: a bad query or a backend hiccup is a recoverable tool_result string,
  * never a thrown error that kills the paid generation (the `tools.ts` lesson — validate in `execute`).
  */
@@ -60,7 +63,6 @@ async function searchToll(billing: SearchBillingContext): Promise<number> {
  * debit could not land under ENFORCED billing — the caller must then not call the vendor. Never throws.
  */
 async function debitSearch(
-  query: string,
   billing: SearchBillingContext,
 ): Promise<{ credits: number; refused?: undefined } | { refused: string; credits?: undefined }> {
   let credits = 0;
@@ -76,7 +78,7 @@ async function debitSearch(
       userId: billing.userId,
       delta: -credits,
       reason: 'search',
-      note: `web_search: ${query.slice(0, 120)}`,
+      note: 'web_search',
     });
 
     return { credits };
@@ -110,13 +112,13 @@ function billingEnforced(context: unknown): boolean {
 }
 
 /** Return a prepaid toll after a DEFINITE vendor failure. Never throws; a refund that does not land alerts. */
-async function refundSearch(query: string, credits: number, reason: string, billing: SearchBillingContext) {
+async function refundSearch(credits: number, reason: string, billing: SearchBillingContext) {
   try {
     await getLedger(billing.context).append({
       userId: billing.userId,
       delta: credits,
       reason: 'refund',
-      note: `web_search refund: ${reason.slice(0, 80)} — ${query.slice(0, 80)}`,
+      note: `web_search refund: ${reason.slice(0, 80)}`,
     });
   } catch (error) {
     logger.error(`web_search refund of ${credits} credits did not land: ${(error as Error)?.message}`);
@@ -159,7 +161,7 @@ export function createWebSearchTool(billing?: SearchBillingContext) {
         let credits = 0;
 
         if (billed) {
-          const debit = await debitSearch(query, billed);
+          const debit = await debitSearch(billed);
 
           if (debit.refused !== undefined) {
             return 'Web search is unavailable right now (the search could not be billed). Continue without it, or ask the user to paste a relevant URL.';
@@ -171,18 +173,18 @@ export function createWebSearchTool(billing?: SearchBillingContext) {
         const outcome = await webSearch(query, limit ?? DEFAULT_SEARCH_LIMIT, provider);
 
         if (!outcome.ok) {
-          logger.warn(`web_search(${query}) failed: ${outcome.error}`);
+          logger.warn(`web_search failed: ${outcome.error}`);
 
           /* A definite failure refunds the toll; a timeout keeps it (the vendor may have served it). */
           if (billed && credits > 0 && !outcome.maybeCharged) {
-            await refundSearch(query, credits, outcome.error, billed);
+            await refundSearch(credits, outcome.error, billed);
           }
 
           return `Web search failed: ${outcome.error}. You can try rephrasing the query, or ask the user to paste a relevant URL.`;
         }
 
         if (credits > 0) {
-          logger.info(`web_search(${query}) billed ${credits} credits (${outcome.provider})`);
+          logger.info(`web_search billed ${credits} credits (${outcome.provider})`);
         }
 
         if (outcome.results.length === 0) {

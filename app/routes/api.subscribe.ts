@@ -12,7 +12,7 @@
 import { json, type ActionFunctionArgs } from '@remix-run/cloudflare';
 import { requireVerifiedUser } from '~/lib/.server/supabase/auth';
 import { createSubscriptionCheckout } from '~/lib/.server/billing/stripe';
-import { env } from '~/lib/.server/env';
+import { appUrlForRequest } from '~/lib/.server/platform-urls';
 import { errorResponse } from '~/lib/.server/http';
 
 export async function action({ request, context }: ActionFunctionArgs) {
@@ -20,7 +20,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
     const user = await requireVerifiedUser(request, context);
     const body = await request.json<{ planId: string }>();
 
-    const appUrl = env(context, 'APP_URL') || new URL(request.url).origin;
+    const appUrl = appUrlForRequest(request, context);
 
     const { url } = await createSubscriptionCheckout({
       // Server-asserted, and copied onto the SUBSCRIPTION so every future renewal still knows whose it is.

@@ -3,9 +3,9 @@
  *
  * A published project is addressed two ways, and `SHARE_DOMAIN` decides which:
  *
- * - **unset (local dev)** — `http://localhost:5173/app/<shareId>`, bytes out of `.data/storage`. One
+ * - **none (local dev)** — `http://localhost:5173/app/<shareId>`, bytes out of `.data/storage`. One
  *   machine, no S3, no DNS. This is not a degraded mode; it is the right answer for a single developer.
- * - **set (deployed)** — `https://arcade-racer-k7m2p9qx4nrt.codewrx.app`, bytes out of the S3 bucket.
+ * - **set, or the production default (deployed)** — `https://arcade-racer-k7m2p9qx4nrt.codewrx.app`, bytes out of the S3 bucket.
  *
  * Three rules this module owns:
  *
@@ -14,7 +14,7 @@
  *    a separate REGISTRABLE domain from the app's, so the game cannot reach app cookies — and because
  *    every project gets its OWN label under it, one published game cannot read another's `localStorage`
  *    or `IndexedDB` either, which a single flat play origin could not offer. Local dev is explicitly
- *    NOT the security boundary (documented, asserted in tests) — production MUST set `SHARE_DOMAIN`.
+ *    NOT the security boundary (documented, asserted in tests) — production always has a share domain.
  * 2. **The URL is minted here or nowhere.** `shareUrl` is the only constructor of a share link, because
  *    the client provably cannot build one (see its doc comment).
  * 3. **Path safety.** The request path is attacker-controlled. `buildContentKey` re-derives the object
@@ -22,7 +22,9 @@
  *    the share's prefix and read another project's private snapshot.
  */
 import { buildPrefix } from './publish';
+import { DEFAULT_SHARE_DOMAIN } from '~/config/brand';
 import { env, NotConfiguredError } from '~/lib/.server/env';
+import { configuredAppUrl, isProductionServer } from '~/lib/.server/platform-urls';
 import {
   normalizeShareDomain,
   shareHostLabel,
@@ -125,7 +127,8 @@ export interface PlayOrigin {
 /**
  * The wildcard base a published project's vanity host hangs off — `codewrx.app` — or `undefined`.
  *
- * 🔴 **THIS ONE VALUE IS THE WHOLE DEV/PROD SPLIT, AND THAT IS DELIBERATE.** Unset means "one machine,
+ * 🔴 **THIS ONE VALUE IS THE WHOLE DEV/PROD SPLIT, AND THAT IS DELIBERATE.** A production server with
+ * nothing set uses `DEFAULT_SHARE_DOMAIN`; `undefined` is only ever development. It means "one machine,
  * no S3, everything under `.data/storage`" and every share URL is the same-origin `/app/<shareId>` the
  * local server already serves. Set means "deployed": builds live in the bucket and a share is reachable
  * at `<slug>-<shareId>.<domain>`. Making it one question keeps the branch OUT of every UI component —
@@ -148,7 +151,9 @@ export function resolveShareDomain(context?: unknown): string | undefined {
     );
   }
 
-  return normalizeShareDomain(env(context, 'SHARE_DOMAIN'));
+  const configured = normalizeShareDomain(env(context, 'SHARE_DOMAIN'));
+
+  return configured ?? (isProductionServer(context) ? DEFAULT_SHARE_DOMAIN : undefined);
 }
 
 /**
@@ -185,25 +190,44 @@ export function resolvePlayOrigin(context?: unknown): PlayOrigin {
 }
 
 /**
- * FAIL CLOSED in production without a separate share domain (§5).
+ * FAIL CLOSED in production when the share domain is not separate from the app's (§5).
  *
  * Serving a shared build same-origin lets the user's game JavaScript read the app session cookie and
  * every `localStorage` key we own. Local dev accepts that (it is explicitly not the security boundary,
  * documented above and asserted in tests); PRODUCTION must not. Mirrors `assertNotLocalInProduction`:
- * rather than a config comment nobody reads, the share PATH refuses to serve until `SHARE_DOMAIN` names
- * a genuinely separate registrable domain. It is a TARGETED refusal — only `/app` is affected, not the
+ * rather than a config comment nobody reads, the share PATH refuses to serve while the app's address and
+ * the share domain overlap (`APP_URL=https://app.example.com` with `SHARE_DOMAIN=example.com`). It is a TARGETED refusal — only `/app` is affected, not the
  * whole app — because a same-origin game is a cross-site hole, not a mere misconfiguration.
  *
  * `false` → do not serve; return the refusal. `true` → isolated (prod) or local dev.
  */
 export function isPlayServableInProduction(context?: unknown): boolean {
-  const isProduction = (env(context, 'NODE_ENV') ?? process.env.NODE_ENV) === 'production';
-
-  if (!isProduction) {
+  if (!isProductionServer(context)) {
     return true;
   }
 
-  return resolvePlayOrigin(context).isolated;
+  const domain = resolveShareDomain(context);
+
+  return domain !== undefined && !isAppOnShareDomain(domain, context);
+}
+
+/**
+ * Whether the app itself is addressed on the share domain, or the share domain sits under the app's.
+ * Either way a published game could reach the app's cookies, so nothing may be served.
+ */
+function isAppOnShareDomain(shareDomain: string, context?: unknown): boolean {
+  let appHostname: string;
+
+  try {
+    appHostname = new URL(configuredAppUrl(context) ?? '').hostname.toLowerCase();
+  } catch {
+    // An app address we cannot read is one we cannot prove separate.
+    return true;
+  }
+
+  return (
+    appHostname === shareDomain || appHostname.endsWith(`.${shareDomain}`) || shareDomain.endsWith(`.${appHostname}`)
+  );
 }
 
 /**

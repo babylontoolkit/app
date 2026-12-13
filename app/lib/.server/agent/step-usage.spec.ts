@@ -240,11 +240,20 @@ describe('accumulateStepUsage — cached tokens are never billed twice', () => {
     expect(totals.cacheCreationTokens).toBe(0);
 
     /*
-     * Priced through the real formula against the real baked KIE row (input 0.56, output 3.36, cached
+     * Priced through the real formula against KIE's last quoted row (input 0.56, output 3.36, cached
      * input 0.056 per MTok). Both numbers are LITERALS captured from the live turn — re-deriving them
      * from the rate row here would be re-running the function under test and would agree with any bug.
      */
-    const rates = KIE_MODEL_RATES['gpt-5-6-terra'];
+    // KIE's last quoted gpt-5-6-terra row (the row left the baked list 2026-12-11, Claude-only list).
+    const rates = llmRatesFromList({
+      schemaVersion: 1,
+      capturedAt: '2026-08-04',
+      source: 'fixture',
+      llm: {
+        'gpt-5-6-terra': { inputPerMTok: 0.56, outputPerMTok: 3.36, cachedInputPerMTok: 0.056, cacheWritePerMTok: 0.7 },
+      },
+      media: {},
+    })['gpt-5-6-terra'];
     expect(rates.inputPerMTok).toBe(0.56);
     expect(rates.cacheReadPerMTok).toBe(0.056);
 

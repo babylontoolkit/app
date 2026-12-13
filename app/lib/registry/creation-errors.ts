@@ -193,6 +193,17 @@ export function describeSandboxBootFailure(
   };
 }
 
+/** The project's own folder could not be written. The folder is the project's only home, so nothing is created. */
+export function describeFolderFailure(error: unknown): CreationFailure {
+  const raw = error instanceof Error ? error.message : String(error);
+
+  return {
+    message: 'No project was created, because it could not be saved in your projects folder on this computer.',
+    detail: raw || 'the folder could not be written, without a message',
+    isRetryable: true,
+  };
+}
+
 export function describeMountFailure(error: unknown): CreationFailure {
   const raw = error instanceof Error ? error.message : String(error);
 

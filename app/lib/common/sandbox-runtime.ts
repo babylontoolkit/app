@@ -32,39 +32,35 @@ export const SANDBOX_PROVIDER_IDS: readonly SandboxProviderId[] = ['nodepod', 'w
 export const DEFAULT_SANDBOX_PROVIDER: SandboxProviderId = 'nodepod';
 
 /**
- * Which providers this build may actually select. **Nodepod only, since 2026-07-31.**
+ * Which providers this build may actually select: **Nodepod and WebContainer, since 2026-12-11.**
  *
  * 🔴 **A DISABLED PROVIDER CANNOT BE CHOSEN BY CONFIGURATION — ONLY BY EDITING THIS LINE.** That is
  * the entire point of the list existing separately from {@link SANDBOX_PROVIDER_IDS}: `.env` files,
  * Docker build args, SSM parameters and CI variables are all things that can be set by accident, by a
  * stale copy of a deploy script, or by a machine that has been configured for a different build. None
- * of them may start a WebContainer.
+ * of them may start a runtime this list does not name.
  *
- * Two reasons, and the first is not a cost question:
+ *   - **WebContainer is a licensed production runtime** (owner decision 2026-12-11, reversing the
+ *     2026-07-31 wall). StackBlitz licenses it commercially (`spec/licensing.md`); a production image
+ *     built with `VITE_SANDBOX_PROVIDER=webcontainer` carries the licence's client ID
+ *     (`VITE_WEBCONTAINER_CLIENT_ID`, DEPLOY.md "WebContainer build profile"). Nodepod stays the
+ *     default, so an unset variable still never selects it.
+ *   - **CodeSandbox stays disabled.** It bills per VM-hour, so a build that reaches it starts spending
+ *     on someone's card. Its code stays in the tree, complete and tested (hide-don't-delete); its
+ *     module is never even evaluated on another build, because `connectProvider` imports dynamically.
  *
- *   - **WebContainers is proprietary and commercially licensed** (`spec/licensing.md`). Running it on
- *     a paid platform without a StackBlitz agreement is a licence violation, and it would not announce
- *     itself — the runtime works perfectly, which is exactly why it must be impossible to reach by
- *     accident rather than merely non-default. A default is a preference; this is a wall.
- *   - **CodeSandbox bills per VM-hour.** A build that reaches it starts spending on someone's card.
+ * ## To enable CodeSandbox for debugging
  *
- * The code for both stays in the tree, complete and tested — this is hide-don't-delete, and the seam
- * is the reason a dormant provider costs nothing to keep. Neither module is even *evaluated* on a
- * Nodepod build (both branches of `connectProvider` are dynamic imports), so a disabled provider is
- * not a download, not a boot, and not a WASM fetch.
- *
- * ## To re-enable one for debugging
- *
- *   1. add its id here (e.g. `['nodepod', 'webcontainer']`);
+ *   1. add its id here;
  *   2. update `sandbox-runtime.spec.ts`, which pins this list — CI fails otherwise, deliberately, so
- *      that turning a paid or licensed runtime back on is a reviewed change and never a stray commit;
- *   3. build with `VITE_SANDBOX_PROVIDER=<id>` (it is a BUILD-time switch — see DEPLOY.md);
- *   4. **put it back.** For WebContainer, do not ship the result.
+ *      that turning a paid runtime on is a reviewed change and never a stray commit;
+ *   3. build with `VITE_SANDBOX_PROVIDER=codesandbox` (it is a BUILD-time switch — see DEPLOY.md);
+ *   4. **put it back.**
  *
  * ⚠️ Step 1 alone is not enough and that is intentional. An operator with shell access on a running
- * container still cannot enable either runtime, because the client bundle chose at build time.
+ * container still cannot change the runtime, because the client bundle chose at build time.
  */
-export const ENABLED_SANDBOX_PROVIDERS: readonly SandboxProviderId[] = ['nodepod'];
+export const ENABLED_SANDBOX_PROVIDERS: readonly SandboxProviderId[] = ['nodepod', 'webcontainer'];
 
 /**
  * May this build select the given provider?
@@ -92,7 +88,7 @@ export interface SandboxProviderTraits {
    * project on top of a full one (MEASURED live on the CodeSandbox swap).
    *
    * ⚠️ Must be a member of `SANDBOX_ROOTS` (`~/lib/common/sandbox-paths.ts`), which recognises the
-   * roots of OTHER providers too — a working copy outlives the provider that wrote it. Pinned by
+   * roots of OTHER providers too — a checkpoint outlives the provider that wrote it. Pinned by
    * `sandbox-runtime.spec.ts` rather than left to the comment.
    */
   readonly workdir: string;
@@ -121,6 +117,18 @@ export interface SandboxProviderTraits {
    * (SPEC §4.4, corrected 2026-07-31 against the shipped wasm).
    */
   readonly needsCrossOriginIsolation: boolean;
+
+  /**
+   * Can the App Builder page load a project file from the preview as an `<img>`/`<video>`/`<audio>`?
+   *
+   * Nodepod serves its preview from the App Builder's own origin through the App Builder's own service
+   * worker, and a CodeSandbox preview is a real server, so a plain element works. A WebContainer
+   * preview is served by StackBlitz's service worker, which answers only documents FRAMED on the
+   * preview host: an element in the App Builder page goes past it to StackBlitz's network and gets a
+   * 404 (measured live 2026-12-11 — `<img>`, `crossOrigin` and `fetch` all failed; an `<iframe>` on the
+   * same URL loaded the 343×361 PNG). `false` means "frame the file, never embed it".
+   */
+  readonly previewServesSubresources: boolean;
 }
 
 export const SANDBOX_PROVIDER_TRAITS: Record<SandboxProviderId, SandboxProviderTraits> = {
@@ -135,6 +143,7 @@ export const SANDBOX_PROVIDER_TRAITS: Record<SandboxProviderId, SandboxProviderT
     outlivesSession: false,
     requiresProject: false,
     needsCrossOriginIsolation: true,
+    previewServesSubresources: true,
   },
 
   /* Tab-local WASM VM; SharedArrayBuffer is what makes the runtime exist at all. */
@@ -143,6 +152,7 @@ export const SANDBOX_PROVIDER_TRAITS: Record<SandboxProviderId, SandboxProviderT
     outlivesSession: false,
     requiresProject: false,
     needsCrossOriginIsolation: true,
+    previewServesSubresources: false,
   },
 
   /* A server microVM: it holds the files on a remote disk, it IS the project, and it needs no SAB. */
@@ -151,6 +161,7 @@ export const SANDBOX_PROVIDER_TRAITS: Record<SandboxProviderId, SandboxProviderT
     outlivesSession: true,
     requiresProject: true,
     needsCrossOriginIsolation: false,
+    previewServesSubresources: true,
   },
 };
 

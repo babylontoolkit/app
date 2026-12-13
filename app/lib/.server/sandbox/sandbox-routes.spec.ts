@@ -134,8 +134,8 @@ beforeEach(async () => {
   projects = new FsProjectStore(tmp);
   setProjectStore(projects);
 
-  mine = await projects.create({ userId: USER.id, name: 'Mine', templateId: 'racing' });
-  theirs = await projects.create({ userId: 'someone-else', name: 'Theirs', templateId: 'racing' });
+  mine = await projects.create({ userId: USER.id, templateId: 'racing' });
+  theirs = await projects.create({ userId: 'someone-else', templateId: 'racing' });
 });
 
 afterEach(async () => {
@@ -274,7 +274,7 @@ describe('create records the sandbox on the project row', () => {
   it('reports a CLEAN resume honestly rather than as a restore', async () => {
     /*
      * `CLEAN` means the hibernation snapshot expired and setup re-ran — the files are template state.
-     * Swallowing it hands the user an empty project with no error (§4.5.4c refills it).
+     * Swallowing it hands the user an empty project with no error (the project's folder refills it, §4.5.4d).
      */
     await projects.update(mine.id, { sandboxId: 'sb-1' });
     service.sandboxExists.mockResolvedValue(true);
@@ -473,9 +473,9 @@ describe('the fork ceiling is enforced on the route, not only in the pure functi
       bootupType: 'FORK',
     }));
 
-    const a = await projects.create({ userId: USER.id, name: 'A', templateId: 'racing' });
-    const b = await projects.create({ userId: USER.id, name: 'B', templateId: 'racing' });
-    const c = await projects.create({ userId: USER.id, name: 'C', templateId: 'racing' });
+    const a = await projects.create({ userId: USER.id, templateId: 'racing' });
+    const b = await projects.create({ userId: USER.id, templateId: 'racing' });
+    const c = await projects.create({ userId: USER.id, templateId: 'racing' });
 
     expect((await session({ projectId: a.id })).status).toBe(200);
     expect((await session({ projectId: b.id })).status).toBe(200);
@@ -505,8 +505,8 @@ describe('the fork ceiling is enforced on the route, not only in the pure functi
 describe('the running-VM cap MAKES ROOM on the route, and never refuses (§11, `vm-cap.ts`)', () => {
   /** Two other projects of this user, already holding running sandboxes of different ages. */
   const twoOtherProjectsRunning = async () => {
-    const older = await projects.create({ userId: USER.id, name: 'Older', templateId: 'racing' });
-    const newer = await projects.create({ userId: USER.id, name: 'Newer', templateId: 'racing' });
+    const older = await projects.create({ userId: USER.id, templateId: 'racing' });
+    const newer = await projects.create({ userId: USER.id, templateId: 'racing' });
 
     await projects.update(older.id, { sandboxId: 'sb-old' });
     await projects.update(newer.id, { sandboxId: 'sb-new' });
@@ -587,9 +587,9 @@ describe('the running-VM cap MAKES ROOM on the route, and never refuses (§11, `
      * stranger's VM is the oldest candidate and sleeps first; without the per-user scoping it enters
      * the candidate set from the project rows and sleeps just the same.
      */
-    const theirsToo = await projects.create({ userId: 'someone-else', name: 'Theirs too', templateId: 'racing' });
-    const mine2 = await projects.create({ userId: USER.id, name: 'Mine 2', templateId: 'racing' });
-    const mine3 = await projects.create({ userId: USER.id, name: 'Mine 3', templateId: 'racing' });
+    const theirsToo = await projects.create({ userId: 'someone-else', templateId: 'racing' });
+    const mine2 = await projects.create({ userId: USER.id, templateId: 'racing' });
+    const mine3 = await projects.create({ userId: USER.id, templateId: 'racing' });
 
     await projects.update(theirsToo.id, { sandboxId: 'sb-theirs' });
     await projects.update(mine2.id, { sandboxId: 'sb-mine-2' });
@@ -699,8 +699,8 @@ describe('every sandbox attempt is recorded, not only the ones that fail (T13)',
     /*
      * The request succeeded and the user got a working sandbox, so the failure windows will never see
      * this. But `CLEAN` means the hibernation snapshot had expired and setup re-ran, so the files are
-     * template state and the project the user is looking at came from the §4.5.4c working copy rather
-     * than from the VM. It is the closest thing this subsystem has to a data-loss signal, and it is
+     * template state and the project the user is looking at came from its folder on their computer
+     * (§4.5.4d), not from the VM. It is the closest thing this subsystem has to a data-loss signal, and it is
      * invisible by construction — exactly the shape of every metric this codebase has watched die
      * reporting zero.
      */
@@ -768,7 +768,7 @@ describe('every sandbox attempt is recorded, not only the ones that fail (T13)',
     vi.stubEnv('CODESANDBOX_MAX_CREATES_PER_HOUR', '1');
     service.createSandboxForProject.mockResolvedValue({ sandboxId: 'sb-1', bootupType: 'FORK' });
 
-    const other = await projects.create({ userId: USER.id, name: 'Other', templateId: 'racing' });
+    const other = await projects.create({ userId: USER.id, templateId: 'racing' });
 
     expect((await session({ projectId: mine.id })).status).toBe(200);
 

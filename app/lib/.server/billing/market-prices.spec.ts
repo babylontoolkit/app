@@ -134,6 +134,7 @@ describe('validation — the promotion wall', () => {
     expect(Object.keys(BAKED_ANTHROPIC_PRICES.llm).sort()).toEqual([
       'claude-fable-5',
       'claude-fable-5-1',
+      'claude-fable-5-2',
       'claude-haiku-4-5',
       'claude-opus-4-8',
       'claude-opus-5',

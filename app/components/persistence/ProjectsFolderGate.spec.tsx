@@ -20,7 +20,6 @@ const noop = async () => {};
 const request = (over: Partial<FolderGateRequest> = {}): FolderGateRequest => ({
   gate: 'choose',
   intent: 'create',
-  required: true,
   state: { kind: 'unset' },
   ...over,
 });
@@ -30,7 +29,6 @@ function draw(over: Partial<FolderGatePanelProps> = {}) {
     request: request(),
     onChoose: noop,
     onReconnect: noop,
-    onSkip: () => {},
     onCancel: () => {},
     ...over,
   };
@@ -43,7 +41,7 @@ const read = (relative: string) => readFileSync(resolve(process.cwd(), relative)
 describe('the projects-folder panel', () => {
   afterEach(cleanup);
 
-  it('choose, required: pick a folder or cancel — and cancel abandons the workspace', () => {
+  it('choose: pick a folder or cancel — and cancel abandons the workspace', () => {
     const onCancel = vi.fn();
     draw({ onCancel });
 
@@ -55,16 +53,28 @@ describe('the projects-folder panel', () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
-  it('choose, not required: Not now is offered instead of Cancel, and opens the workspace anyway', () => {
-    const onSkip = vi.fn();
+  it('unsupported browser: one screen with the browsers that work, the gallery, the account and a way back', () => {
     const onCancel = vi.fn();
-    draw({ request: request({ required: false }), onSkip, onCancel });
+    draw({ request: request({ gate: 'unsupported', state: { kind: 'unavailable' } }), onCancel });
 
-    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Chrome, Edge, Brave or Opera on a computer');
+    expect(screen.getByRole('link', { name: 'Browse the gallery' })).toHaveAttribute('href', '/gallery');
+    expect(screen.getByRole('link', { name: 'Manage your account' })).toHaveAttribute('href', '/dashboard#account');
 
-    expect(onSkip).toHaveBeenCalledTimes(1);
-    expect(onCancel).not.toHaveBeenCalled();
+    // Nothing that would open a folder: the browser could only refuse it.
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('an account that does not answer: Cancel, and nothing that goes on without the folder', () => {
+    const onCancel = vi.fn();
+    draw({ request: request({ gate: 'no-answer', state: { kind: 'unknown' } }), onCancel });
+
+    expect(screen.getByRole('status')).toHaveTextContent('We cannot reach your account yet');
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
   it('reconnect names the folder, and a different folder goes through the same choose action', async () => {
@@ -164,6 +174,26 @@ describe('the gate is tied to the workspace', () => {
     );
     expect(source, 'and must reach the failure surface with a retry').toMatch(
       /error instanceof ProjectsFolderDeclinedError[\s\S]{0,400}reportBootFailure\(\{ message: error.message, retryable: true \}, retry\)/,
+    );
+  });
+
+  it('a project whose folder is not attached is never shown, whatever went wrong', () => {
+    const source = read('app/lib/persistence/useChatHistory.ts');
+
+    expect(source, 'the failure surface, before the arm that shows the page anyway').toMatch(
+      /!failure && !isProjectOnDisk\(pid\)[\s\S]{0,300}reportBootFailure\([\s\S]{0,200}return;\s*\}\s*if \(!failure\)/,
+    );
+    expect(source, 'a mount that ends without a folder fails').toMatch(
+      /await ensureFolderForProject\(pid, .*\);\s*\}\s*if \(!isProjectOnDisk\(pid\)\) \{[\s\S]{0,200}throw new Error/,
+    );
+    expect(source, 'nothing is mounted empty').not.toMatch(/lastMount = \{ source: 'empty' \}/);
+
+    // A chat kept by this browser puts its files back only after the folder is open.
+    const storedChat = source.slice(source.indexOf('if (openable && storedMessages'));
+
+    expect(storedChat.indexOf("requireProjectsFolderForWorkspace('open')")).toBeGreaterThan(-1);
+    expect(storedChat.indexOf("requireProjectsFolderForWorkspace('open')")).toBeLessThan(
+      storedChat.indexOf('await restoreSnapshot('),
     );
   });
 

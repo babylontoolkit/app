@@ -17,13 +17,7 @@ import { atom } from 'nanostores';
 export type BootPhase =
   | { step: 'idle' }
 
-  /*
-   * The `/remix/:shareId` clone, BEFORE the builder exists. Set by the remix route while `/api/remix`
-   * runs and deliberately left standing across its `navigate('/')` — the atom is module-level, so the
-   * builder's `BootScreen` picks up mid-phrase and the user sees ONE continuous surface from "Making
-   * your copy" through "Waking your workspace" instead of a spinner that blinks out and restarts.
-   * The mount path's own phases overwrite it; its `finally` still resets to idle on every exit.
-   */
+  /** The remix page is downloading a game's repository. Its `files` phase follows, while they are written. */
   | { step: 'remixing' }
 
   /** Waiting on the sandbox runtime — VM create/resume + the browser connecting to it. */
@@ -40,7 +34,7 @@ export type BootPhase =
    *
    * The resume-path twin of `creating-settle`, and it exists for the same measured reason one door
    * over: a mount that resolves is not a workspace that has finished filling. Several branches never
-   * write the map at all (no local checkpoint, no working copy, no seed), so the watcher is its only
+   * write the map at all (a project with no folder and no local checkpoint), so the watcher is its only
    * writer — and the boot surface used to come down the moment the mount promise settled, leaving the
    * user watching the file tree assemble itself a file at a time. Everything the splash exists to hide.
    */
@@ -49,8 +43,8 @@ export type BootPhase =
   /**
    * The project's folder on disk is remembered but this session has not been granted access to it
    * (SPEC §4.5.4d). A browser re-grants folder access only inside a user gesture, so the mount holds
-   * here and the boot screen shows a button; "skip" opens the project from its other copies. A resume
-   * phase like the rest — the mount holds `ready` until the user decides.
+   * here and the boot screen shows a button. A resume phase like the rest — the mount holds `ready`
+   * until the folder is open, and nothing opens the project without it.
    */
   | { step: 'disk-permission'; folderName: string }
 
@@ -344,7 +338,7 @@ export function bootPhaseCopy(phase: BootPhase): { title: string; detail: string
     case 'remixing':
       return {
         title: 'Making your copy',
-        detail: 'Cloning this game into your account.',
+        detail: 'Downloading the files from the repository of this game.',
       };
     case 'sandbox':
       return {

@@ -90,8 +90,8 @@ regression hides *inside* the machinery built to catch the last one.
    doc comment, before it ships.
 2. **A degraded capability reports OFF, never ON** (`modelTiersSessionHint` precedent, née `premiumSessionHint`, §4.2a/§4.6.1a — it reports per-rung `available` AND `serveable`, so "you cannot afford it" and "the operator has not configured it" stay distinguishable). Honest
    downgrade beats an advertised feature that hard-fails on use.
-3. **A best-effort step that cannot fail the request must still REPORT** (`remixBlockedReason`
-   precedent, §4.5.4b). Keeping the request successful is right; keeping it *quiet* is the defect.
+3. **A best-effort step that cannot fail the request must still REPORT** to the person it
+   affects. Keeping the request successful is right; keeping it *quiet* is the defect.
 4. **`catch` + log is not handling on a money path.** A swallowed error must refund, retry, or
    surface a reason the caller can render. Exactly two sanctioned swallows: observability itself
    (the monitor never throws — a narration channel must not break what it narrates) and the
@@ -264,7 +264,7 @@ category Stage A removed from the money paths.
    that would have billed ZERO on every production generation forever, and it announced itself only
    in a log line nobody reads. All four now fire `ALERT_SIGNALS.LEDGER_INTEGRITY` at `critical`.
    Pinned in `billing/money-swallow-alert.spec.ts`, **with a control** proving the collector sees
-   traffic at all (the `no-server-storage.spec.ts` lesson: a matcher that silently matches nothing
+   traffic at all (the `no-project-content.spec.ts` lesson: a matcher that silently matches nothing
    reports a clean bill of health forever).
 
 **Two things Stage A deliberately did NOT change**, both flagged for the owner rather than fixed:
@@ -305,7 +305,7 @@ a failed debit, so no debiting path is exempt.) A reason in neither the debit no
 `LedgerReason` is caught on the day it lands. A second describe pins the §"When you add a paid path"
 doc-comment contract: a module that spends credits must cite the spec that governs it.
 
-**Three controls** (the `no-server-storage.spec.ts` lesson): the scan still finds writers/debiters/
+**Three controls** (the `no-project-content.spec.ts` lesson): the scan still finds writers/debiters/
 reasons at all; a comment-only mention does not count; and `props.append(` / `headers.append(` are
 correctly excluded. **Four mutations verified** — a new unguarded debiting file, an unclassified
 reason, a debiter stripped of all loudness, and a blinded scanner all fail it.
@@ -323,7 +323,7 @@ Default-deny, the `outbound-enumerate.spec.ts` shape: every call site that debit
 appear in a justified allow-list with a written reason. A debit path added next month is covered the
 moment it lands. ⚠️ Heed the spend-holes warning: a detector that decides which call sites matter
 reproduces the original bug with a regex — enumerate from the ledger API's callers, not from a
-keyword. Include a CONTROL proving the scanner still matches (`no-server-storage.spec.ts` lesson),
+keyword. Include a CONTROL proving the scanner still matches (`no-project-content.spec.ts` lesson),
 and mutation-verify.
 
 > **Kickoff prompt:** *"Read spec/fail-loud.md, then run Stage B: build money-paths.spec.ts as a

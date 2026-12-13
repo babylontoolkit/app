@@ -828,7 +828,9 @@ describe('the premium model is priceable on every provider', () => {
     stubPremium({ PREMIUM_MODEL: 'gpt-5-6-sol' });
 
     expect(MODEL_RATES['gpt-5-6-sol'], 'control: the gap is real').toBeUndefined();
-    expect(BAKED_MARKET_PRICES.llm['gpt-5-6-sol'], 'control: KIE still carries the row').toBeDefined();
+
+    // KIE's gpt rows were removed 2026-12-11 (Claude-only list); the refusal below never depended on them.
+    expect(BAKED_MARKET_PRICES.llm['gpt-5-6-sol'], 'no non-Claude row is left to borrow').toBeUndefined();
 
     expect(() => getPremiumTier({})).toThrow(/Marketplace price list/);
     expect(providerRates({}).Anthropic).not.toHaveProperty('gpt-5-6-sol');

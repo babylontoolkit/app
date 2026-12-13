@@ -1,6 +1,6 @@
-# DEPLOY.md — Deploying app.babylontoolkit.com to AWS
+# DEPLOY.md — Deploying codewrx.ai to AWS
 
-Step-by-step runbook for deploying the Babylon Toolkit Game Builder (bolt.diy fork) to AWS per spec/hosting.md: **Lightsail Container Service** for the Remix app, **S3 + CloudFront** for snapshots and the isolated play origin, **SSM Parameter Store** for secrets. Written for staging first; prod is the same steps with different names. Commands use AWS CLI v2 (`aws configure` with an admin profile for one-time setup; CI uses a scoped IAM user).
+Step-by-step runbook for deploying the Babylon Toolkit Game Builder (bolt.diy fork) to AWS per spec/hosting.md: **Lightsail Container Service** for the Remix app, **S3** for published games and the platform's own documents, **SSM Parameter Store** for secrets. Written for staging first; prod is the same steps with different names. Commands use AWS CLI v2 (`aws configure` with an admin profile for one-time setup; CI uses a scoped IAM user).
 
 > Verify current AWS pricing/limits before committing budgets — numbers here are ballpark. Region examples use `us-west-2`; pick the region closest to your users and keep everything in it.
 
@@ -16,8 +16,45 @@ Step-by-step runbook for deploying the Babylon Toolkit Game Builder (bolt.diy fo
 - [ ] The fork builds locally: `pnpm install && pnpm run build`
 - [ ] Supabase project created per env (SPEC Appendix A.3) — you'll need URL + keys
 - [ ] Stripe test keys (staging) / live keys (prod, Phase 3)
-- [ ] Domain DNS access for babylontoolkit.com (wherever it's managed today)
-- [ ] A SECOND registrable domain for the play origin (SPEC §5 isolation — a different domain entirely, not a subdomain; e.g., register a cheap `*-play` domain)
+- [ ] Domain DNS access for codewrx.ai and codewrx.games (GoDaddy today)
+- [ ] A SECOND registrable domain for published games (SPEC §5 isolation — a different domain entirely, not a subdomain; e.g., register a cheap `*-play` domain)
+
+---
+
+## 0b. What production stores (changed 2026-12-12)
+
+Projects and chats are **files on the user's computer** (`<their folder>/<project>/`). The server holds no project files, names, chats or uploads, and there is nothing on our side to restore them from. Support must never promise a recovery.
+
+**Postgres (Supabase)**
+
+| What | Tables |
+|---|---|
+| Accounts, credits, purchases, usage per AI request (model, tokens, cost, time; no text) | `auth.users`, `profiles`, `credit_ledger`, `generations`, entitlements |
+| One small record per project and per chat: ids, platform, origin, first-build step numbers, billing. No names, files, messages or repository | `projects`, `chats` |
+| Published games: title, description, optional public repository address, gallery state, size, dates; and the reports about them | `published_games`, `play_reports` |
+| GitHub / GitLab access tokens, encrypted with `GIT_TOKEN_ENCRYPTION_KEY` | `git_tokens` |
+| Desktop agent: paired computers and the list of jobs. A job's output is emptied once the chat has it | `bridge_devices`, `bridge_pairings`, `bridge_jobs` |
+
+**Object storage (one private bucket, `S3_BUCKET`)**
+
+| Prefix | What | User content? |
+|---|---|---|
+| `builds/<shareId>/` | The playable build of each published game | Yes, and it is public by design |
+| `media/tasks/<projectId>/` | One record per image, video or audio render. It holds the prompt until the browser confirms the file is saved | Yes, until delivered |
+| `prompt/`, `skills/`, `templates/`, `sandbox/`, `pricing/` | The platform's own documents, starters and price lists | No |
+
+An undelivered prompt or job output older than 30 days is emptied the next time the user works on that project, and when the project is deleted.
+
+**What changed in the settings**
+
+- `S3_SNAPSHOTS_BUCKET` and `S3_PLAY_BUCKET` are not read by the app. Use `S3_BUCKET` and `S3_REGION`. `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` fall back to the `AWS_*` pair.
+- `WORKING_COPY_MAX_MB`, `REMIX_SEED_MAX_MB` and `PUBLISH_BODY_MAX_MB` are gone. Remove them. The publish limit comes from `BUILD_MAX_MB` (150) alone; `GIT_CLONE_MAX_MB` (256) also limits a repository that is checked for remixing.
+- `GITHUB_API_KEY` is also used to read **public** repositories for remixing, for its higher rate limit. A private repository read with it is refused, so the private starters are never handed out.
+- `SERVER_LOG_FILE`: leave it unset in production. The container's own output is the log.
+- Apply every file in `supabase/migrations/` in order. `0034_published_games.sql` moves the games that are already online to their own table and keeps their links. `0035_projects_hold_no_content.sql` then deletes the old project and chat content for good, and nothing can bring it back. Apply it together with the new build, because neither works without the other. It stops before changing anything if a shared game has no record of its own.
+- Web searches made by an older build left their words in the notes of `credit_ledger`. That table cannot be edited (by trigger), so those rows stay. New rows hold the amount and the reason only.
+
+**An environment that ran an older build** still has objects nothing reads: `working/`, `messages/`, `seeds/` and `assets/`. Delete them after the new build is live. Nothing is deployed yet, so a first deploy has nothing to clean.
 
 ---
 
@@ -28,38 +65,29 @@ Step-by-step runbook for deploying the Babylon Toolkit Game Builder (bolt.diy fo
 Create two identities (Console → IAM):
 
 1. **`btk-ci-deploy` (user, programmatic):** policy allowing Lightsail container push/deploy (`lightsail:PushContainerImage`, `lightsail:CreateContainerServiceDeployment`, `lightsail:GetContainerServices`, `lightsail:GetContainerImages`) — access key goes into GitHub Actions secrets.
-2. **`btk-app-runtime` (user or role, programmatic):** least-privilege policy — `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject`, `s3:ListBucket` on ONLY the two buckets below, plus `ssm:GetParameter`/`GetParameters` on the `/btk/*` parameter path if reading SSM at boot. Its keys become the app's env credentials.
+2. **`btk-app-runtime` (user or role, programmatic):** least-privilege policy — `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject`, `s3:ListBucket` on ONLY the bucket below, plus `ssm:GetParameter`/`GetParameters` on the `/btk/*` parameter path if reading SSM at boot. Its keys become the app's env credentials.
 
 Never use account-root keys anywhere.
 
-### 1.2 S3 buckets (per env)
+### 1.2 S3 bucket (one per env)
 
 ```bash
-aws s3api create-bucket --bucket btk-snapshots-staging --region us-west-2 \
-  --create-bucket-configuration LocationConstraint=us-west-2
-aws s3api create-bucket --bucket btk-play-builds-staging --region us-west-2 \
+aws s3api create-bucket --bucket btk-storage-staging --region us-west-2 \
   --create-bucket-configuration LocationConstraint=us-west-2
 
-# Block ALL public access on BOTH (CloudFront reaches play-builds via OAC, never public):
-aws s3api put-public-access-block --bucket btk-snapshots-staging \
-  --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
-aws s3api put-public-access-block --bucket btk-play-builds-staging \
+# Block ALL public access. Only the app reads this bucket; it serves published games itself.
+aws s3api put-public-access-block --bucket btk-storage-staging \
   --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
 ```
 
-Lifecycle policies (Console or CLI): snapshots — expire superseded snapshots per retention config (start: keep last 20 per project, or 90 days); play-builds — none (deleted programmatically on unpublish).
+No lifecycle policy. The app deletes a game's files when it is taken offline, removed by staff, or its owner's account is deleted. An expiry rule would take games offline that should still play. The name is free; nothing in the app depends on it.
 
-### 1.3 CloudFront play origin (isolated domain)
+### 1.3 Share domain (isolated from the app)
 
-1. Register/choose the separate play domain (e.g., `btkplay.example`). **Do not use a babylontoolkit.com subdomain** — cookie isolation is the whole point.
-2. ACM (in **us-east-1** — CloudFront requires it): request a certificate for `play.<playdomain>` (or apex), validate via DNS.
-3. Create a CloudFront distribution:
-   - Origin: `btk-play-builds-staging.s3.us-west-2.amazonaws.com` with **Origin Access Control (OAC)** — create OAC, then apply the generated bucket policy S3 suggests (allows only this distribution to read).
-   - Alternate domain name: your play host; attach the ACM cert.
-   - Default behavior: GET/HEAD only, cache enabled, compress on.
-   - No default root object (builds live under `/{shareId}/`).
-4. DNS: CNAME/ALIAS the play host → the distribution's `*.cloudfront.net` name.
-5. Response headers policy (recommended): add `X-Frame-Options: SAMEORIGIN` off / CSP as desired for game pages; keep permissive CORS OFF here (games are same-origin to this domain).
+1. The separate share domain is **`codewrx.games`** in production. Give staging a different domain of its own. **Never use a codewrx.ai subdomain** — cookie isolation is the whole point.
+2. Every game has its own address under it (`<name>-<shareId>.<sharedomain>`), so the domain needs wildcard DNS `*.<sharedomain>` → this app, and a wildcard TLS certificate.
+3. Set `SHARE_DOMAIN`. The app reads the host name and serves the build from `builds/<shareId>/`.
+4. CloudFront is optional, for caching later. `spec/hosting.md` has the notes.
 
 ### 1.4 SSM Parameter Store (secrets, per env)
 
@@ -74,10 +102,15 @@ aws ssm put-parameter --name /btk/staging/LICENSE_SERVICE_URL --type String --va
 aws ssm put-parameter --name /btk/staging/LICENSE_SERVICE_SECRET --type SecureString --value '...'
 aws ssm put-parameter --name /btk/staging/SESSION_SECRET --type SecureString --value "$(openssl rand -hex 32)"
 aws ssm put-parameter --name /btk/staging/GITHUB_WEBHOOK_SECRET --type SecureString --value "$(openssl rand -hex 32)"
-aws ssm put-parameter --name /btk/staging/S3_SNAPSHOTS_BUCKET --type String --value 'btk-snapshots-staging'
-aws ssm put-parameter --name /btk/staging/S3_PLAY_BUCKET --type String --value 'btk-play-builds-staging'
-aws ssm put-parameter --name /btk/staging/APP_URL --type String --value 'https://staging.app.babylontoolkit.com'
-aws ssm put-parameter --name /btk/staging/SHARE_DOMAIN --type String --value '<sharedomain>'   # e.g. codewrx.app — wildcard *.<sharedomain> must point here
+# Server-only: read-only "Contents" access to the four private starter repos (codewrxai/*Template), and the
+# rate limit for reading public repos that people remix.
+# Encrypts every stored GitHub / GitLab token. Losing or changing it disconnects every user's account.
+aws ssm put-parameter --name /btk/staging/GIT_TOKEN_ENCRYPTION_KEY --type SecureString --value "$(openssl rand -hex 32)"
+aws ssm put-parameter --name /btk/staging/GITHUB_API_KEY --type SecureString --value "<github token>"
+aws ssm put-parameter --name /btk/staging/S3_BUCKET --type String --value 'btk-storage-staging'
+aws ssm put-parameter --name /btk/staging/S3_REGION --type String --value 'us-west-2'
+aws ssm put-parameter --name /btk/staging/APP_URL --type String --value 'https://staging.codewrx.ai'
+aws ssm put-parameter --name /btk/staging/SHARE_DOMAIN --type String --value '<sharedomain>'   # a staging-only domain, NOT codewrx.games — wildcard *.<sharedomain> must point here
 
 # Sandbox provider (CodeSandbox). The KEY is a platform secret — server-only, never VITE_-prefixed.
 aws ssm put-parameter --name /btk/staging/CODESANDBOX_API_KEY --type SecureString --value 'csb_...'
@@ -142,13 +175,12 @@ aws lightsail get-container-services --service-name btk-builder-staging   # wait
 
 ### 2.2 Build & push the image (first time manually; CI thereafter)
 
-> 🔴 **PRODUCTION RUNS NODEPOD, AND THE OTHER TWO RUNTIMES ARE DISABLED IN CODE** (2026-07-31).
-> `ENABLED_SANDBOX_PROVIDERS` in `app/lib/common/sandbox-runtime.ts` lists `['nodepod']`, so
-> `VITE_SANDBOX_PROVIDER=webcontainer|codesandbox` — build arg, container env, SSM, anywhere — is
-> **refused and logged**, not honoured. WebContainers is proprietary and commercially licensed
-> (`spec/licensing.md`) and CodeSandbox bills per VM-hour; neither may be reachable by a config
-> mistake. Re-enabling one for debugging is a code edit plus the test that pins the list, i.e. a
-> reviewed change and a new image — never an operational action.
+> 🔴 **NODEPOD IS THE DEFAULT; WEBCONTAINER IS A LICENSED BUILD PROFILE; CODESANDBOX IS DISABLED IN CODE.**
+> `ENABLED_SANDBOX_PROVIDERS` in `app/lib/common/sandbox-runtime.ts` lists `['nodepod', 'webcontainer']`
+> (WebContainer enabled 2026-12-11, owner decision). `VITE_SANDBOX_PROVIDER=codesandbox` — build arg,
+> container env, SSM, anywhere — is **refused and logged**, not honoured: CodeSandbox bills per VM-hour
+> and must not be reachable by a config mistake. Enabling it for debugging is a code edit plus the test
+> that pins the list, i.e. a reviewed change and a new image — never an operational action.
 >
 > 🔴 **`VITE_SANDBOX_PROVIDER` is a BUILD ARG, not an environment variable.** Vite inlines
 > `import.meta.env.VITE_SANDBOX_PROVIDER` into the client bundle and `WORK_DIR` is derived from it, so
@@ -159,12 +191,12 @@ aws lightsail get-container-services --service-name btk-builder-staging   # wait
 > which is the safe direction — it needs no credential and no VM, so a typo cannot start spending.
 
 ```bash
-# The production build. Nodepod is the default, so the arg is optional and only documents intent:
+# The default production build (Nodepod). The arg is optional and only documents intent:
 docker build -t btk-builder .
 
-# The two examples below are kept for the day a provider is re-enabled IN CODE. As shipped they
-# produce a Nodepod bundle regardless of the arg:
-#   docker build --build-arg VITE_SANDBOX_PROVIDER=codesandbox -t btk-builder .
+# The licensed WebContainer build profile (see "WebContainer build profile" below):
+#   docker build --build-arg VITE_SANDBOX_PROVIDER=webcontainer \
+#     --build-arg VITE_WEBCONTAINER_CLIENT_ID=<StackBlitz client id> -t btk-builder .
 
 aws lightsail push-container-image \
   --service-name btk-builder-staging \
@@ -188,6 +220,26 @@ aws lightsail push-container-image \
 > lists every root a file map may carry, plus two literals in `Chat.client`). The path strings are not
 > discriminating; the chunk is.
 
+#### WebContainer build profile
+
+A WebContainer image is the same image with two build args; nothing else in the deploy changes.
+
+| What | Value |
+|---|---|
+| Build arg | `VITE_SANDBOX_PROVIDER=webcontainer` (Nodepod stays the default when it is unset) |
+| Licence | `VITE_WEBCONTAINER_CLIENT_ID=<client id>` and, optionally, `VITE_WEBCONTAINER_SCOPE` — from StackBlitz's API console. Public by design (it rides in the headless iframe URL). With it set the app runs `auth.init` once before `WebContainer.boot`; a refused licence shows the named boot failure `licence-rejected`. Unset = an unauthenticated boot, for local development only. |
+| StackBlitz "Allowed sites" | Add every origin that serves the App Builder (e.g. `https://app.<domain>`), or `auth.init` is refused. |
+| Isolation headers | `Cross-Origin-Opener-Policy: same-origin` + `Cross-Origin-Embedder-Policy: require-corp` on every document — already sent by `entry.server.tsx` from the runtime trait (`needsCrossOriginIsolation`), nothing to configure. A proxy or CDN that strips them breaks the boot, and the boot screen says so (`not-isolated`). |
+| Verify | `GET /api/health` → `"sandbox": { "provider": "webcontainer" }`. |
+| Rollback | Deploy the previous image (the runtime is a property of the image, never an env flip). |
+
+> ⚠️ **`@webcontainer/api` stays pinned at bolt.diy's `1.6.1-internal.1`, not the published `1.6.4`**
+> (D7 fallback, MEASURED 2026-12-11). 1.6.4 boots, but it has no `container.internal`, and the provider
+> uses `internal.watchPaths` (the workbench's file watcher) and `internal.textSearch` (project search):
+> on 1.6.4 the files store throws `Cannot read properties of undefined (reading 'watchPaths')` and the
+> file tree never fills. Moving to a published version needs those two rebuilt on public APIs first
+> (`fs.watch`, a walk-and-grep search).
+
 ### 2.3 Deploy
 
 Create `deployment-staging.json` (CI renders this template with SSM values):
@@ -200,7 +252,7 @@ Create `deployment-staging.json` (CI renders this template with SSM values):
       "ports": { "5173": "HTTP" },
       "environment": {
         "NODE_ENV": "production",
-        "APP_URL": "https://staging.app.babylontoolkit.com",
+        "APP_URL": "https://staging.codewrx.ai",
         "SHARE_DOMAIN": "<sharedomain>",
         "ANTHROPIC_API_KEY": "<from SSM>",
         "SUPABASE_URL": "<from SSM>",
@@ -212,11 +264,13 @@ Create `deployment-staging.json` (CI renders this template with SSM values):
         "LICENSE_SERVICE_SECRET": "<from SSM>",
         "SESSION_SECRET": "<from SSM>",
         "GITHUB_WEBHOOK_SECRET": "<from SSM>",
+        "GITHUB_API_KEY": "<from SSM>",
         "AWS_ACCESS_KEY_ID": "<btk-app-runtime key>",
         "AWS_SECRET_ACCESS_KEY": "<btk-app-runtime secret>",
         "AWS_REGION": "us-west-2",
-        "S3_SNAPSHOTS_BUCKET": "btk-snapshots-staging",
-        "S3_PLAY_BUCKET": "btk-play-builds-staging",
+        "S3_BUCKET": "btk-storage-staging",
+        "S3_REGION": "us-west-2",
+        "GIT_TOKEN_ENCRYPTION_KEY": "<from SSM>",
         "BILLING_ENFORCED": "false",
         "CODESANDBOX_API_KEY": "<from SSM>"
       }
@@ -253,15 +307,17 @@ The service gets a URL like `https://btk-builder-staging.xxxx.us-west-2.cs.amazo
 ```bash
 aws lightsail create-certificate \
   --certificate-name btk-staging-cert \
-  --domain-name staging.app.babylontoolkit.com --region us-west-2
+  --domain-name staging.codewrx.ai --region us-west-2
 aws lightsail get-certificates --certificate-name btk-staging-cert
 # → add the returned CNAME validation record at your DNS host; wait for ISSUED
 aws lightsail update-container-service \
   --service-name btk-builder-staging \
-  --public-domain-names '{"btk-staging-cert":["staging.app.babylontoolkit.com"]}'
+  --public-domain-names '{"btk-staging-cert":["staging.codewrx.ai"]}'
 ```
 
-DNS: CNAME `staging.app.babylontoolkit.com` → the Lightsail service hostname. (Prod: same with `app.babylontoolkit.com` / `btk-prod-cert`.)
+DNS: CNAME `staging.codewrx.ai` → the Lightsail service hostname. (Prod: same certificate steps with `codewrx.ai` / `btk-prod-cert`, but `codewrx.ai` is a bare domain and a bare domain cannot have a CNAME. Use a DNS host with alias records at the bare domain, such as a Lightsail DNS zone or Route 53.)
+
+**Defaults:** a production server with no `APP_URL` uses `https://codewrx.ai`, and with no `SHARE_DOMAIN` uses `codewrx.games`. **Staging must set both**, or its links point at production.
 
 **Verify the sandbox runtime after DNS:** load the app on the real domain and confirm a project boots.
 
@@ -277,9 +333,9 @@ DNS: CNAME `staging.app.babylontoolkit.com` → the Lightsail service hostname. 
 
 ## 3. Webhooks & external registrations (per env)
 
-- [ ] **Stripe:** Dashboard → Webhooks → add `https://staging.app.babylontoolkit.com/api/stripe-webhook` (test mode for staging; the route is `api.stripe-webhook` → `/api/stripe-webhook`, NOT `/api/stripe/webhook`) → copy signing secret into SSM → redeploy.
+- [ ] **Stripe:** Dashboard → Webhooks → add `https://staging.codewrx.ai/api/stripe-webhook` (test mode for staging; the route is `api.stripe-webhook` → `/api/stripe-webhook`, NOT `/api/stripe/webhook`) → copy signing secret into SSM → redeploy.
 - [ ] **Supabase Auth:** set Site URL + redirect URLs to the env domain (and OAuth providers' consoles: Google/GitHub redirect URIs).
-- [ ] **GitHub doc-sync webhook (Phase 3):** on `babylontoolkit/agent` and `/skills` repos → `https://.../api/admin/webhooks/github`, secret from SSM, push events only.
+- [ ] **GitHub doc-sync webhook (Phase 3):** on `codewrxai/agent` and `/skills` repos → `https://.../api/admin/webhooks/github`, secret from SSM, push events only.
 - [x] **CodeSandbox commercial terms — CONFIRMED by owner 2026-07-29.** VM credits are pre-purchased
       and the plan covers embedding VM previews and reselling that VM time to users. (Original gate:
       the same `spec/licensing.md` StackBlitz reasoning — the runtime is somebody else's product and
@@ -341,7 +397,7 @@ is a deliberate promotion, not an automatic one.
 - [ ] Error tracking (Sentry-class) DSN in env; verify a test event from staging.
 - [ ] Analytics events flowing from first deploy (SPEC §5A — the funnel history starts now).
 - [ ] Supabase backup schedule verified + one restore drill before Phase 3.
-- [ ] Uptime monitor on `https://staging.app.../healthz` and the play origin.
+- [ ] Uptime monitor on `https://staging.app.../healthz` and one published game.
 
 ---
 
@@ -349,11 +405,11 @@ is a deliberate promotion, not an automatic one.
 
 - [ ] StackBlitz paid plan active + written terms on file (SPEC §6)
 - [ ] Stripe LIVE keys in SSM `/btk/prod/*`; live webhook registered
-- [ ] ToS/Privacy pages live; play-domain isolation verified (cookies from app domain unreadable on play domain)
+- [ ] ToS/Privacy text approved and `brand.legal` filled in (`/terms` and `/privacy` show "Draft" until `effectiveDate` is set); share-domain isolation verified (cookies from the app domain unreadable on the share domain)
 - [ ] `BILLING_ENFORCED=true` decision made; grants configured
 - [ ] Anthropic Console spend caps set for prod key
 - [ ] Prompt + skills seeded in PROD (§4b) — `/healthz` reports `systemPrompt: ok`. The "generate" step below cannot pass without it.
-- [ ] DNS `app.babylontoolkit.com` → prod service; 200 from `/healthz`; full smoke: signup → verify → new project → generate → share → play on play-domain → purchase (live-mode $1 test) → ledger row
+- [ ] DNS `codewrx.ai` → prod service; 200 from `/healthz`; full smoke: signup → verify → choose a projects folder (Chrome, Edge, Brave or Opera) → new project → generate → share → play on the share domain → take it offline → purchase (live-mode $1 test) → ledger row
 
 ---
 

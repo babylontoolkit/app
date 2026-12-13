@@ -300,8 +300,8 @@ describe('the migrations', () => {
 
     expect(columns).not.toContain('current_snapshot_id');
 
-    // What replaced it: a hint that a published game has a remix seed (§4.8), named for what it means.
-    expect(columns).toContain('remix_seed_at');
+    // CONTROL: the query reads the real table.
+    expect(columns).toContain('template_id');
   });
 
   /*
@@ -1421,7 +1421,7 @@ describe('deleting an account (§4.5.1, migration 0017)', () => {
     // The profile already exists — 0001's `on_auth_user_created` trigger made it (§4.5.2).
     expect((await db.query(`select 1 from public.profiles where id = $1`, [USER])).rows).toHaveLength(1);
 
-    await db.query(`insert into public.projects (user_id, name, template_id) values ($1, 'Game', 'racing')`, [USER]);
+    await db.query(`insert into public.projects (user_id, template_id) values ($1, 'racing')`, [USER]);
     await db.query(
       `insert into public.git_tokens (user_id, provider, access_token_encrypted, provider_login)
        values ($1, 'github', 'enc', 'octocat')`,

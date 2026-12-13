@@ -121,7 +121,7 @@ describe('classifyWatchEvent', () => {
    * 🔴 THE REGRESSION THIS FILE EXISTS FOR. This mapping used to answer `update_directory` for
    * `rename`, on the stated grounds of refusing to guess. `FilesStore.#processEventBuffer` has no
    * case for that type, so every event fell through its switch: 54 files on disk and an EMPTY file
-   * map, a blank workbench tree, a partial model context, and a working copy refused as empty —
+   * map, a blank workbench tree, a partial model context, and a saved copy refused as empty —
    * with nothing thrown. Observed live 2026-07-31.
    *
    * Every event must therefore land on a type `FilesStore` actually handles. Asserted as a set
@@ -638,7 +638,7 @@ describe('globToRegExp / isSearchCandidate', () => {
     const options = { includes: ['**/*.*'], excludes };
 
     expect(isSearchCandidate('src/scripts/RacerMode.ts', options)).toBe(true);
-    expect(isSearchCandidate('node_modules/three/build/three.js', options)).toBe(false);
+    expect(isSearchCandidate('node_modules/three/build/ThreeJS', options)).toBe(false);
     expect(isSearchCandidate('package-lock.json', options)).toBe(false);
     expect(isSearchCandidate('pnpm-lock.lock', options)).toBe(false);
     expect(isSearchCandidate('dist/assets/index.js', options)).toBe(false);

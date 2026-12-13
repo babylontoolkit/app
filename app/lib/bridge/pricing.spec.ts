@@ -52,6 +52,12 @@ describe('bridge long-operation classification', () => {
     expect(isLongOperation(blender(600))).toBe(true);
   });
 
+  it('blender.setup install/update are long; status is not', () => {
+    expect(isLongOperation({ kind: 'blender.setup', action: 'install' })).toBe(true);
+    expect(isLongOperation({ kind: 'blender.setup', action: 'update' })).toBe(true);
+    expect(isLongOperation({ kind: 'blender.setup', action: 'status' })).toBe(false);
+  });
+
   it('unity.project open/create are long; list is not', () => {
     expect(isLongOperation({ kind: 'unity.project', action: 'open', name: 'A' })).toBe(true);
     expect(isLongOperation({ kind: 'unity.project', action: 'create', name: 'A' })).toBe(true);

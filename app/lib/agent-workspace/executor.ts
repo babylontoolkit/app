@@ -27,6 +27,7 @@ import {
   PLAY_SCENE_DEADLINE_MS,
   PLAY_SCENE_POLL_MS,
   PREVIEW_NAV_READY_MS,
+  PREVIEW_RECOVERY_WAIT_MS,
   RUN_OUTPUT_TAIL_CHARS,
   TYPECHECK_TIMEOUT_MS,
   WORKSPACE_RUN_TIMEOUT_MS,
@@ -42,11 +43,14 @@ import {
   notifyPreviewReloading,
   readPreviewErrors,
 } from '~/lib/preview/bridge';
+import { LEGACY_GAME_PLATFORM, isGamePlatformId, platformOrDefault } from '~/lib/registry/platforms';
 import { isAllowedShellCommand } from '~/lib/runtime/shell-allowlist';
 import { sandbox } from '~/lib/sandbox';
 import { requestPreviewReload } from '~/lib/stores/preview-reload';
 import { beginWorkspaceCheck, endWorkspaceCheck } from './check-window';
+import { recoverPreviewNow, withPackageCommand } from '~/lib/persistence/dev-server-recovery';
 import { workbenchStore } from '~/lib/stores/workbench';
+import type { GamePlatformId } from '~/types/game-registry';
 
 /**
  * `npm uninstall` is NOT in the shell allow-list (`isAllowedShellCommand` permits only `npm install`
@@ -56,7 +60,7 @@ export const RUN_REFUSED_SENTENCE =
   'That command is not allowed. Allowed: npm install <pkg>, npm run <script> (not dev or preview).';
 
 export const NO_PREVIEW_SENTENCE =
-  'The preview is not running yet; the platform is restarting it — call check_game again in a moment.';
+  'The preview could not be started, so the game was not checked. Do not call check_game again now: ask the user to press Ctrl+C in the terminal and run npm run dev there, then check the game.';
 
 /** The conventional "timed out" exit status (coreutils `timeout`). */
 export const TIMEOUT_EXIT_CODE = 124;
@@ -194,12 +198,12 @@ export async function runCommand(command: string, timeoutMs: number): Promise<Wo
   for (const segment of segments) {
     const argv = segment.split(/\s+/);
 
-    if (INSTALL_SUBCOMMANDS.has(argv[1] ?? '')) {
-      installed = true;
-    }
+    const changesPackages = INSTALL_SUBCOMMANDS.has(argv[1] ?? '');
+    installed ||= changesPackages;
 
     const remaining = Math.max(0, deadline - Date.now());
-    const result = await runSegment(argv, remaining);
+    const run = () => runSegment(argv, remaining);
+    const result = await (changesPackages ? withPackageCommand(run) : run());
 
     output += `$ ${segment}\n${result.output}${result.output.endsWith('\n') || !result.output ? '' : '\n'}`;
     exitCode = result.exitCode;
@@ -271,6 +275,50 @@ export async function navigatePreview(path: string, navState?: Record<string, un
   }
 
   throw new Error(`The preview did not come back after navigating to ${path}.`);
+}
+
+/**
+ * Start a stopped preview again and wait for its page to answer.
+ * @returns True when the preview is back; false when it was not stopped, or did not come back in time.
+ */
+async function recoverPreview(): Promise<boolean> {
+  if (!recoverPreviewNow()) {
+    return false;
+  }
+
+  const deadline = Date.now() + PREVIEW_RECOVERY_WAIT_MS;
+
+  while (Date.now() < deadline) {
+    await sleep(NAV_POLL_MS);
+
+    if (isPreviewBridgeReady()) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Load the game's landing page, starting the preview again first when its server stopped on the way.
+ * @returns When the page load that worked began, so only its own errors are read.
+ */
+async function openHomePage(): Promise<number> {
+  const startedAt = Date.now();
+
+  try {
+    await navigatePreview('/');
+    return startedAt;
+  } catch (error) {
+    if (!(await recoverPreview())) {
+      throw error;
+    }
+  }
+
+  const restartedAt = Date.now();
+  await navigatePreview('/');
+
+  return restartedAt;
 }
 
 /**
@@ -544,17 +592,212 @@ const SCENE_PROBE = `(async () => {
   return { hasScene: !!s, meshes: s?.meshes?.length ?? 0, ready: s?.isReady?.() ?? false };
 })()`;
 
-type SceneProbe = { hasScene?: boolean; meshes?: number; ready?: boolean };
+/**
+ * The ThreeJS probe, run inside the preview document. Development builds of ThreeTemplate expose the
+ * live renderer as `window.GameManager.DebugState` once the game mode has started
+ * (`src/three/globals.ts` `SetDebugState`). `WebGLRenderer` counts its drawn frames in `info.render.frame`.
+ * `WebGPURenderer`, which the starter uses, has no such field and counts its renders in `info.render.calls`
+ * (on `WebGLRenderer` that field only covers the last frame, so it is read second). With no DebugState (a
+ * build that does not set it), a game canvas with a real size is the fallback evidence.
+ */
+const THREE_PROBE = `(() => {
+  const state = window.GameManager?.DebugState ?? null;
+  if (state && state.renderer) {
+    const counters = state.renderer.info?.render;
+    const frames = Number(counters?.frame ?? counters?.calls ?? 0);
+    let meshes = 0;
+    state.scene?.traverse?.((node) => { if (node.isMesh) { meshes++; } });
+    return { hasScene: frames > 0, meshes, ready: frames > 0, source: 'debug-state' };
+  }
+  const canvas = document.querySelector('canvas');
+  const drawn = !!canvas && canvas.width > 0 && canvas.height > 0;
+  return { hasScene: drawn, meshes: 0, ready: drawn, source: drawn ? 'canvas' : 'none' };
+})()`;
 
 /**
- * Poll `/play` for the game's scene (T9 fix loop). Returns as soon as a scene with meshes exists and
- * the minimum settle has passed, otherwise the last probe at the deadline.
+ * The Unreal Engine / Unity Engine probe, run inside the preview document. The game plays in the viewer's
+ * iframe (`iframe.game-frame`); the bridge is connected once the game sent `bridge:ready` and the host
+ * answered (`GameManager.EventBus.IsConnected`, read from the exact `globals.ts` module URL the page
+ * loaded — the `SCENE_PROBE` rule). A same-origin frame (the dev mock game) is read directly; a
+ * cross-origin one counts as loaded when the page recorded its navigation.
+ */
+const FRAME_PROBE = `(async () => {
+  const frame = document.querySelector('iframe.game-frame') ?? document.querySelector('iframe');
+  if (!frame) { return { frame: 'missing', connected: false, src: '' }; }
+  const src = frame.src || '';
+  const entries = performance.getEntriesByType('resource');
+  let frameState = 'unconfirmed';
+  try {
+    const doc = frame.contentDocument;
+    if (doc) {
+      frameState = doc.readyState === 'complete' && doc.URL !== 'about:blank' ? 'loaded' : 'loading';
+    } else if (entries.some((e) => e.initiatorType === 'iframe' && e.name === src && e.responseEnd > 0)) {
+      frameState = 'loaded';
+    }
+  } catch { frameState = 'unconfirmed'; }
+  let connected = false;
+  const globalsUrl = entries.map((e) => e.name).find((n) => n.includes('/src/unreal/globals.') || n.includes('/src/unity/globals.'));
+  if (globalsUrl) {
+    const manager = (await import(globalsUrl)).default;
+    connected = manager?.EventBus?.IsConnected === true;
+  }
+  return { frame: frameState, connected, src };
+})()`;
+
+/**
+ * Read inside the Unreal Engine / Unity Engine landing page: the scene URL of the first listed scene
+ * (`src/config/scenes.ts` `SCENES[0]` through its own `sceneUrlOf`) — what the Home page's first scene
+ * button opens, so a check with no `sceneUrl` plays what a player would.
+ */
+const FIRST_SCENE_URL_PROBE = `(async () => {
+  const url = performance.getEntriesByType('resource').map((e) => e.name).find((n) => n.includes('/src/config/scenes.'));
+  if (!url) { return null; }
+  const scenes = await import(url);
+  const first = scenes.SCENES?.[0];
+  return first && typeof scenes.sceneUrlOf === 'function' ? scenes.sceneUrlOf(first) : null;
+})()`;
+
+/**
+ * How long a loaded game frame may stay silent before the check treats it as the template's no-bridge
+ * fallback: the viewer's own 4-second `bridge:ready` wait (`DEFAULT_READY_TIMEOUT_MILLISECONDS`) plus
+ * time for the frame's document to load first.
+ */
+export const FRAME_BRIDGE_WAIT_MS = 6_000;
+
+/** What a `/play` probe reports, before it is turned into the check result. */
+type SceneProbe = { hasScene?: boolean; meshes?: number; ready?: boolean; note?: string; error?: string };
+
+/** The raw answer of {@link FRAME_PROBE}. */
+export interface FrameProbeAnswer {
+  /** `loaded`, `loading`, `missing` (no game frame on the page) or `unconfirmed` (a cross-origin frame with no recorded load). */
+  frame?: string;
+
+  /** True once the game sent `bridge:ready` and was answered. */
+  connected?: boolean;
+
+  /** The frame's scene URL. */
+  src?: string;
+}
+
+/** The fix the template's no-bridge warning names, per frame platform. */
+const NO_BRIDGE_FIX: Record<'unreal' | 'unity', string> = {
+  unreal: 'package the export with the UnrealToolkit plugin to connect it',
+  unity: 'build the player with the com.codewrx.webmessagebus package to connect it',
+};
+
+/**
+ * Turn an Unreal Engine / Unity Engine frame probe into the check's evidence (pure; exported for the spec).
+ *
+ * Passing means the game frame runs: either the bridge connected (`bridge:ready` seen), or the frame
+ * loaded and stayed silent past the template's wait — the no-bridge fallback, reported as a note that
+ * does not fail the check. Anything else is a failure that names `VITE_SCENE_BASE_URL`, the one setting
+ * that points the frame at the game.
+ * @param answer - The probe's raw answer, or null when there was none.
+ * @param gamePlatform - `unreal` or `unity`.
+ * @param elapsedMs - Milliseconds since `/play` was entered.
+ * @returns The probe in check-result terms; `error` is set only on a failure.
+ */
+export function interpretFrameProbe(
+  answer: FrameProbeAnswer | null,
+  gamePlatform: 'unreal' | 'unity',
+  elapsedMs: number,
+): SceneProbe {
+  const label = platformOrDefault(gamePlatform).label;
+
+  if (answer?.connected === true) {
+    return { hasScene: true, meshes: 0, ready: true };
+  }
+
+  if (answer?.frame === 'missing') {
+    return {
+      hasScene: false,
+      meshes: 0,
+      ready: false,
+      error:
+        `No ${label} game frame was shown on /play — the scene URL was empty. Pass sceneUrl, or list a scene in ` +
+        'src/config/scenes.ts (VITE_SCENE_LIST) with VITE_SCENE_BASE_URL set in .env.',
+    };
+  }
+
+  if (answer?.frame === 'loaded' && elapsedMs >= FRAME_BRIDGE_WAIT_MS) {
+    return {
+      hasScene: true,
+      meshes: 0,
+      ready: false,
+      note:
+        `The ${label} game runs without its message bridge: no bridge:ready arrived, so the viewer used its ` +
+        `no-bridge fallback — ${NO_BRIDGE_FIX[gamePlatform]}. Messages to and from the game will not arrive.`,
+    };
+  }
+
+  const where = answer?.src ? ` (${answer.src})` : '';
+
+  return {
+    hasScene: false,
+    meshes: 0,
+    ready: false,
+    error:
+      `The ${label} game frame did not load${where}. Check VITE_SCENE_BASE_URL in .env: it must point at the ` +
+      'served index.html (leave it unset to play the mock game), and that host must answer with the isolation headers.',
+  };
+}
+
+/** One platform's way of reading `/play`: what to evaluate, how to read it, and when to stop polling. */
+interface PlayProbe {
+  /** The expression evaluated inside the preview document. */
+  expression: string;
+
+  /** Turn the raw answer into check evidence; `elapsedMs` counts from entering `/play`. */
+  read(answer: unknown, elapsedMs: number): SceneProbe | null;
+
+  /** True when the evidence is final, so the poll may stop once the minimum settle has passed. */
+  isSettled(probe: SceneProbe, elapsedMs: number): boolean;
+}
+
+/**
+ * The `/play` probe for a game platform: today's Babylon scene check, the ThreeJS renderer check, or
+ * the Unreal Engine / Unity Engine game-frame check.
+ * @param gamePlatform - The project's game platform.
+ * @returns The probe the poll runs.
+ */
+export function playProbeFor(gamePlatform: GamePlatformId): PlayProbe {
+  switch (gamePlatform) {
+    case 'threejs':
+      return {
+        expression: THREE_PROBE,
+        read: (answer) => (answer ?? null) as SceneProbe | null,
+        isSettled: (probe) => probe.hasScene === true && probe.ready === true,
+      };
+    case 'unreal':
+    case 'unity':
+      return {
+        expression: FRAME_PROBE,
+        read: (answer, elapsedMs) =>
+          interpretFrameProbe((answer ?? null) as FrameProbeAnswer | null, gamePlatform, elapsedMs),
+        isSettled: (probe, elapsedMs) =>
+          probe.ready === true || (probe.hasScene === true && elapsedMs >= FRAME_BRIDGE_WAIT_MS),
+      };
+    default:
+      return {
+        expression: SCENE_PROBE,
+        read: (answer) => (answer ?? null) as SceneProbe | null,
+        isSettled: (probe) => probe.hasScene === true && (probe.meshes ?? 0) > 0,
+      };
+  }
+}
+
+/**
+ * Poll `/play` for the game (T9 fix loop). Returns as soon as the platform's probe is settled and the
+ * minimum settle has passed, otherwise the last probe at the deadline.
  *
  * If the preview reloads under the poll (a Vite full reload after the agent's edits) or ends up off
  * `/play`, it waits for the bridge and re-navigates with the same nav state — ONCE. A single probe
  * after a fixed settle reported "No Babylon scene was created" on a working game (found live).
  */
-async function pollForScene(navState: Record<string, unknown>): Promise<{ probe: SceneProbe | null; error?: string }> {
+async function pollForScene(
+  navState: Record<string, unknown>,
+  probe: PlayProbe,
+): Promise<{ probe: SceneProbe | null; error?: string }> {
   const startedAt = Date.now();
   const deadline = startedAt + PLAY_SCENE_DEADLINE_MS;
   let renavigated = false;
@@ -588,14 +831,16 @@ async function pollForScene(navState: Record<string, unknown>): Promise<{ probe:
       continue;
     }
 
+    const elapsedMs = Date.now() - startedAt;
+
     try {
-      last = (await evaluateInPreview(SCENE_PROBE)) as SceneProbe | null;
+      last = probe.read(await evaluateInPreview(probe.expression), elapsedMs);
       lastError = undefined;
     } catch (error) {
       lastError = (error as Error).message;
     }
 
-    if (last?.hasScene && (last.meshes ?? 0) > 0 && Date.now() - startedAt >= PLAY_MIN_SETTLE_MS) {
+    if (last && probe.isSettled(last, elapsedMs) && elapsedMs >= PLAY_MIN_SETTLE_MS) {
       break;
     }
   }
@@ -603,13 +848,57 @@ async function pollForScene(navState: Record<string, unknown>): Promise<{ probe:
   return last ? { probe: last } : { probe: null, error: lastError };
 }
 
+/** The check's params as the server sends them: the protocol's, plus the project's platform off BabylonJS. */
+type PlatformCheckParams = WorkspaceCheckParams & { platform?: unknown };
+
+/** The `/play` part of a check result, with the platform probe's non-failing note when it has one. */
+type CheckedPlay = NonNullable<GameCheckResult['play']> & { note?: string };
+
 /**
- * The fixed game check (D8): typecheck, load the landing page, optionally enter `/play` with the
- * given GameMode, probe the scene, screenshot it, and put the preview back where it was.
+ * The project's game platform, from the check's params. Absent or unknown means BabylonJS.
+ * @param params - The relayed check params.
+ * @returns The platform id.
  */
-export async function runGameCheck(params: WorkspaceCheckParams): Promise<GameCheckResult> {
+function checkPlatformOf(params: PlatformCheckParams | undefined): GamePlatformId {
+  const platform = params?.platform;
+
+  return isGamePlatformId(platform) ? platform : LEGACY_GAME_PLATFORM;
+}
+
+/**
+ * Whether the platform plays in a game frame (Unreal Engine, Unity Engine), where `/play` needs no game mode.
+ * @param gamePlatform - The project's game platform.
+ * @returns True for the frame platforms.
+ */
+function playsInFrame(gamePlatform: GamePlatformId): boolean {
+  return gamePlatform === 'unreal' || gamePlatform === 'unity';
+}
+
+/**
+ * The scene a frame-platform check plays when it was given none: the first scene the landing page
+ * lists. Best effort — null leaves the viewer to report its empty scene.
+ * @returns The scene URL, or null.
+ */
+async function firstListedSceneUrl(): Promise<string | null> {
+  try {
+    const url = await evaluateInPreview(FIRST_SCENE_URL_PROBE);
+    return typeof url === 'string' && url.trim() ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The fixed game check (D8): typecheck, load the landing page, enter `/play` (with the given game mode
+ * on BabylonJS and ThreeJS; always on Unreal Engine and Unity Engine, whose `/play` is the game frame),
+ * probe the game the platform's way, screenshot it, and put the preview back where it was.
+ */
+export async function runGameCheck(params: PlatformCheckParams): Promise<GameCheckResult> {
   const gameMode = typeof params?.gameMode === 'string' && params.gameMode.trim() ? params.gameMode.trim() : undefined;
-  const sceneUrl = typeof params?.sceneUrl === 'string' && params.sceneUrl.trim() ? params.sceneUrl.trim() : undefined;
+  const givenSceneUrl =
+    typeof params?.sceneUrl === 'string' && params.sceneUrl.trim() ? params.sceneUrl.trim() : undefined;
+  const gamePlatform = checkPlatformOf(params);
+  const entersPlay = Boolean(gameMode) || playsInFrame(gamePlatform);
 
   const verdict = await runTypecheck();
 
@@ -636,7 +925,7 @@ export async function runGameCheck(params: WorkspaceCheckParams): Promise<GameCh
       previousPath = path;
     }
   } catch (error) {
-    if (isNoPreviewError(error)) {
+    if (isNoPreviewError(error) && !(await recoverPreview())) {
       return noPreview();
     }
   }
@@ -645,10 +934,10 @@ export async function runGameCheck(params: WorkspaceCheckParams): Promise<GameCh
   beginWorkspaceCheck();
 
   try {
-    let startedAt = Date.now();
+    let startedAt: number;
 
     try {
-      await navigatePreview('/');
+      startedAt = await openHomePage();
     } catch (error) {
       if (isNoPreviewError(error)) {
         return noPreview();
@@ -656,30 +945,41 @@ export async function runGameCheck(params: WorkspaceCheckParams): Promise<GameCh
 
       result.home.errors = capErrors([(error as Error).message]);
 
-      return finalize(result, gameMode);
+      return finalize(result, entersPlay);
     }
 
     await sleep(HOME_SETTLE_MS);
     result.home.errors = capErrors(await collectErrors(startedAt));
 
-    if (gameMode) {
-      const play: NonNullable<GameCheckResult['play']> = { errors: [], hasScene: false, meshes: 0, ready: false };
+    if (entersPlay) {
+      const play: CheckedPlay = { errors: [], hasScene: false, meshes: 0, ready: false };
       result.play = play;
+
+      const sceneUrl =
+        givenSceneUrl ?? (playsInFrame(gamePlatform) ? ((await firstListedSceneUrl()) ?? undefined) : undefined);
 
       startedAt = Date.now();
 
       try {
-        const navState = { gameMode, ...(sceneUrl ? { sceneUrl } : {}) };
+        const navState = { ...(gameMode ? { gameMode } : {}), ...(sceneUrl ? { sceneUrl } : {}) };
 
         await navigatePreview('/play', navState);
 
-        const polled = await pollForScene(navState);
+        const polled = await pollForScene(navState, playProbeFor(gamePlatform));
         const errors = await collectErrors(startedAt);
 
         if (polled.probe) {
           play.hasScene = !!polled.probe.hasScene;
           play.meshes = typeof polled.probe.meshes === 'number' ? polled.probe.meshes : 0;
           play.ready = !!polled.probe.ready;
+
+          if (polled.probe.error) {
+            errors.push(polled.probe.error);
+          }
+
+          if (polled.probe.note) {
+            play.note = polled.probe.note;
+          }
         } else if (polled.error) {
           errors.push(`The scene probe failed: ${polled.error}`);
         }
@@ -696,7 +996,7 @@ export async function runGameCheck(params: WorkspaceCheckParams): Promise<GameCh
       }
     }
 
-    return finalize(result, gameMode);
+    return finalize(result, entersPlay);
   } finally {
     try {
       await navigatePreview(previousPath);
@@ -708,9 +1008,15 @@ export async function runGameCheck(params: WorkspaceCheckParams): Promise<GameCh
   }
 }
 
-function finalize(result: GameCheckResult, gameMode: string | undefined): GameCheckResult {
+/**
+ * Derive the check's verdict from its evidence (D8's formula).
+ * @param result - The check result to finish.
+ * @param entersPlay - Whether the check entered `/play`, so `/play` must have passed too.
+ * @returns The same result, with `ok` set.
+ */
+function finalize(result: GameCheckResult, entersPlay: boolean): GameCheckResult {
   const typecheckOk = result.typecheck === 'unavailable' || result.typecheck.ok;
-  const playOk = !gameMode || (!!result.play && result.play.errors.length === 0 && result.play.hasScene);
+  const playOk = !entersPlay || (!!result.play && result.play.errors.length === 0 && result.play.hasScene);
 
   result.ok = typecheckOk && result.home.errors.length === 0 && playOk;
 
@@ -740,7 +1046,7 @@ export async function runWorkspaceToolCall(part: WorkspaceToolCallPart): Promise
         return { result: await runCommand(params.command, WORKSPACE_RUN_TIMEOUT_MS) };
       }
       case 'check': {
-        return { result: await runGameCheck(params as WorkspaceCheckParams) };
+        return { result: await runGameCheck(params as PlatformCheckParams) };
       }
       default:
         return { error: `Unknown workspace operation: ${String(part?.op)}` };

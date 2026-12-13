@@ -6,17 +6,54 @@
  * ownership semantics, so share, remix and the two-wall rule are fully exercisable in local
  * development.
  *
- * 🔴 **A project row is metadata. The platform stores no project FILES** (§4.5.4b) — the code lives in
- * the user's own repo, and their in-progress work lives in their browser. There was a `SnapshotStore`
- * here, with both backends and a version-history route; it is gone. See the note above `ProjectStore`
- * in `types.ts` for why, and `share/seed-store.ts` for the one deliberate exception (a published game's
- * remix seed), which is one object at a derived key and not a store.
+ * 🔴 **A project row holds nothing the user wrote** (§4.5.4d): no files, no conversation, no name, no Git
+ * link. Those are in the project's folder on the user's computer. Migration 0035 dropped the columns that
+ * held them; the filesystem store reads an older file that still has them and leaves them out when it writes.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { platformDataDir } from '~/lib/.server/prompt/store';
+import { getPublishedGameStore } from '~/lib/.server/share/published-games';
 import { isSupabaseConfigured, createAdminClient } from '~/lib/.server/supabase/client';
-import type { NewProject, Project, ProjectStore } from './types';
+import type { CreationHandoff, NewProject, Project, ProjectStore } from './types';
+import { IMPORT_ORIGIN } from '~/lib/registry/import-origin';
+import { LEGACY_GAME_PLATFORM } from '~/lib/registry/platforms';
+import type { GamePlatformId } from '~/types/game-registry';
+
+/**
+ * What a project with no stored platform is (migration 0031). Every row written before platforms
+ * existed was a BabylonJS project, so this is a fact about history — deliberately NOT the create-time
+ * default (`DEFAULT_GAME_PLATFORM`), which may change without turning old BabylonJS
+ * projects into something else. One value with every other legacy reading: `LEGACY_GAME_PLATFORM`.
+ */
+const LEGACY_PROJECT_PLATFORM: GamePlatformId = LEGACY_GAME_PLATFORM;
+
+/** Every stored field and its column (migration 0035). A field that is not here is neither read nor written. */
+const COLUMNS = {
+  id: 'id',
+  userId: 'user_id',
+  templateId: 'template_id',
+  platform: 'platform',
+  origin: 'origin',
+  gameBackendRef: 'game_backend_ref',
+  sandboxId: 'sandbox_id',
+  creationHandoff: 'creation_handoff',
+  createdAt: 'created_at',
+  updatedAt: 'updated_at',
+} as const satisfies Record<keyof Project, string>;
+
+const PROJECT_FIELDS = Object.keys(COLUMNS) as Array<keyof Project>;
+
+/** A first-build record without the words older versions kept in it (`userPrompt`, `brief`). */
+function withoutText(handoff: CreationHandoff | null | undefined): CreationHandoff | undefined {
+  if (!handoff) {
+    return undefined;
+  }
+
+  const { plan, blankCanvas } = handoff;
+
+  return { ...(blankCanvas ? { blankCanvas } : {}), ...(plan ? { plan } : {}) };
+}
 
 function newId(prefix: string): string {
   const stamp = new Date()
@@ -97,35 +134,60 @@ export class FsJsonTable<T extends { id: string }> {
   }
 }
 
+/** A project file as an older version may have left it: with a name, a link, share fields and the first request. */
+type StoredProject = Project & { remixedFrom?: string };
+
 /**
- * Apply the column defaults migration 0006 gives the real table (§4.5.4b).
- *
- * The FS store round-trips the domain object, so it has no DEFAULT to fall back on: a project written
- * without `autoPush` reads back `undefined`, where Postgres would say `true`. That divergence is the
- * whole failure mode `FsLedger` taught us about — the mirror is happy while production behaves
- * differently — and here it would mean auto-push silently off in local mode and on in production.
+ * A stored file as the migrated database would hold it: only the fields of `Project`, a project with no
+ * platform read as BabylonJS, and a remix from before `origin` existed read as an import.
  */
-function withProjectDefaults<T extends Project | null>(project: T): T {
-  return project ? { ...project, autoPush: project.autoPush ?? true } : project;
+function fromFile(stored: StoredProject): Project {
+  const project: Partial<Record<keyof Project, unknown>> = {};
+
+  for (const field of PROJECT_FIELDS) {
+    if (stored[field] !== undefined) {
+      project[field] = stored[field];
+    }
+  }
+
+  const origin = stored.origin ?? (stored.remixedFrom ? IMPORT_ORIGIN : undefined);
+  const creationHandoff = withoutText(stored.creationHandoff);
+
+  return {
+    ...(project as unknown as Project),
+    platform: stored.platform ?? LEGACY_PROJECT_PLATFORM,
+    ...(origin ? { origin } : {}),
+    ...(creationHandoff ? { creationHandoff } : {}),
+  };
 }
 
 export class FsProjectStore implements ProjectStore {
-  private readonly _table: FsJsonTable<Project>;
+  private readonly _table: FsJsonTable<StoredProject>;
 
-  constructor(root?: string) {
-    this._table = new FsJsonTable<Project>(root ?? path.join(platformDataDir(), 'projects'));
+  /**
+   * @param root - The folder of the project files. Absent = the platform's data folder.
+   * @param _beforeChange - Runs before a file is rewritten or deleted. Only an older file still says which
+   *   game was published from it, so the caller must have read that first (`getProjectStore`).
+   */
+  constructor(
+    root?: string,
+    private readonly _beforeChange: () => Promise<unknown> = async () => undefined,
+  ) {
+    this._table = new FsJsonTable<StoredProject>(root ?? path.join(platformDataDir(), 'projects'));
   }
 
   async create(project: NewProject): Promise<Project> {
     const now = new Date().toISOString();
-    const row: Project = withProjectDefaults({ ...project, id: newId('prj'), createdAt: now, updatedAt: now });
+    const row = fromFile({ ...project, id: newId('prj'), createdAt: now, updatedAt: now });
     await this._table.put(row);
 
     return row;
   }
 
   async get(id: string): Promise<Project | null> {
-    return withProjectDefaults(await this._table.get(id));
+    const stored = await this._table.get(id);
+
+    return stored ? fromFile(stored) : null;
   }
 
   async listByUser(userId: string): Promise<Project[]> {
@@ -134,7 +196,7 @@ export class FsProjectStore implements ProjectStore {
     return rows
       .filter((p) => p.userId === userId)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .map(withProjectDefaults);
+      .map(fromFile);
   }
 
   async update(id: string, patch: Partial<Omit<Project, 'id' | 'userId' | 'createdAt'>>): Promise<Project> {
@@ -144,43 +206,17 @@ export class FsProjectStore implements ProjectStore {
       throw new Error(`Project not found: ${id}`);
     }
 
-    const row: Project = withProjectDefaults({
-      ...existing,
-      ...patch,
-      id: existing.id,
-      updatedAt: new Date().toISOString(),
-    });
+    const row = fromFile({ ...fromFile(existing), ...patch, id: existing.id, updatedAt: new Date().toISOString() });
+
+    await this._beforeChange();
     await this._table.put(row);
 
     return row;
   }
 
   async delete(id: string): Promise<void> {
+    await this._beforeChange();
     await this._table.remove(id);
-  }
-
-  async getByShareId(shareId: string): Promise<Project | null> {
-    const rows = await this._table.all();
-
-    return withProjectDefaults(rows.find((p) => p.shareId === shareId) ?? null);
-  }
-
-  async listGallery(limit: number): Promise<Project[]> {
-    const rows = await this._table.all();
-
-    return rows
-      .filter((p) => p.galleryStatus === 'approved' && p.sharedAt)
-      .sort((a, b) => (b.sharedAt ?? '').localeCompare(a.sharedAt ?? ''))
-      .slice(0, limit);
-  }
-
-  async listGallerySubmissions(limit: number): Promise<Project[]> {
-    const rows = await this._table.all();
-
-    return rows
-      .filter((p) => p.galleryStatus === 'pending' && p.sharedAt)
-      .sort((a, b) => (b.sharedAt ?? '').localeCompare(a.sharedAt ?? ''))
-      .slice(0, limit);
   }
 }
 
@@ -192,68 +228,41 @@ export class FsProjectStore implements ProjectStore {
 
 /**
  * Column mapping. Postgres is snake_case, the domain type is camelCase, and doing this by hand in
- * one place beats an ORM that would have to understand RLS.
+ * one place beats an ORM that would have to understand RLS. Exported for the mapping tests only.
+ * @param row - A `projects` row as Supabase returns it.
+ * @returns The domain project, with NULL columns read as absent (or as their legacy value).
  */
-function rowToProject(row: Record<string, any>): Project {
+export function rowToProject(row: Record<string, any>): Project {
   return {
     id: row.id,
     userId: row.user_id,
-    name: row.name,
     templateId: row.template_id,
-    shareId: row.share_id ?? undefined,
-    shareTitle: row.share_title ?? undefined,
-    shareSlug: row.share_slug ?? undefined,
-    shareDescription: row.share_description ?? undefined,
-    sharedAt: row.shared_at ?? undefined,
-    soloLaunch: row.solo_launch ?? undefined,
-    galleryStatus: row.gallery_status ?? undefined,
-    remixedFrom: row.remixed_from ?? undefined,
-    remixSeedAt: row.remix_seed_at ?? undefined,
-    provider: row.provider ?? undefined,
-    linkedRepo: row.linked_repo ?? undefined,
-    linkedBranch: row.linked_branch ?? undefined,
-    lastSyncedCommitSha: row.last_synced_commit_sha ?? undefined,
-    githubInstallationRef: row.github_installation_ref ?? undefined,
 
-    // `?? true` mirrors the column default, so a row written before 0006 reads as auto-push ON.
-    autoPush: row.auto_push ?? true,
+    // NULL is every pre-0031 row, and every one of those is a BabylonJS project.
+    platform: row.platform ?? LEGACY_PROJECT_PLATFORM,
+
+    // NULL is a starter project, including every pre-0032 row.
+    origin: row.origin ?? undefined,
     gameBackendRef: row.game_backend_ref ?? undefined,
     sandboxId: row.sandbox_id ?? undefined,
-    creationHandoff: row.creation_handoff ?? undefined,
+    creationHandoff: withoutText(row.creation_handoff),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
 }
 
-function projectToRow(project: Partial<Project>): Record<string, any> {
+/**
+ * The inverse of `rowToProject`: only the fields present on `project` become columns, so a partial
+ * patch never clears a column it does not name. Exported for the mapping tests only.
+ * @param project - The fields to write.
+ * @returns The snake_case column map.
+ */
+export function projectToRow(project: Partial<Project>): Record<string, any> {
   const row: Record<string, any> = {};
-  const map: Record<string, string> = {
-    userId: 'user_id',
-    name: 'name',
-    templateId: 'template_id',
-    shareId: 'share_id',
-    shareSlug: 'share_slug',
-    shareTitle: 'share_title',
-    shareDescription: 'share_description',
-    sharedAt: 'shared_at',
-    soloLaunch: 'solo_launch',
-    galleryStatus: 'gallery_status',
-    remixedFrom: 'remixed_from',
-    remixSeedAt: 'remix_seed_at',
-    provider: 'provider',
-    linkedRepo: 'linked_repo',
-    linkedBranch: 'linked_branch',
-    lastSyncedCommitSha: 'last_synced_commit_sha',
-    githubInstallationRef: 'github_installation_ref',
-    gameBackendRef: 'game_backend_ref',
-    sandboxId: 'sandbox_id',
-    creationHandoff: 'creation_handoff',
-    autoPush: 'auto_push',
-  };
 
-  for (const [key, column] of Object.entries(map)) {
-    if (key in project) {
-      row[column] = (project as Record<string, any>)[key] ?? null;
+  for (const field of PROJECT_FIELDS) {
+    if (field in project) {
+      row[COLUMNS[field]] = project[field] ?? null;
     }
   }
 
@@ -312,34 +321,6 @@ export class SupabaseProjectStore implements ProjectStore {
     const db = await this._db();
     await db.from('projects').delete().eq('id', id);
   }
-
-  async getByShareId(shareId: string): Promise<Project | null> {
-    const db = await this._db();
-    const { data } = await db.from('projects').select().eq('share_id', shareId).maybeSingle();
-
-    return data ? rowToProject(data) : null;
-  }
-
-  async listGallery(limit: number): Promise<Project[]> {
-    return this._listGalleryByStatus('approved', limit);
-  }
-
-  async listGallerySubmissions(limit: number): Promise<Project[]> {
-    return this._listGalleryByStatus('pending', limit);
-  }
-
-  private async _listGalleryByStatus(status: 'approved' | 'pending', limit: number): Promise<Project[]> {
-    const db = await this._db();
-    const { data } = await db
-      .from('projects')
-      .select()
-      .eq('gallery_status', status)
-      .not('shared_at', 'is', null)
-      .order('shared_at', { ascending: false })
-      .limit(limit);
-
-    return (data ?? []).map(rowToProject);
-  }
 }
 
 /*
@@ -352,7 +333,12 @@ let _projects: ProjectStore | undefined;
 
 export function getProjectStore(context?: unknown): ProjectStore {
   if (!_projects) {
-    _projects = isSupabaseConfigured(context) ? new SupabaseProjectStore(context) : new FsProjectStore();
+    // The game records take what they need from older project files on their first read, so read them first.
+    const readPublishedGames = () => getPublishedGameStore(context).listApproved(1);
+
+    _projects = isSupabaseConfigured(context)
+      ? new SupabaseProjectStore(context)
+      : new FsProjectStore(undefined, readPublishedGames);
   }
 
   return _projects;

@@ -81,6 +81,13 @@ export interface EnsureRunnableDeps {
   /** Run a command in the agent's shell. Resolves undefined if the shell dropped it. */
   execute: (id: string, command: string) => Promise<{ exitCode: number; output: string } | undefined>;
 
+  /**
+   * Puts the project right for an install, just before `npm install` runs — today, removing a lossy
+   * lockfile a project saved on an older runtime still carries (`removeLossyLockfile`). Optional; a
+   * failure is reported through `onProblem` as `install-failed` and nothing is installed.
+   */
+  prepareInstall?: () => Promise<void>;
+
   /** Start the dev server without awaiting it — it never exits. */
   startDevServer: (command: string) => void;
 
@@ -183,6 +190,13 @@ export async function ensureProjectRunnable(deps: EnsureRunnableDeps): Promise<E
   }
 
   deps.onStep?.('installing');
+
+  try {
+    await deps.prepareInstall?.();
+  } catch (error) {
+    deps.onProblem('install-failed', `Could not prepare the install: ${(error as Error)?.message ?? String(error)}`);
+    return 'install-failed';
+  }
 
   const install = await deps.execute(`deps-${Math.round(deps.now())}`, 'npm install');
 

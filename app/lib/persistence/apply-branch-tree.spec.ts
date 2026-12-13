@@ -35,7 +35,7 @@
  * was supplied".
  *
  * The heavy leaves are stubbed the way `refresh-saved-copies.spec.ts` stubs them: the workbench, the
- * chat-history atoms, the local snapshot store and the working-copy writer.
+ * chat-history atoms and the local snapshot store.
  *
  * ## Mutation verification (hand-discharged 2026-08-22)
  *
@@ -45,7 +45,6 @@
  *   - remove `finally { endBootPhase(); }` → **8 fail** (all three paths, incl. the throw)
  *   - `protectForRepoRestore` → `protectNothing` → **2 fail**
  *   - `serializeFiles({ strict: true })` → `serializeFiles()` → **2 fail**
- *   - the server copy written under the BEFORE seq → **1 fail**
  *   - delete `markTreeReplaced(projectId)` → **2 fail**
  *   - add a `mountProjectFiles` identifier to the code → **1 fail**
  *   - `phaseFor` drops its `pull` case → **2 fail**
@@ -84,17 +83,12 @@ const clearDeletedPaths = vi.fn(() => undefined);
 
 const createLocalSnapshot = vi.fn(async (_db: unknown, _input: any) => ({ id: 'snp', seq: 0 }) as any);
 const markSynced = vi.fn(async (_db: unknown, _projectId: string) => undefined);
-const writeWorkingCopyFromStore = vi.fn(async (_projectId: string, _seq: number) => 'saved' as string);
 const unsavedWorkSet = vi.fn((_value: boolean) => undefined);
 const ensureRunnableNow = vi.fn(
   async (_pid: string, _options: { onStep?: (step: string) => void; restart?: boolean } = {}) => 'started',
 );
 
 const refreshPreviews = vi.fn(() => undefined);
-
-const toastWarn = vi.fn((_message: string) => undefined);
-
-vi.mock('react-toastify', () => ({ toast: { warn: (m: string) => toastWarn(m) } }));
 
 vi.mock('~/lib/stores/workbench', () => ({
   workbenchStore: {
@@ -112,10 +106,6 @@ vi.mock('~/lib/stores/workbench', () => ({
 vi.mock('./local-snapshots', () => ({
   createLocalSnapshot: (...args: unknown[]) => createLocalSnapshot(...(args as [unknown, any])),
   markSynced: (...args: unknown[]) => markSynced(...(args as [unknown, string])),
-}));
-
-vi.mock('./working-copy-writer', () => ({
-  writeWorkingCopyFromStore: (...args: unknown[]) => writeWorkingCopyFromStore(...(args as [string, number])),
 }));
 
 /**
@@ -154,7 +144,6 @@ vi.mock('./useChatHistory', () => ({
  */
 vi.mock('./repo-status', () => ({
   repoStatus: repoStatusStore,
-  branchForWorkingCopy: () => repoStatusStore.get()?.branch,
 }));
 
 /* ------------------------------------------------------------------ fixtures */
@@ -209,7 +198,6 @@ beforeEach(async () => {
   restoreFiles.mockResolvedValue(undefined);
   createLocalSnapshot.mockImplementation(async (_db: unknown, _input: any) => ({ id: 'snp', seq: 0 }));
   markSynced.mockResolvedValue(undefined);
-  writeWorkingCopyFromStore.mockResolvedValue('saved');
   ensureRunnableNow.mockResolvedValue('started');
 
   clearTreeReplaced();
@@ -227,8 +215,8 @@ afterEach(() => {
 });
 
 /**
- * The ordinary success fixture: two checkpoints, distinct seqs, so "which seq reached the server copy"
- * is a question with a wrong answer available (test 8).
+ * The ordinary success fixture: two checkpoints with distinct seqs, so "which one does undo point at?" is a
+ * question with a wrong answer available.
  */
 function withTwoCheckpoints() {
   createLocalSnapshot
@@ -470,12 +458,11 @@ describe('phases are raised once each, in order, with nothing strobing', () => {
 /**
  * 🔴 ONLY A SWITCH MOVES THE BRANCH POINTER.
  *
- * `applyBranchTree` stamps `repoStatus` so the working-copy write (T17) carries the branch it just
- * landed rather than the one the server last reported. A discard and a pull change NO branch, so they
+ * `applyBranchTree` stamps `repoStatus` so the header and the next commit name the branch it just landed
+ * rather than the one the server last reported. A discard and a pull change NO branch, so they
  * must not touch it — and the reason is sharper than tidiness: those two doors accept a DISPLAY string
  * and fall back to human sentences when the name is unknown ("the linked branch", "your repository").
- * Writing one of those into `repoStatus` puts prose into the field every branch comparison and the
- * working-copy stamp read.
+ * Writing one of those into `repoStatus` puts prose into the field every branch comparison reads.
  */
 describe('the branch pointer moves only when the branch actually changed', () => {
   it('a switch stamps the branch it landed', async () => {
@@ -574,7 +561,7 @@ describe('a failed before-checkpoint aborts the operation and writes NOTHING', (
    * 🔴 Refusing to switch is recoverable; switching without a way back is not. The whole point of the
    * strict serialize is undermined if a failure is treated as "carry on with a smaller map".
    */
-  it('does not restore, does not checkpoint, does not sync, does not upload', async () => {
+  it('does not restore, does not checkpoint, does not sync', async () => {
     vi.useFakeTimers();
     serializeFiles.mockRejectedValue(new Error('Failed to read 22 binary file(s)'));
 
@@ -586,7 +573,6 @@ describe('a failed before-checkpoint aborts the operation and writes NOTHING', (
     expect(result.ok).toBe(false);
     expect(restoreFiles).not.toHaveBeenCalled();
     expect(createLocalSnapshot).not.toHaveBeenCalled();
-    expect(writeWorkingCopyFromStore).not.toHaveBeenCalled();
     expect(markSynced).not.toHaveBeenCalled();
     expect(unsavedWorkSet).not.toHaveBeenCalled();
     expect(resetAllFileModifications).not.toHaveBeenCalled();
@@ -718,8 +704,7 @@ describe('the post-mount triple — checkpoint, markSynced, unsavedWork(false)',
 
   /*
    * CONTROL — `unsavedWork` is set to false and never back to true. `refreshSavedCopiesSoon` ends with
-   * `set(true)`, which is precisely why step 6 uses the writer directly and not that helper: it would
-   * contradict this line one statement above it, on a tree with nothing unsaved.
+   * `set(true)`, which is precisely why that helper is not used here: the tree has nothing unsaved.
    */
   it('CONTROL — unsavedWork is never flipped back to true', async () => {
     withTwoCheckpoints();
@@ -758,60 +743,14 @@ describe('the post-mount triple — checkpoint, markSynced, unsavedWork(false)',
   });
 });
 
-describe('the server working copy is written under the POST checkpoint seq', () => {
-  /*
-   * 🔴 A real trap, and the mirror of the `refresh-saved-copies` defect. `selectMountSource` branches on
-   * the local checkpoint, and `unsavedWork` is `localSeq > syncedSeq` — a server copy filed under the
-   * BEFORE seq describes the pre-switch project under a number the post-switch project already passed.
-   * Two distinct seqs in the fixture is what makes the wrong answer available at all.
-   */
-  it('uses the seq of the second snapshot, not the first', async () => {
-    withTwoCheckpoints();
-
-    await run();
-
-    expect(writeWorkingCopyFromStore).toHaveBeenCalledTimes(1);
-    expect(writeWorkingCopyFromStore.mock.calls[0][0]).toBe(PROJECT);
-    expect(writeWorkingCopyFromStore.mock.calls[0][1]).toBe(6);
-    expect(writeWorkingCopyFromStore.mock.calls[0][1]).not.toBe(5);
-  });
-
-  /*
-   * Edge case 12. An over-budget project keeps its LOCAL checkpoint and skips only the server copy — and
-   * SAYS so, because a recovery capability that is quietly off is the degraded-capability-reports-ON
-   * failure (`spec/fail-loud.md` rule 2).
-   */
-  it('reports a size-gated skip rather than swallowing it', async () => {
-    withTwoCheckpoints();
-    writeWorkingCopyFromStore.mockResolvedValue('skipped-too-large');
-
-    const result = await run();
-
-    expect(result).toMatchObject({ ok: true, serverCopySkipped: true });
-    expect(toastWarn).toHaveBeenCalledTimes(1);
-    expect(toastWarn.mock.calls[0][0]).toContain('crash recovery');
-  });
-
-  it('CONTROL — an ordinary save reports no skip and warns nobody', async () => {
-    withTwoCheckpoints();
-
-    const result = await run();
-
-    expect(result).toMatchObject({ ok: true, serverCopySkipped: false });
-    expect(toastWarn).not.toHaveBeenCalled();
-  });
-
-  /*
-   * A browser with no local history (`db` absent) still switches — it just has no undo and nothing to
-   * file the server copy under. Refusing here would make the feature unavailable in a private window.
-   */
-  it('without a local database it still restores, and skips both checkpoints', async () => {
+describe('a browser with no local history', () => {
+  /* Refusing here would make the feature unavailable in a private window. There is just no undo. */
+  it('still restores, and skips both checkpoints', async () => {
     const result = await run({ db: undefined });
 
     expect(result).toMatchObject({ ok: true, undoSeq: undefined });
     expect(restoreFiles).toHaveBeenCalledTimes(1);
     expect(createLocalSnapshot).not.toHaveBeenCalled();
-    expect(writeWorkingCopyFromStore).not.toHaveBeenCalled();
   });
 });
 
@@ -1036,7 +975,7 @@ describe('🔴 this module never reaches for the mount', () => {
 
   /*
    * CONTROL. A scanner that silently matches nothing reports a clean bill of health forever — the
-   * `no-server-storage.spec.ts` lesson. This proves the file was read, the strip left the code intact,
+   * `no-project-content.spec.ts` lesson. This proves the file was read, the strip left the code intact,
    * and the search would find a call if one were there.
    */
   it('CONTROL — the scanner still sees the code it is scanning', () => {

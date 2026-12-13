@@ -260,8 +260,7 @@ describe('platform refusals, and the order they come in', () => {
  *
  * A switch is only finished when the project's facts describe a project that is exactly where the
  * repo is. Get the bookkeeping wrong and nothing throws at switch time — the damage appears on the
- * NEXT page load, as a divergence prompt for a project nobody diverged, or as a silent re-fetch of
- * the branch that is already on disk.
+ * NEXT page load, as a divergence prompt for a project nobody diverged.
  *
  * This is why it drives the real function rather than restating its rules: the property being pinned
  * is "these two modules agree", and a hand-written expectation of `selectMountSource`'s output is a
@@ -271,7 +270,7 @@ describe('the facts a completed switch leaves behind', () => {
   const NEW_HEAD = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
   const OLD_HEAD = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 
-  it('do not read as diverged, and the same facts without the sha write DO', () => {
+  it('do not read as diverged, and the same facts without the bookkeeping DO', () => {
     const plan = decideBranchSwitch(CLEAN);
     expect(plan).toEqual({ action: 'proceed', restoresTree: true });
 
@@ -280,6 +279,7 @@ describe('the facts a completed switch leaves behind', () => {
      * commit it agrees with, and the seqs were levelled because the restored tree IS the repo's.
      */
     const afterSwitch = selectMountSource({
+      hasLocalDir: true,
       linked: true,
       lastSyncedCommitSha: NEW_HEAD,
       remoteHead: NEW_HEAD,
@@ -287,31 +287,15 @@ describe('the facts a completed switch leaves behind', () => {
       syncedSeq: 7,
     });
 
-    expect(afterSwitch.source).not.toBe('diverged');
-    expect(afterSwitch).toEqual({ source: 'local', unsavedWork: false });
+    expect(afterSwitch).toEqual({ source: 'disk', unsavedWork: false });
 
     /*
-     * 🔴 CONTROL 1 — the assertion above is not vacuous. Drop the `lastSyncedCommitSha` write (leave
-     * it at the branch we switched AWAY from) and the very next mount decides the repo moved ahead
-     * and re-fetches over the tree that is already correct.
+     * 🔴 CONTROL — the assertion above is not vacuous. Drop the `lastSyncedCommitSha` write (leave it at
+     * the branch we switched AWAY from) and the seqs, and the next mount reads a divergence that never
+     * happened: a two-button choice in front of a user who only changed branches.
      */
-    const shaWriteDropped = selectMountSource({
-      linked: true,
-      lastSyncedCommitSha: OLD_HEAD,
-      remoteHead: NEW_HEAD,
-      localSeq: 7,
-      syncedSeq: 7,
-    });
-
-    expect(shaWriteDropped).toEqual({ source: 'repo', reason: 'remote-ahead' });
-    expect(shaWriteDropped).not.toEqual(afterSwitch);
-
-    /*
-     * 🔴 CONTROL 2 — the same dropped write with the seqs NOT levelled is the worse half: the mount
-     * reads a divergence that never happened and puts a two-button choice in front of a user who
-     * only changed branches.
-     */
-    const shaAndSeqDropped = selectMountSource({
+    const bookkeepingDropped = selectMountSource({
+      hasLocalDir: true,
       linked: true,
       lastSyncedCommitSha: OLD_HEAD,
       remoteHead: NEW_HEAD,
@@ -319,7 +303,7 @@ describe('the facts a completed switch leaves behind', () => {
       syncedSeq: 7,
     });
 
-    expect(shaAndSeqDropped).toEqual({ source: 'diverged', remoteHead: NEW_HEAD });
+    expect(bookkeepingDropped).toEqual({ source: 'disk', unsavedWork: true, divergedFrom: NEW_HEAD });
   });
 
   /**
@@ -332,12 +316,13 @@ describe('the facts a completed switch leaves behind', () => {
 
     expect(
       selectMountSource({
+        hasLocalDir: true,
         linked: true,
         lastSyncedCommitSha: NEW_HEAD,
         remoteHead: NEW_HEAD,
         localSeq: 3,
         syncedSeq: 3,
       }),
-    ).toEqual({ source: 'local', unsavedWork: false });
+    ).toEqual({ source: 'disk', unsavedWork: false });
   });
 });

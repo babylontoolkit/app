@@ -20,6 +20,15 @@
  * `/workspace/agent` (D4, D12).
  */
 import type { BetaManagedAgentsCustomToolParams } from '@anthropic-ai/sdk/resources/beta/agents/agents';
+import {
+  BLENDER_PATHS_RELATIVE_TO,
+  BRIDGE_TOOL_DESCRIPTIONS,
+  type BridgeToolName,
+  PROJECT_PATH_DESCRIPTIONS,
+  PROJECT_TARGET_DESCRIPTIONS,
+  UNITY_PROJECT_NAME_DESCRIPTION,
+  UNREAL_ARGUMENT_DESCRIPTIONS,
+} from '~/lib/.server/agent/bridge-tools';
 import { SOUND_MODELS } from '~/lib/media/provider-defaults';
 
 /**
@@ -50,6 +59,162 @@ function custom(
 }
 
 const PATH = 'Project-relative path, e.g. src/pages/Home.tsx';
+
+/**
+ * Appended to every bridge tool's shared description on the managed engine. The tools are declared on every
+ * session whether or not a computer is connected (D-P1), so the text says when they work — in constant words,
+ * never a device name, because this array is hashed.
+ */
+const BRIDGE_AVAILABILITY_NOTE =
+  " A Desktop Client Bridge tool: it runs on the user's own computer, and only on a turn whose message says " +
+  'the Desktop Client Bridge is connected — otherwise it answers that the bridge is unavailable and runs nothing.';
+
+/**
+ * Declares one Desktop Client Bridge tool with its shared description (`BRIDGE_TOOL_DESCRIPTIONS`).
+ * @param name - The bridge tool, named exactly as `createBridgeTools` names it.
+ * @param properties - Its arguments, named exactly as the legacy zod schema names them.
+ * @returns The constant custom-tool definition.
+ */
+function bridgeTool(name: BridgeToolName, properties: Record<string, JsonSchema>): BetaManagedAgentsCustomToolParams {
+  /*
+   * Nothing is required: the legacy executes validate every argument themselves and answer a missing one
+   * with a sentence the model can act on (`bridge-tools.ts`, "Never fatal").
+   */
+  return custom(name, `${BRIDGE_TOOL_DESCRIPTIONS[name]}${BRIDGE_AVAILABILITY_NOTE}`, properties);
+}
+
+/** The argument every project-scoped tool names its project with, last in each tool as in the zod schemas. */
+const PROJECT_ARGUMENT = { project: str(PROJECT_TARGET_DESCRIPTIONS.project) };
+
+/**
+ * The Desktop Client Bridge tools (SPEC §4.17, unreal-engine-control D-P1) — the legacy `createBridgeTools` set,
+ * declared as constant JSON-schema custom tools. The dispatcher runs each through that same execute, so the
+ * argument names here are the legacy zod names (`managed-bridge.spec.ts` compares them). Adding a bridge tool
+ * is one entry here and one in `createBridgeTools`; the dispatcher routes every name in this list.
+ */
+export const MANAGED_BRIDGE_TOOLS: readonly BetaManagedAgentsCustomToolParams[] = Object.freeze([
+  bridgeTool('unity_project', {
+    action: str('"list" (default), "open" or "create".'),
+    name: str(UNITY_PROJECT_NAME_DESCRIPTION),
+    path: str(PROJECT_PATH_DESCRIPTIONS.unity_project),
+    companion: bool(PROJECT_TARGET_DESCRIPTIONS.companion),
+  }),
+  bridgeTool('unity_list_commands', {
+    query: str('Filter the command list, e.g. "transform".'),
+    ...PROJECT_ARGUMENT,
+  }),
+  bridgeTool('unity_command', {
+    name: str('The command name, e.g. "set_transform".'),
+    params: { type: 'object', description: "The command's parameters as a JSON object." },
+    ...PROJECT_ARGUMENT,
+  }),
+  bridgeTool('unity_cli', {
+    args: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'The arguments after "unity" as a list of strings, e.g. ["status"].',
+    },
+    ...PROJECT_ARGUMENT,
+  }),
+  bridgeTool('unity_run_script', {
+    source: str('The C# source of the script.'),
+    entry: str('The static method to call, as "Class.Method".'),
+    ...PROJECT_ARGUMENT,
+  }),
+  bridgeTool('blender_run_script', {
+    source: str('The Python (bpy) source of the script.'),
+    inputs: {
+      type: 'array',
+      items: { type: 'string' },
+      description: `Input files (a list), ${BLENDER_PATHS_RELATIVE_TO}.`,
+    },
+    outputs: {
+      type: 'array',
+      items: { type: 'string' },
+      description: `Output files the script must write (a list), ${BLENDER_PATHS_RELATIVE_TO}.`,
+    },
+    timeoutSeconds: num('Timeout in seconds (default 600).'),
+    ...PROJECT_ARGUMENT,
+    engine: str(PROJECT_TARGET_DESCRIPTIONS.engine),
+  }),
+
+  /* The Blender companion tools (validate-desktop-client-bridge T4): setup, the companion project, and serving it. */
+  bridgeTool('blender_setup', {
+    action: str('"status" (default), "install", "update" or "remove".'),
+    replaceUserInstall: bool(
+      'For install and update: replace a Blender the user installed (true or false; asks the user first).',
+    ),
+  }),
+  bridgeTool('blender_project', {
+    action: str('"list" (default), "create", "adopt" or "select".'),
+    name: str('The Blender project name, for create, adopt and select (e.g. "Forest").'),
+    path: str(PROJECT_PATH_DESCRIPTIONS.blender_project),
+    companion: bool(PROJECT_TARGET_DESCRIPTIONS.companion),
+  }),
+  bridgeTool('blender_serve', { action: str('"status" (default), "start" or "stop".'), ...PROJECT_ARGUMENT }),
+  bridgeTool('unity_capture', {
+    view: str('Which view to capture: "game" (default) or "scene".'),
+    width: int('Width in pixels (default 1024, max 1024).'),
+    height: int('Height in pixels (default 576, max 1024).'),
+    ...PROJECT_ARGUMENT,
+  }),
+  bridgeTool('unity_dev_server', {
+    action: str('"status" (default) or "start".'),
+    port: int('Port for start (optional).'),
+    auto: bool('Let the dev server pick a free port (optional, true or false).'),
+    ...PROJECT_ARGUMENT,
+  }),
+  bridgeTool('unity_editor', { action: str('"status" (default), "open" or "close".'), ...PROJECT_ARGUMENT }),
+
+  /* The Unreal tools (unreal-engine-control D-P2): the editor's own tools are never declared one by one. */
+  bridgeTool('unreal_project', {
+    action: str('"list" (default), "status", "create", "open", "adopt", "origins", "build_level" or "run_script".'),
+    name: str('The Unreal project name, for create and open (e.g. "SpaceRace").'),
+    path: str(PROJECT_PATH_DESCRIPTIONS.unreal_project),
+    origins: {
+      type: 'array',
+      items: { type: 'string' },
+      description:
+        'For create and origins: the web origins the game is served from, e.g. ["https://mygame.example.com"].',
+    },
+
+    /* headless-unreal-control T5: appended after the existing arguments, in the zod order. */
+    scene: { type: 'object', description: UNREAL_ARGUMENT_DESCRIPTIONS.scene },
+    overwrite: bool(UNREAL_ARGUMENT_DESCRIPTIONS.overwrite),
+    source: str(UNREAL_ARGUMENT_DESCRIPTIONS.source),
+    timeoutSeconds: num(UNREAL_ARGUMENT_DESCRIPTIONS.timeoutSeconds),
+    project: str(PROJECT_TARGET_DESCRIPTIONS.unrealProject),
+    companion: bool(PROJECT_TARGET_DESCRIPTIONS.companion),
+  }),
+  bridgeTool('unreal_editor', {
+    action: str('"status" (default), "start", "stop", "switch" or "takeover".'),
+    window: str(UNREAL_ARGUMENT_DESCRIPTIONS.window),
+    name: str(UNREAL_ARGUMENT_DESCRIPTIONS.takeoverName),
+    path: str(UNREAL_ARGUMENT_DESCRIPTIONS.takeoverPath),
+    project: str(PROJECT_TARGET_DESCRIPTIONS.unrealEditorProject),
+  }),
+  bridgeTool('unreal_tools', {
+    toolset: str('Only this toolset, e.g. "LevelToolset" (optional).'),
+    ...PROJECT_ARGUMENT,
+  }),
+  bridgeTool('unreal_call', {
+    tool: str('The exact tool name, as unreal_tools lists it.'),
+    arguments: { type: 'object', description: "The tool's arguments as a JSON object." },
+    ...PROJECT_ARGUMENT,
+  }),
+  bridgeTool('unreal_package', PROJECT_ARGUMENT),
+  bridgeTool('unreal_serve', { action: str('"status" (default), "start" or "stop".'), ...PROJECT_ARGUMENT }),
+  bridgeTool('bridge_job', {
+    action: str('"status" (default), "wait" or "cancel".'),
+    jobId: str('The job id, e.g. "brg_…".'),
+    maxSeconds: num('How long to wait, in seconds (default 60, max 90).'),
+  }),
+]);
+
+/** The Desktop Client Bridge tool names, in declaration order — what the dispatcher routes to `createBridgeTools`. */
+export const MANAGED_BRIDGE_TOOL_NAMES: readonly string[] = Object.freeze(
+  MANAGED_BRIDGE_TOOLS.map((toolDefinition) => toolDefinition.name),
+);
 
 export const MANAGED_CUSTOM_TOOLS: readonly BetaManagedAgentsCustomToolParams[] = Object.freeze([
   custom(
@@ -104,13 +269,17 @@ export const MANAGED_CUSTOM_TOOLS: readonly BetaManagedAgentsCustomToolParams[] 
   ),
   custom(
     'check_game',
-    'Verify the game actually works: type-checks the project, loads the landing page, and — when you pass ' +
-      '`gameMode` — enters /play with that registered GameMode, checks a Babylon scene was created, collects ' +
-      'runtime errors and returns a screenshot. Call it after you change files, fix what it reports, and call ' +
-      'it again until it passes. Your turn is not done until it passes.',
+    'Verify the game actually works: type-checks the project, loads the landing page, enters /play and checks ' +
+      "the game runs the project's game platform's way — on BabylonJS and ThreeJS with `gameMode` (the " +
+      'registered game mode, which must create and draw its scene); on Unreal Engine and Unity Engine `gameMode` is ' +
+      'optional and the game frame is checked (loaded, and its bridge connected or the no-bridge fallback ' +
+      'reported). Collects runtime errors and returns a screenshot. Call it after you change files, fix what it ' +
+      'reports, and call it again until it passes. Your turn is not done until it passes.',
     {
-      gameMode: str('The registered GameMode class to play, e.g. KartRacerMode'),
-      sceneUrl: str('Optional scene URL to load with the GameMode'),
+      gameMode: str(
+        'The registered game mode to play, e.g. KartRacerMode — needed on BabylonJS and ThreeJS, optional on Unreal Engine and Unity Engine',
+      ),
+      sceneUrl: str('Optional scene URL to play (Unreal Engine / Unity Engine: defaults to the first listed scene)'),
     },
   ),
   custom(
@@ -268,6 +437,13 @@ export const MANAGED_CUSTOM_TOOLS: readonly BetaManagedAgentsCustomToolParams[] 
     },
     ['server', 'tool'],
   ),
+
+  /*
+   * The Desktop Client Bridge tools (§4.17, D-P1): ALWAYS declared, last, so the array stays one constant per
+   * deploy. Whether a turn may use them is decided at dispatch (a connected computer, a Build turn, not the
+   * first build), never by changing this list.
+   */
+  ...MANAGED_BRIDGE_TOOLS,
 ]);
 
 export const MANAGED_CUSTOM_TOOL_NAMES: readonly string[] = Object.freeze(MANAGED_CUSTOM_TOOLS.map((t) => t.name));

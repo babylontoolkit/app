@@ -63,6 +63,12 @@ const logger = createScopedLogger('managed-settle');
 /** The ledger note's name for a managed charge (D3) — never the retired "flat creation price". */
 export const MANAGED_CHARGE_LABEL = 'managed session';
 
+/** Ends the id of the settlement a turn runs for usage carried over from before it started (D5). */
+export const CARRIED_USAGE_ID_SUFFIX = '_carry';
+
+/** Ends the id of the settlement of what a turn used after its request detached (D2). */
+export const DETACHED_TAIL_ID_SUFFIX = '_tail';
+
 const chains = new Map<string, Promise<unknown>>();
 
 /** Run `fn` after every earlier settlement of the same chat has finished. */
@@ -894,7 +900,7 @@ async function runDetachedTail(
     const { waitMs: _waitMs, pollMs: _pollMs, sleep: _sleep, now: _now, ...settle } = input;
     const settled = await settleManagedTurn({
       ...settle,
-      generationId: `${input.generationId}_tail`,
+      generationId: `${input.generationId}${DETACHED_TAIL_ID_SUFFIX}`,
       anchorWhenEmpty: false,
       requireBoundSession: true,
     });

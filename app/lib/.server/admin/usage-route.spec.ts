@@ -91,10 +91,6 @@ beforeEach(() => {
     async listRunning() {
       return [];
     },
-    async hasBilledGeneration() {
-      /* The route never asks — that is the project-delete refund path (§4.4a). */
-      return false;
-    },
     async list() {
       return [] as GenerationRecord[];
     },

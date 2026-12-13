@@ -49,7 +49,9 @@ import { applyStringEdit } from '~/lib/agent/string-edit';
 import { isBinaryPath } from '~/lib/binary/binary-files';
 import { isPlanArtifactPath } from '~/lib/chat/plan-artifacts';
 import { isSandboxAbsolutePath, toProjectRelativePath } from '~/lib/common/sandbox-paths';
+import { LEGACY_GAME_PLATFORM, platformOrDefault } from '~/lib/registry/platforms';
 import { isAllowedShellCommand } from '~/lib/runtime/shell-allowlist';
+import type { GamePlatformId } from '~/types/game-registry';
 import { resolveFile } from './file-tools';
 import { awaitClientToolResult } from './mcp-relay';
 import { MAX_SCREENSHOT_BASE64 } from './preview-tools';
@@ -149,6 +151,14 @@ export interface WorkspaceTurnState {
 
   /** The one-per-turn "call update_todos" nudge has been given (D20b). */
   todoNudged?: boolean;
+
+  /**
+   * The project's game platform for this turn, read from the project ROW by the route (absent means
+   * BabylonJS). It decides the read-only zones `write_file` / `edit_file` refuse and which probe
+   * `check_game` asks the browser to run. It rides on the turn state because the state is the one
+   * object every engine already hands its workspace tools.
+   */
+  gamePlatform?: GamePlatformId;
 }
 
 export interface WorkspaceToolContext {
@@ -168,8 +178,21 @@ export interface WorkspaceToolContext {
   onRelayTimeout?: (toolCallId: string) => void;
 }
 
-export function newWorkspaceTurnState(): WorkspaceTurnState {
-  return { commands: [], todos: [], lastCheck: null, checkFailureSignatures: [], todoNudged: false };
+/**
+ * A fresh per-turn state.
+ * @param gamePlatform - The project's game platform; omitted for BabylonJS (the state then reads as today's).
+ * @returns The empty turn state.
+ */
+export function newWorkspaceTurnState(gamePlatform?: GamePlatformId): WorkspaceTurnState {
+  const state: WorkspaceTurnState = {
+    commands: [],
+    todos: [],
+    lastCheck: null,
+    checkFailureSignatures: [],
+    todoNudged: false,
+  };
+
+  return gamePlatform && gamePlatform !== LEGACY_GAME_PLATFORM ? { ...state, gamePlatform } : state;
 }
 
 export const TODO_TICK_HINT = 'check_game passed — call update_todos now and mark every finished item completed.';
@@ -283,16 +306,44 @@ export function summarizeWorkspace(overlay: WorkspaceOverlay, state: WorkspaceTu
  * ─── path rules ────────────────────────────────────────────────────────────────────────────────────
  */
 
-/** The starter's read-only zones (CLAUDE.md "Project file zones"; SPEC §4.4c). */
-const READ_ONLY_ZONES: Array<{ test: (rel: string) => boolean; name: string }> = [
-  {
-    test: (rel) => rel.startsWith('src/babylon/classes/'),
-    name: 'src/babylon/classes/ (read-only demo library — copy FROM it into src/scripts/)',
-  },
-  { test: (rel) => rel.startsWith('src/babylon/system/'), name: 'src/babylon/system/ (read-only framework internals)' },
+/** One read-only zone: how a project-relative path is tested, and how the refusal names it. */
+interface ReadOnlyZone {
+  test: (rel: string) => boolean;
+  name: string;
+}
+
+/** The app shell every game platform shares, read-only on all four (CLAUDE.md "Project file zones"; SPEC §4.4c). */
+const SHELL_READ_ONLY_ZONES: ReadOnlyZone[] = [
   { test: (rel) => rel.startsWith('src/routing/'), name: 'src/routing/ (read-only app shell)' },
   { test: (rel) => rel === 'src/app.tsx', name: 'src/app.tsx (read-only app shell)' },
 ];
+
+/**
+ * How a refusal describes one of the platform's framework folders. A `classes` folder is the example
+ * library the project copies from; anything else is framework internals.
+ * @param dir - A project-relative folder from the platform's `read_only_dirs`, without a trailing slash.
+ * @returns The zone's name as the refusal sentence shows it.
+ */
+function frameworkZoneName(dir: string): string {
+  return dir.endsWith('/classes')
+    ? `${dir}/ (read-only demo library — copy FROM it into src/scripts/)`
+    : `${dir}/ (read-only framework internals)`;
+}
+
+/**
+ * The starter's read-only zones for a game platform: its `read_only_dirs` from the platform table plus
+ * the shared app shell. For BabylonJS this is exactly the list the agent always had.
+ * @param gamePlatform - The project's game platform; absent means BabylonJS.
+ * @returns The zones `write_file` / `edit_file` refuse.
+ */
+export function readOnlyZonesFor(gamePlatform?: GamePlatformId): ReadOnlyZone[] {
+  const frameworkZones: ReadOnlyZone[] = platformOrDefault(gamePlatform).read_only_dirs.map((dir) => ({
+    test: (rel: string) => rel.startsWith(`${dir}/`),
+    name: frameworkZoneName(dir),
+  }));
+
+  return [...frameworkZones, ...SHELL_READ_ONLY_ZONES];
+}
 
 export const PLAN_ONLY_REFUSAL = 'Plan mode is read-only. Only files under _specs/ can be written.';
 
@@ -313,7 +364,11 @@ function writePathArg(args: { file_path?: unknown; path?: unknown }): unknown {
  * Normalise and vet a path the model wants to WRITE. Returns the project-relative path, or a refusal
  * sentence. Shared by `write_file` and `edit_file` so the two doors cannot disagree.
  */
-function vetWritePath(raw: unknown, planOnly: boolean): { rel: string } | { refusal: string } {
+function vetWritePath(
+  raw: unknown,
+  planOnly: boolean,
+  gamePlatform?: GamePlatformId,
+): { rel: string } | { refusal: string } {
   if (typeof raw !== 'string' || !raw.trim()) {
     return { refusal: 'This tool needs a "file_path" — a project-relative path such as src/scripts/Player.ts.' };
   }
@@ -358,7 +413,7 @@ function vetWritePath(raw: unknown, planOnly: boolean): { rel: string } | { refu
     };
   }
 
-  const zone = READ_ONLY_ZONES.find((z) => z.test(rel));
+  const zone = readOnlyZonesFor(gamePlatform).find((z) => z.test(rel));
 
   if (zone) {
     return { refusal: `"${rel}" is in a read-only zone: ${zone.name}. It cannot be written.` };
@@ -391,8 +446,20 @@ function stringList(value: unknown): string[] {
     .map((entry) => entry.slice(0, CHECK_ERROR_MAX_CHARS));
 }
 
+/**
+ * The `/play` part of a check result as the server reads it. `note` is a platform probe's remark that
+ * does NOT fail the check — an Unreal Engine or Unity Engine frame that runs without its message bridge.
+ */
+type CheckedPlay = NonNullable<GameCheckResult['play']> & { note?: string };
+
+/** A check result with the platform probe's optional note on its `/play` part. */
+type CheckedGame = Omit<GameCheckResult, 'play'> & { play: CheckedPlay | null };
+
+/** The longest probe note kept from a browser result. */
+const PLAY_NOTE_MAX_CHARS = 400;
+
 /** A check result from a browser is untrusted: normalise every field before believing any of it. */
-function normaliseCheck(raw: unknown): GameCheckResult {
+function normaliseCheck(raw: unknown): CheckedGame {
   const r = (raw ?? {}) as Record<string, any>;
 
   const typecheck: GameCheckResult['typecheck'] =
@@ -402,13 +469,16 @@ function normaliseCheck(raw: unknown): GameCheckResult {
 
   const home = { errors: stringList(r.home?.errors) };
 
-  const play: GameCheckResult['play'] =
+  const play: CheckedPlay | null =
     r.play && typeof r.play === 'object'
       ? {
           errors: stringList(r.play.errors),
           hasScene: r.play.hasScene === true,
           meshes: Number.isFinite(r.play.meshes) ? Number(r.play.meshes) : 0,
           ready: r.play.ready === true,
+          ...(typeof r.play.note === 'string' && r.play.note.trim()
+            ? { note: r.play.note.trim().slice(0, PLAY_NOTE_MAX_CHARS) }
+            : {}),
         }
       : null;
 
@@ -430,6 +500,51 @@ function normaliseCheck(raw: unknown): GameCheckResult {
     (play === null || (play.errors.length === 0 && play.hasScene));
 
   return { ok: r.ok === true && derived, typecheck, home, play, screenshot };
+}
+
+/**
+ * The sentence a failed check with nothing else to read gets: what did not run on `/play`, in the
+ * project's own platform terms. Never "no Babylon scene" off BabylonJS.
+ * @param gamePlatform - The project's game platform; absent means BabylonJS.
+ * @param gameMode - The game mode the check played, when one was passed.
+ * @returns One actionable sentence.
+ */
+export function gameNotRunningSentence(gamePlatform: GamePlatformId | undefined, gameMode: string | undefined): string {
+  const modeName = gameMode ?? 'the game mode';
+
+  switch (gamePlatform ?? LEGACY_GAME_PLATFORM) {
+    case 'threejs':
+      return (
+        `The ThreeJS game did not start rendering on /play for ${modeName}: ` +
+        'window.GameManager.DebugState never reported a drawn frame and no game canvas was found.'
+      );
+    case 'unreal':
+    case 'unity':
+      return (
+        `The ${platformOrDefault(gamePlatform).label} game frame did not run on /play — check that ` +
+        'VITE_SCENE_BASE_URL in .env points at the served index.html, or leave it unset to play the mock game.'
+      );
+    default:
+      return `No Babylon scene was created on /play for ${modeName}.`;
+  }
+}
+
+/**
+ * The evidence line under a check verdict — what the probe saw on `/play`, in the platform's terms.
+ * @param gamePlatform - The project's game platform; absent means BabylonJS.
+ * @param play - The normalised `/play` result.
+ * @returns The line, without a leading newline.
+ */
+function playEvidenceLine(gamePlatform: GamePlatformId | undefined, play: CheckedPlay): string {
+  switch (gamePlatform ?? LEGACY_GAME_PLATFORM) {
+    case 'threejs':
+      return `Game: rendering=${play.hasScene} meshes=${play.meshes} frameDrawn=${play.ready}`;
+    case 'unreal':
+    case 'unity':
+      return `Game frame: running=${play.hasScene} bridge=${play.ready ? 'connected' : 'not connected'}`;
+    default:
+      return `Scene: hasScene=${play.hasScene} meshes=${play.meshes} ready=${play.ready}`;
+  }
 }
 
 export interface CheckGameToolResult {
@@ -515,7 +630,7 @@ export function createWorkspaceTools(ctx: WorkspaceToolContext): Record<string, 
     }),
     execute: async (args, { toolCallId, abortSignal }) => {
       const { content } = args;
-      const vetted = vetWritePath(writePathArg(args), ctx.planOnly);
+      const vetted = vetWritePath(writePathArg(args), ctx.planOnly, state.gamePlatform);
 
       if ('refusal' in vetted) {
         return vetted.refusal;
@@ -610,7 +725,7 @@ export function createWorkspaceTools(ctx: WorkspaceToolContext): Record<string, 
       replace_all: z.boolean().optional().describe('Replace every occurrence (default false)'),
     }),
     execute: async (args, { toolCallId, abortSignal }) => {
-      const vetted = vetWritePath(writePathArg(args), ctx.planOnly);
+      const vetted = vetWritePath(writePathArg(args), ctx.planOnly, state.gamePlatform);
 
       if ('refusal' in vetted) {
         return vetted.refusal;
@@ -700,18 +815,21 @@ export function createWorkspaceTools(ctx: WorkspaceToolContext): Record<string, 
 
   const checkGame = tool({
     description:
-      'Verify the game actually works: type-checks the project (`tsc -b`), loads the landing page, and — ' +
-      'when you pass `gameMode` — enters /play with that registered GameMode, checks a Babylon scene was ' +
-      'created, collects runtime errors and returns a screenshot you can SEE. Call it after you change ' +
-      'files, fix what it reports, and call it again until it passes. Your turn is not done until it passes.',
+      'Verify the game actually works: type-checks the project (`tsc -b`), loads the landing page, and ' +
+      'enters /play to check the game runs on the project’s game platform — with `gameMode` (the registered ' +
+      'game mode) on BabylonJS and ThreeJS; on Unreal Engine and Unity Engine `gameMode` is optional and the game ' +
+      'frame is checked. Collects runtime errors and returns a screenshot you can SEE. Call it after you ' +
+      'change files, fix what it reports, and call it again until it passes. Your turn is not done until it passes.',
     parameters: z.object({
       gameMode: z.string().optional().describe('The registered GameMode class to play, e.g. KartRacerMode'),
       sceneUrl: z.string().optional().describe('Optional scene URL to load with the GameMode'),
     }),
     execute: async ({ gameMode, sceneUrl }, { toolCallId, abortSignal }): Promise<CheckGameToolResult> => {
+      /* The platform rides along only off BabylonJS, so a BabylonJS check sends exactly what it always did. */
       const params = {
         ...(typeof gameMode === 'string' && gameMode.trim() ? { gameMode: gameMode.trim() } : {}),
         ...(typeof sceneUrl === 'string' && sceneUrl.trim() ? { sceneUrl: sceneUrl.trim() } : {}),
+        ...(state.gamePlatform ? { platform: state.gamePlatform } : {}),
       };
 
       const outcome = await relay(ctx, toolCallId, abortSignal, 'check', params, WORKSPACE_CHECK_TIMEOUT_MS);
@@ -727,9 +845,9 @@ export function createWorkspaceTools(ctx: WorkspaceToolContext): Record<string, 
         ...(check.play?.errors ?? []),
       ];
 
-      /* A failure with nothing to read is not actionable — name the missing scene. */
+      /* A failure with nothing to read is not actionable — name what did not run, in the platform's terms. */
       if (!check.ok && errors.length === 0 && check.play && !check.play.hasScene) {
-        errors.push(`No Babylon scene was created on /play for ${params.gameMode ?? 'the game mode'}.`);
+        errors.push(gameNotRunningSentence(state.gamePlatform, params.gameMode));
       }
 
       const capped = errors.slice(0, CHECK_MAX_ERRORS);
@@ -759,7 +877,11 @@ export function createWorkspaceTools(ctx: WorkspaceToolContext): Record<string, 
       }
 
       if (check.play) {
-        verdict += `\nScene: hasScene=${check.play.hasScene} meshes=${check.play.meshes} ready=${check.play.ready}`;
+        verdict += `\n${playEvidenceLine(state.gamePlatform, check.play)}`;
+
+        if (check.play.note) {
+          verdict += `\n${check.play.note}`;
+        }
       }
 
       /* Whole or nothing — half an image decodes to nothing and reads as a broken game (preview-tools). */

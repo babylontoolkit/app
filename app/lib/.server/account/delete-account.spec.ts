@@ -19,10 +19,8 @@ import { FsObjectStore } from '~/lib/.server/storage/store';
 import { setObjectStore } from '~/lib/.server/storage';
 import { FsChatIndex, setChatIndex } from '~/lib/.server/projects/chat-index';
 import { FsProjectStore, setProjectStore } from '~/lib/.server/projects/store';
-import { listChats, putChat } from '~/lib/.server/projects/message-store';
-import { putRemixSeed, seedKey } from '~/lib/.server/share/seed-store';
-import { putWorkingCopy, workingCopyKey } from '~/lib/.server/projects/working-copy';
 import { buildObjectKey, buildPrefix } from '~/lib/.server/share/publish';
+import { FsPublishedGameStore, setPublishedGameStore } from '~/lib/.server/share/published-games';
 import { FsGitTokenStore, setGitTokenStore } from '~/lib/.server/git/token-store';
 import { decideAccountDeletion, deleteAccount } from './delete-account';
 import type { AuthUser } from '~/lib/.server/supabase/auth';
@@ -109,6 +107,7 @@ describe('deleteAccount — the property: nothing of theirs is left', () => {
   let objects: FsObjectStore;
   let projects: FsProjectStore;
   let tokens: FsGitTokenStore;
+  let games: FsPublishedGameStore;
 
   beforeEach(async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'account-delete-'));
@@ -129,11 +128,14 @@ describe('deleteAccount — the property: nothing of theirs is left', () => {
      */
     tokens = new FsGitTokenStore({}, path.join(tmp, 'tokens'));
 
-    // All four, or this writes into the developer's real `.data/` — see `message-store.spec.ts`.
+    games = new FsPublishedGameStore(path.join(tmp, 'games'));
+
+    // All five, or this writes into the developer's real `.data/` — the stores fall back to it.
     setObjectStore(objects);
     setChatIndex(new FsChatIndex(path.join(tmp, 'index')));
     setProjectStore(projects);
     setGitTokenStore(tokens);
+    setPublishedGameStore(games);
   });
 
   afterEach(async () => {
@@ -141,27 +143,26 @@ describe('deleteAccount — the property: nothing of theirs is left', () => {
     setChatIndex(undefined);
     setProjectStore(undefined);
     setGitTokenStore(null);
+    setPublishedGameStore(undefined);
     await fs.rm(tmp, { recursive: true, force: true });
   });
 
-  /** A project with one of every kind of byte the platform holds for it. */
-  const givenAFullProject = async (name: string, userId = USER.id) => {
-    const project = await projects.create({ userId, name, templateId: 'racing' });
+  /** Everything the platform may hold for one project, including what an older version stored. */
+  const keysOf = (projectId: string) => [
+    `media/tasks/${projectId}/one.json`,
+    `messages/${projectId}/${crypto.randomUUID()}.json`,
+    `seeds/${projectId}.json`,
+    `working/${projectId}.json`,
+  ];
 
-    await putChat(project.id, {
-      serverChatId: crypto.randomUUID(),
-      title: 'Chat',
-      createdAt: '2026-01-01T00:00:00.000Z',
-      updatedAt: '2026-01-01T00:00:00.000Z',
-      messages: [{ role: 'user', content: 'hi' }],
-    });
-    await putRemixSeed(project.id, { 'a.ts': { type: 'file', content: 'x', isBinary: false } });
-    await putWorkingCopy(project.id, {
-      projectId: project.id,
-      seq: 1,
-      updatedAt: 'now',
-      files: { 'a.ts': { type: 'file', content: 'x', isBinary: false } },
-    });
+  const keysNaming = async (text: string) => (await objects.list('')).filter(({ key }) => key.includes(text));
+
+  const givenAFullProject = async (userId = USER.id) => {
+    const project = await projects.create({ userId, templateId: 'racing' });
+
+    for (const key of keysOf(project.id)) {
+      await objects.put(key, new TextEncoder().encode('{}'));
+    }
 
     return project;
   };
@@ -171,9 +172,9 @@ describe('deleteAccount — the property: nothing of theirs is left', () => {
    * version of the many-chats argument in `delete-leaves-nothing.spec.ts`.
    */
   it('reaps every project, not merely the first', async () => {
-    const a = await givenAFullProject('A');
-    const b = await givenAFullProject('B');
-    const c = await givenAFullProject('C');
+    const a = await givenAFullProject();
+    const b = await givenAFullProject();
+    const c = await givenAFullProject();
 
     const result = await deleteAccount(USER, {});
 
@@ -181,33 +182,44 @@ describe('deleteAccount — the property: nothing of theirs is left', () => {
     expect(await projects.listByUser(USER.id)).toEqual([]);
 
     for (const project of [a, b, c]) {
-      expect(await listChats(project.id)).toEqual([]);
-      expect(await objects.get(seedKey(project.id))).toBeNull();
-      expect(await objects.get(workingCopyKey(project.id))).toBeNull();
+      expect(await keysNaming(project.id)).toEqual([]);
     }
   });
 
-  /*
-   * 🔴 The published build. `unpublish` was reachable only from the Share dialog, so a delete removed
-   * the row that resolves `/play/:shareId` and left the built game — every asset — in object storage
-   * under a share-id prefix that no surviving record mentions. Unreachable and undeleted, i.e. the
-   * `messages/` orphan one door along.
-   */
-  it('deletes the published build, so a game a stranger could play stops existing', async () => {
-    const project = await givenAFullProject('Published');
-    const shareId = 'share-abc';
-
-    await projects.update(project.id, { shareId, sharedAt: new Date().toISOString() });
-
-    // Through `buildObjectKey`, so the fixture lands where a real publish puts it.
-    await objects.put(buildObjectKey(shareId, 'index.html'), new TextEncoder().encode('<html></html>'));
-    await objects.put(buildObjectKey(shareId, 'assets/game.js'), new TextEncoder().encode('game'));
-
-    expect(await objects.list(buildPrefix(shareId))).toHaveLength(2);
+  // Nothing else names that folder once the identity is gone, and other folders sit right beside it.
+  it('deletes the reference pictures an older version kept, and nothing beside them', async () => {
+    for (const key of [`assets/${USER.id}/kart.png`, 'assets/someone-else/ship.png', 'assets/shared/index.json']) {
+      await objects.put(key, new TextEncoder().encode('x'));
+    }
 
     await deleteAccount(USER, {});
 
-    expect(await objects.list(buildPrefix(shareId))).toEqual([]);
+    expect((await objects.list('assets/')).map(({ key }) => key).sort()).toEqual([
+      'assets/shared/index.json',
+      'assets/someone-else/ship.png',
+    ]);
+  });
+
+  /** A published game with two files, where a real publish puts them. */
+  const givenAGame = async (shareId: string, userId = USER.id) => {
+    await games.create({ shareId, userId, title: shareId, soloLaunch: false, galleryStatus: 'none', buildBytes: 4 });
+    await objects.put(buildObjectKey(shareId, 'index.html'), new TextEncoder().encode('<html></html>'));
+    await objects.put(buildObjectKey(shareId, 'assets/game.js'), new TextEncoder().encode('game'));
+  };
+
+  // A game belongs to the account, not to a project, so deleting the projects alone would leave it online.
+  it('deletes every published game and its files, including one staff had removed', async () => {
+    await givenAGame('share-one');
+    await givenAGame('share-two');
+    await givenAGame('share-removed');
+    await games.markRemoved('share-removed');
+
+    expect(await objects.list(buildPrefix('share-one'))).toHaveLength(2);
+
+    await deleteAccount(USER, {});
+
+    expect(await objects.list('builds/')).toEqual([]);
+    expect(await games.listByOwner(USER.id)).toEqual([]);
   });
 
   /*
@@ -243,9 +255,9 @@ describe('deleteAccount — the property: nothing of theirs is left', () => {
    * or credentials — and nothing in the assertions above would notice if it did.
    */
   it('CONTROL — touches nothing belonging to anybody else', async () => {
-    await givenAFullProject('Mine');
+    await givenAFullProject();
 
-    const theirs = await givenAFullProject('Theirs', 'someone-else');
+    const theirs = await givenAFullProject('someone-else');
     await tokens.put({
       userId: 'someone-else',
       provider: 'github',
@@ -254,17 +266,20 @@ describe('deleteAccount — the property: nothing of theirs is left', () => {
       updatedAt: '2026-01-01T00:00:00.000Z',
     });
 
+    await givenAGame('share-mine');
+    await givenAGame('share-theirs', 'someone-else');
+
     await deleteAccount(USER, {});
 
+    expect(await objects.list(buildPrefix('share-theirs'))).toHaveLength(2);
+    expect(await games.listByOwner('someone-else')).toHaveLength(1);
     expect(await projects.listByUser('someone-else')).toHaveLength(1);
-    expect(await listChats(theirs.id)).toHaveLength(1);
-    expect(await objects.get(seedKey(theirs.id))).not.toBeNull();
-    expect(await objects.get(workingCopyKey(theirs.id))).not.toBeNull();
+    expect(await keysNaming(theirs.id)).toHaveLength(4);
     expect(await tokens.get('someone-else', 'github')).not.toBeNull();
   });
 
   it('is idempotent — a retry after a partial failure completes rather than throwing', async () => {
-    await givenAFullProject('A');
+    await givenAFullProject();
 
     await deleteAccount(USER, {});
 

@@ -33,6 +33,27 @@ const FIXED_NAMES = [
   'generate_sound',
   'mcp_list_tools',
   'mcp_call',
+
+  /* The Desktop Client Bridge tools (unreal-engine-control D-P1), always declared, last. */
+  'unity_project',
+  'unity_list_commands',
+  'unity_command',
+  'unity_cli',
+  'unity_run_script',
+  'blender_run_script',
+  'blender_setup',
+  'blender_project',
+  'blender_serve',
+  'unity_capture',
+  'unity_dev_server',
+  'unity_editor',
+  'unreal_project',
+  'unreal_editor',
+  'unreal_tools',
+  'unreal_call',
+  'unreal_package',
+  'unreal_serve',
+  'bridge_job',
 ];
 
 function props(name: string): Record<string, unknown> {

@@ -34,7 +34,7 @@ describe('toProjectRelativePath', () => {
 
   it('is idempotent, so it is safe on a value of unknown provenance', () => {
     /*
-     * Store keys, repo trees and working copies do not agree about which form they carry, and the
+     * Store keys, repo trees and saved copies do not agree about which form they carry, and the
      * call sites cannot always tell. Running it twice must not eat a directory named like a root.
      */
     for (const input of ['/home/project/a/b.ts', 'a/b.ts', '/project/workspace/x.ts']) {

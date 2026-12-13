@@ -13,7 +13,7 @@
  *     overriding a model per turn — the API has no such override (`provisionManagedAgents`);
  *   - the synced `bt-*` skills, through the Skills API (the skill store's `listActive` already honours
  *     `skills/exclusions.ts` at its read seam, so an excluded skill is never even read here);
- *   - the Agent Reference (`reference.md`, `references/**`, `training/**` of `babylontoolkit/agent` at the
+ *   - the Agent Reference (`reference.md`, `references/**`, `training/**` of `codewrxai/agent` at the
  *     version's `sourceCommitSha`) uploaded once per SHA through the Files API (D12). Those are SESSION
  *     resources, not agent fields, so they are recorded for T5 to mount under `/workspace/agent/<rel>`.
  *
@@ -183,13 +183,27 @@ interface SkillBundle {
   contentHash: string;
 }
 
+/** Anything the Skills API reads as an XML tag, such as a `<slug>` or `</name>` placeholder. */
+const XML_TAG_PATTERN = /<(\/?[A-Za-z][^<>]*)>/g;
+
+/**
+ * The Skills API refuses (HTTP 400) a SKILL.md whose `description` holds anything that looks like an
+ * XML tag, and the bt-* skills write usage placeholders that way (`.agents/specs/<slug>/`). Each tag
+ * is rewritten with single angle quotes (`‹slug›`), which read the same to the model and are not
+ * markup. Only the uploaded copy changes: the synced skill and its repo source are untouched.
+ */
+export function skillsApiDescription(description: string): string {
+  return description.replace(XML_TAG_PATTERN, '‹$1›');
+}
+
 /**
  * The store keeps SKILL.md with its frontmatter STRIPPED (`body`), and the Skills API needs it back:
  * the platform indexes `name` + `description` from it. The description is JSON-quoted, which is valid
  * YAML for any text (a colon in an unquoted description would not be).
  */
 function skillMarkdown(skill: SkillVersion): string {
-  const lines = ['---', `name: ${skill.name}`, `description: ${JSON.stringify(skill.description)}`];
+  const description = skillsApiDescription(skill.description);
+  const lines = ['---', `name: ${skill.name}`, `description: ${JSON.stringify(description)}`];
 
   if (skill.dependencies.length > 0) {
     lines.push(`dependencies: ${skill.dependencies.join(', ')}`);

@@ -32,6 +32,7 @@
  *  - **`public/babylon.png` + `public/spinner.png`** — framework-required, and the canonical smoke
  *    test that the binary file layer is honest (`spec/binary-files.md`).
  */
+import type { GamePlatformSampleGame } from '~/types/game-registry';
 import type { TemplateFile } from '~/types/template';
 
 /**
@@ -91,7 +92,11 @@ export function removeStrictMode(source: string): string {
     .replace(/\n{3,}/g, '\n\n');
 }
 
-/** Any package whose version the toolkit pins exactly for its peers. */
+/**
+ * Any package whose version the toolkit pins exactly for its peers. Only packages a starter actually
+ * LISTS are ever touched — a ThreeJS, Unreal Engine or Unity Engine starter declares none of them, so its
+ * `package.json` passes through with only its name changed.
+ */
 function mustPinExactly(name: string): boolean {
   return name.startsWith('@babylonjs/') || name.startsWith('@babylonjs-toolkit/');
 }
@@ -135,7 +140,37 @@ export function toPackageName(title: string): string {
     .replace(/^-+|-+$/g, '')
     .slice(0, 60);
 
-  return slug || 'babylon-game';
+  return slug || DEFAULT_PACKAGE_NAME;
+}
+
+/** The package name a title with no usable characters gets — platform-neutral, since not every project is BabylonJS. */
+const DEFAULT_PACKAGE_NAME = 'game';
+
+/** The env file a sample game build is written to; the hygiene `.gitignore` already lists it. */
+const SAMPLE_GAME_ENV_PATH = '.env';
+
+/**
+ * Point an Unreal Engine or Unity Engine project's viewer at its platform's hosted sample build, by writing
+ * `VITE_SCENE_BASE_URL` / `VITE_SCENE_LIST` into `.env` (the variables both starters read). Pure.
+ *
+ * Without a configured sample game (the default today) the files come back unchanged, so the
+ * starter's own scene defaults and env files stay exactly as it ships them.
+ * @param files - The project's files.
+ * @param sampleGame - The platform's `sample_game`, if any.
+ * @returns The files, with `.env` written or replaced when a sample game is configured.
+ */
+export function applySampleGameEnv(
+  files: TemplateFile[],
+  sampleGame: GamePlatformSampleGame | undefined,
+): TemplateFile[] {
+  if (!sampleGame?.scene_base_url) {
+    return files;
+  }
+
+  const content = `VITE_SCENE_BASE_URL=${sampleGame.scene_base_url}\nVITE_SCENE_LIST=${sampleGame.scene_list}\n`;
+  const envFile: TemplateFile = { name: SAMPLE_GAME_ENV_PATH, path: SAMPLE_GAME_ENV_PATH, content, isBinary: false };
+
+  return [...files.filter((file) => file.path !== SAMPLE_GAME_ENV_PATH), envFile];
 }
 
 /**

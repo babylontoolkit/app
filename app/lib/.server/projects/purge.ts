@@ -1,24 +1,21 @@
 /**
- * Deleting a project deletes everything the project named (SPEC §4.5.4b, §4.8, §5).
+ * Deleting a project forgets what the platform knows about it (SPEC §4.5.4d, §4.8, §5).
  *
- * Lifted VERBATIM out of `DELETE /api/projects/:id` when account deletion (§4.5.1) needed the same
- * reaper. It is one function rather than two call sites doing the same list of deletes because the
- * list is long, every entry on it exists because it was once MISSING, and the failure mode of a
- * divergence is silent: the second caller quietly leaves bytes behind and reports success. That is
- * the two-writers drift this codebase keeps rediscovering — here it would be over the user's whole
- * conversation history.
+ * The project itself is a folder on the user's computer, and the browser removes or keeps that. What is here
+ * is its record, the AI sessions of its chats, its render records and its VM, and whatever an older version of
+ * the app had stored. `DELETE /api/projects/:id` and account deletion (§4.5.1) share this one function: two
+ * lists of the same deletes would diverge, and the second caller would leave data behind while reporting
+ * success.
  *
  * `delete-leaves-nothing.spec.ts` drives the ROUTE and asserts the property (after a delete, storage
  * holds nothing belonging to that project), so it covers this module too.
  */
-import { deleteMessages } from './message-store';
 import { assertDeleteSettled, settleBeforeDelete } from '~/lib/.server/agent-managed/delete-settle';
-import { deleteWorkingCopy } from './working-copy';
+import { getChatIndex } from './chat-index';
 import { getProjectStore } from './store';
-import { deleteRemixSeed } from '~/lib/.server/share/seed-store';
-import { unpublish } from '~/lib/.server/share/publish';
 import { deleteSandbox } from '~/lib/.server/sandbox/service';
-import { refundProjectCreate } from '~/lib/.server/billing/project-create-service';
+import { mediaTaskPrefix } from '~/lib/.server/media/store';
+import { getObjectStore } from '~/lib/.server/storage';
 import { getMonitor } from '~/lib/.server/monitoring';
 import { createScopedLogger } from '~/utils/logger';
 import type { Project } from './types';
@@ -30,32 +27,69 @@ export interface PurgeProjectOptions {
   userId: string;
 
   context?: unknown;
-
-  /**
-   * Refund the flat creation charge if this project never delivered a build (§4.4a).
-   *
-   * True for an ordinary project delete. **False when the whole account is going**, because a refund
-   * credits a ledger belonging to a user who is about to stop existing: it moves no money anybody can
-   * spend, and it appends fresh rows to the financial record at the moment we are trying to close it.
-   */
-  refundCreation?: boolean;
 }
 
 /**
- * Reap one project: bytes first, row second, every time.
+ * Delete every stored object whose key starts with `prefix`.
+ * @param prefix - A folder of keys, ending in `/`.
+ */
+export async function deleteEverythingUnder(prefix: string, context?: unknown): Promise<void> {
+  const objects = getObjectStore(context);
+
+  for (const object of await objects.list(prefix)) {
+    await objects.delete(object.key);
+  }
+}
+
+/**
+ * Forget the project's render records (§4.16): each holds the user's prompt until the browser confirms that
+ * the file is saved, so an unconfirmed one would outlive the project that asked for it.
  *
- * The project id is the ONLY handle on this user's bytes — the seed, the conversation, the working
- * copy and the published build all live at keys derived from it. Delete the row first and a failure
- * here strands them with nothing left that can name them: invisible, un-deletable, and (for the chat)
- * still ours after the user pressed Delete believing it gone. Losing bytes whose project survives is
- * recoverable; the reverse is not.
+ * Only after the settlement above. The charge itself is a `generations` row and a ledger row, which stay.
+ */
+async function deleteMediaTasks(projectId: string, context?: unknown): Promise<void> {
+  await deleteEverythingUnder(mediaTaskPrefix(projectId), context);
+}
+
+/**
+ * Delete what an older version of the app stored for this project: its conversations, its recovery copy and the
+ * copy other people could remix. Nothing writes or reads these any more, but a server that was upgraded keeps
+ * them until their project is deleted. Remove this when no such server is left.
+ */
+async function deleteOldCopies(projectId: string, context?: unknown): Promise<void> {
+  const objects = getObjectStore(context);
+
+  await deleteEverythingUnder(`messages/${projectId}/`, context);
+
+  for (const folder of ['messages', 'working', 'seeds']) {
+    await objects.delete(`${folder}/${projectId}.json`);
+  }
+}
+
+/**
+ * Delete one conversation that an older version of the app stored. See `deleteOldCopies`.
+ * @param projectId - A project the caller has proven is the user's.
+ * @param chatId - A valid server chat id: it becomes part of a storage key.
+ */
+export async function deleteOldChatCopy(projectId: string, chatId: string, context?: unknown): Promise<void> {
+  await getObjectStore(context).delete(`messages/${projectId}/${chatId}.json`);
+}
+
+/**
+ * Reap one project: stored data first, row second, every time.
+ *
+ * A published game is NOT the project's (§4.8): it has its own record and its own files, and it stays
+ * online until its owner takes it offline, staff remove it, or the account is deleted.
+ *
+ * The project id is the ONLY handle on what is stored for it: every key is derived from it. Delete the row
+ * first and a failure here strands the rest with nothing left that can name it.
  */
 export async function purgeProject(project: Project, options: PurgeProjectOptions): Promise<void> {
-  const { userId, context, refundCreation = true } = options;
+  const { userId, context } = options;
 
   /*
    * 🔴 SETTLE FIRST (no-unbilled-usage D4). The chat index rows hold every managed session id and cost
-   * cursor of this project, and `deleteMessages` (and the project row's cascade) removes them: a session
+   * cursor of this project, and they are removed below (and by the project row's cascade): a session
    * still running, or with usage past its cursor, would never be billed. Interrupts, settles and archives
    * each session, and settles any `running` legacy row of the project. Never throws; a settlement that
    * cannot complete leaves a durable orphan record for the billing sweep. Account deletion purges every
@@ -67,51 +101,10 @@ export async function purgeProject(project: Project, options: PurgeProjectOption
    */
   assertDeleteSettled(await settleBeforeDelete({ userId, projectId: project.id, context }), 'Deleting this project');
 
-  /*
-   * 🔴 The PUBLISHED BUILD goes first, and it was missing entirely until account deletion went looking
-   * for it. `unpublish` was only ever reachable from the Share dialog, so deleting a published project
-   * removed the row that resolves `/play/:shareId` and left the built game — every asset, the whole
-   * `dist/` — in object storage under a prefix keyed by a share id no surviving record mentions. Same
-   * shape as the orphaned `messages/` payload this function's own history is about, one door along.
-   *
-   * It runs first because it is the only public surface here: whatever else fails afterwards, the game
-   * has already stopped being servable to strangers.
-   *
-   * Best-effort in the same sense as the sandbox below — reported, never swallowed (`spec/fail-loud.md`).
-   * `unpublish` also writes the project row, which is fine: the row is deleted further down, and a
-   * failure to update it must not keep a public build alive.
-   */
-  if (project.shareId) {
-    try {
-      await unpublish(project, context);
-    } catch (error) {
-      logger.warn(`Could not unpublish ${project.id} (${project.shareId}): ${(error as Error)?.message}`);
-      getMonitor(context).captureException(error, {
-        scope: 'share.unpublish-on-delete',
-        userId,
-        tags: { projectId: project.id, shareId: project.shareId },
-      });
-    }
-  }
-
-  /*
-   * 🔴 The MESSAGES delete is not tidiness. It did not exist: `DELETE /api/projects/:id` removed the
-   * row and left `messages/{projectId}.json` behind forever, because the key was private to the
-   * messages route and nothing else could address it. "Delete my project" left the conversation on our
-   * servers.
-   *
-   * Both are unconditional: deleting an absent object is a no-op, and asking a hint first
-   * (`remixSeedAt`) leaves the bytes behind on any disagreement between hint and storage.
-   */
-  await deleteRemixSeed(project.id, context);
-  await deleteMessages(project.id, context);
-
-  /*
-   * The working copy (§4.5.4c) — the platform's recovery buffer for this project's files. Same
-   * unconditional rule as the two above: bytes must never outlive the record that named them, and it
-   * holds the user's whole game, so leaving it behind is the worst version of that orphan.
-   */
-  await deleteWorkingCopy(project.id, context);
+  // Unconditional: deleting what is not there is a no-op, and the local chat index has no cascade.
+  await getChatIndex(context).removeByProject(project.id);
+  await deleteMediaTasks(project.id, context);
+  await deleteOldCopies(project.id, context);
 
   /*
    * The project's VM (migration 0013). Same orphan rule as the bytes above, with money attached: the
@@ -140,24 +133,8 @@ export async function purgeProject(project: Project, options: PurgeProjectOption
   }
 
   /*
-   * The flat creation charge comes BACK if this project never delivered a build (§4.4a, migration
-   * 0015) — i.e. it never had a generation the user was actually charged for. That is the observable
-   * definition of "creation did not deliver", and it correctly declines to refund someone who built a
-   * game and then deleted it.
-   *
-   * On the SERVER's delete path deliberately, not the client's `rollbackRegisteredProject`: that one is
-   * fire-and-forget and never rejects, so a refund hung off it is a refund that can silently not happen.
-   *
-   * 🔴 AFTER `store.delete`, never before. A refund written first is paid again on every retry of a
-   * FAILED delete — and a failed delete leaves the card in place, so retrying is exactly what the user
-   * does next. Ordering it here means the money only moves once the project is actually gone, and
-   * `requireOwnedProject` then 404s the retry before it can reach this line. Two CONCURRENT deletes
-   * still race past that, so uniqueness is enforced structurally by migration 0015's partial unique
-   * index — the ordering and the index close different holes, so keep both.
+   * The row goes last. The flat creation charge is NOT given back (owner, 2026-12-12): it paid for the
+   * private starter's files, and a refund here let someone keep the template and get the credits back.
    */
   await getProjectStore(context).delete(project.id);
-
-  if (refundCreation) {
-    await refundProjectCreate({ userId, projectId: project.id, context });
-  }
 }

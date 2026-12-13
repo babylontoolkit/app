@@ -7,7 +7,7 @@
  * wrong are asymmetric and both silent:
  *
  *   - answering `mismatch` where the truth is "no claim" closes the gate on a healthy warm VM and
- *     restores a stale client copy over live work (the MEASURED bug: a working copy serialized
+ *     restores a stale client copy over live work (the MEASURED bug: a saved copy serialized
  *     mid-watcher-lag reverted a generated `Home.css` two hours after it was built);
  *   - answering anything but `mismatch` for a sandbox that genuinely belongs to another project lets
  *     that project's files become this project's truth, and then be pushed to this project's repo.

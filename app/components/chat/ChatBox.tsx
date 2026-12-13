@@ -14,6 +14,8 @@ import { SpeechRecognitionButton } from '~/components/chat/SpeechRecognition';
 import { ContextIndicator } from './ContextIndicator';
 import { EffortPanel } from './EffortPanel';
 import { EffortPill } from './EffortPill';
+import { GamePlatformPanel } from './GamePlatformPanel';
+import { GamePlatformPill } from './GamePlatformPill';
 import { SupabaseConnection } from './SupabaseConnection';
 import { ExpoQrModal } from '~/components/workbench/ExpoQrModal';
 import styles from './BaseChat.module.scss';
@@ -102,6 +104,13 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
   const activeProjectId = useStore(projectIdStore);
   const planAvailable = Boolean(activeProjectId);
   const effectiveChatMode = planAvailable ? props.chatMode : 'build';
+
+  /*
+   * The GAME PLATFORM pill (`game-platform-pill` T4) shows exactly while a send would CREATE a project:
+   * no project and no chat yet — the same condition `Chat.client`'s Path A branch tests. A project's
+   * platform is fixed when it is created, so once one exists the choice no longer means anything.
+   */
+  const platformPillShown = !activeProjectId && !props.chatStarted;
 
   /*
    * Setting the input through a synthetic change event is the existing convention in this codebase
@@ -486,7 +495,23 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
              * turn takes the user's effort like every other turn, so it must be settable before the first
              * send. The panel's anchor comes AFTER the pill for the same reason as `ModelTierPanel`'s.
              */}
-            <EffortPill compact={props.chatStarted} />
+            {/*
+             * The GAME PLATFORM pill + picker first: it decides what the send creates, so it leads the
+             * standing properties. Same pill/anchor arrangement as the effort pair beside it.
+             *
+             * ⚠️ ROOM (§4.1a, measured live 2026-12-09 at 1440px): the landing composer row is 468px of
+             * content, the left group 228px, the labelled effort pill 87px and the model pill 81px — 60px
+             * spare. The platform pill is ~106px (fixed at "Unreal Engine"), so while it is shown the
+             * effort pill takes its COMPACT meter (26px, level named in its tooltip), exactly as it does
+             * in an open project. Labelled, the two would push the model pill past the composer's border.
+             */}
+            {platformPillShown && (
+              <>
+                <GamePlatformPill />
+                <GamePlatformPanel />
+              </>
+            )}
+            <EffortPill compact={props.chatStarted || platformPillShown} />
             <EffortPanel />
             <ModelTierPill />
             <ModelTierPanel />

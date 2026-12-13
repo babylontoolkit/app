@@ -8,6 +8,8 @@
  */
 import { type ActionFunctionArgs } from '@remix-run/cloudflare';
 import { projectOwesBuild } from '~/lib/agent/creation-plan';
+import { isCompanionName } from '~/lib/bridge/companions';
+import { parseProjectCompanion } from '~/lib/bridge/validate';
 import { createDataStream, formatDataStreamPart, type DataStreamWriter, type Message } from 'ai';
 import { createScopedLogger } from '~/utils/logger';
 import type { AgentGeneration } from '~/lib/.server/agent/proxy';
@@ -81,28 +83,12 @@ async function agentAction({ context, request }: ActionFunctionArgs) {
     chatMode?: 'discuss' | 'build';
 
     /**
-     * The user's "Use Asset Library" preference (§4.4d, Control Panel → Features, default ON).
-     * Only an explicit `false` opts this generation out of the pinned Synty library block —
-     * absent means ON, so an older client silently keeps the shipped default.
-     */
-    useAssetLibrary?: boolean;
-
-    /**
-     * The user's "Toolkit systems" preference (§4.4e, Control Panel → Features, default `'auto'`).
-     * An unrecognised value — including absent, from an older client — resolves DOWN to `'auto'`,
-     * which pushes no block at all. Forwarded RAW: `toolkitSystemsNoteForRequest` owns the parse, so
-     * the browser and the server can never disagree about what a value means.
-     */
-    toolkitSystems?: string;
-
-    /**
      * Which phase of the creation plan this turn is (§4.4e, `~/lib/agent/creation-plan`).
      *
-     * Forwarded RAW for the `toolkitSystems` reason: the proxy owns the parse, and
-     * `parseCreationPhaseId` resolves an unrecognised value DOWN to "no phase" rather than to a
-     * default. That direction matters here because one phase (`art`) carries the media tools, which
-     * spend credits — inventing a more capable phase than the caller named is the expensive
-     * direction, and it throws nothing.
+     * Forwarded RAW: the proxy owns the parse, and `parseCreationPhaseId` resolves an unrecognised
+     * value DOWN to "no phase" rather than to a default. That direction matters here because one phase
+     * (`art`) carries the media tools, which spend credits — inventing a more capable phase than the
+     * caller named is the expensive direction, and it throws nothing.
      *
      * Meaningless on any turn that is not a first build turn; the proxy ignores it there, so a forged
      * value on an ordinary edit buys nothing at all.
@@ -116,8 +102,15 @@ async function agentAction({ context, request }: ActionFunctionArgs) {
      */
     gameBackend?: { connected: boolean; projectRef?: string; rlsConfirmed?: boolean };
 
-    /** Asset introspection summaries the client attached for referenced assets (§4.9). */
-    assetNotes?: string[];
+    /**
+     * The game's companion project and the name to create one under (§4.17), from the user's own project folder.
+     * Both are checked here, used for this one turn, and never stored or logged (§4.5.4d).
+     */
+    companion?: unknown;
+    companionName?: unknown;
+
+    /** What the user's 3D models contain, read in the browser (§4.9). Untrusted: `modelComponentsNote` caps it. */
+    assetNotes?: unknown;
 
     /**
      * MCP tools actually running in the project's WebContainer (§4.14). The proxy uses them to tell the
@@ -241,15 +234,18 @@ async function agentAction({ context, request }: ActionFunctionArgs) {
       effort: body.effort,
       owesBuild: projectOwesBuild(project?.creationHandoff),
 
-      /* The ROW's plan — which phases a managed first build still owes (T9); never the body's `creationPhase`. */
+      /* The ROW's plan (phases a first build still owes, T9) and game platform (T6) — never the body's. */
       creationPlan: project?.creationHandoff?.plan,
       starterId: project?.templateId,
-      useAssetLibrary: body.useAssetLibrary,
+      gamePlatform: project?.platform,
 
-      /* Plan mode (§4.2.9) — read-only by the managed dispatcher's wall (managed-only plan D1). */
+      companion: parseProjectCompanion(body.companion),
+      companionName: isCompanionName(body.companionName) ? body.companionName : undefined,
+
+      assetNotes: body.assetNotes,
+
+      /* Plan mode (§4.2.9, read-only by the dispatcher's wall, D1) and the live MCP tools (§4.14, `mcp_*`, D4). */
       chatMode: body.chatMode,
-
-      /* The project's live MCP tools (§4.14), reached through `mcp_list_tools` / `mcp_call` (D4). */
       mcpTools: body.mcpTools,
       resume,
       context,
@@ -423,8 +419,8 @@ async function streamGeneration(stream: DataStreamWriter, generation: AgentGener
   });
 
   /*
-   * Managed engine (T10): name the assistant message as the server stores it, so the client's later
-   * full-list save and the server-written transcript agree on ONE id per turn. `start_step` is the AI
+   * Managed engine (T10): give the assistant message the turn's own id, so a reply saved
+   * part-way and the resumed reply agree on ONE id per turn. `start_step` is the AI
    * SDK's own way to set it; the legacy engine never fires this, so its stream is unchanged.
    */
   generation.onAssistantMessageId?.((messageId) => {
@@ -569,9 +565,9 @@ async function streamGeneration(stream: DataStreamWriter, generation: AgentGener
   }
 
   /*
-   * The four annotations — built by `buildTurnAnnotations` (`agent/turn-annotations.ts`), which the
-   * managed engine also uses for the transcript it writes server-side (T10), so the stream and the
-   * stored record cannot disagree. Written in the same order as ever: usage, agentMeta, agentWorkspace
+   * The four annotations — built by `buildTurnAnnotations` (`agent/turn-annotations.ts`), one
+   * builder for both engines, and the client saves them with the message in the project's folder, so a
+   * reopened chat shows the same turn. Written in the same order as ever: usage, agentMeta, agentWorkspace
    * (absent with the loop off), credits — the credits AFTER the text, from a settled number (§4.6).
    *
    * What each carries, and why, is documented on the builder: `generationId` (the repair loop names

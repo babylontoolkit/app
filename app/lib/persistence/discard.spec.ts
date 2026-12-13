@@ -265,13 +265,14 @@ describe('the facts a completed discard leaves behind', () => {
      */
     expect(
       selectMountSource({
+        hasLocalDir: true,
         linked: true,
         lastSyncedCommitSha: HEAD,
         remoteHead: HEAD,
         localSeq: 7,
         syncedSeq: 7,
       }),
-    ).toEqual({ source: 'local', unsavedWork: false });
+    ).toEqual({ source: 'disk', unsavedWork: false });
 
     /*
      * 🔴 THE CONTROL. The same discard, discharged through the top-up path: a new checkpoint was
@@ -281,12 +282,13 @@ describe('the facts a completed discard leaves behind', () => {
      */
     expect(
       selectMountSource({
+        hasLocalDir: true,
         linked: true,
         lastSyncedCommitSha: HEAD,
         remoteHead: HEAD,
         localSeq: 8,
         syncedSeq: 7,
       }),
-    ).toEqual({ source: 'local', unsavedWork: true });
+    ).toEqual({ source: 'disk', unsavedWork: true });
   });
 });

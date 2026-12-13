@@ -39,3 +39,37 @@ export const BUILD_STALL_MESSAGE =
 export function isBuildStalled(nowMs: number, lastOutputAtMs: number, timeoutMs = BUILD_STALL_TIMEOUT_MS): boolean {
   return nowMs - lastOutputAtMs >= timeoutMs;
 }
+
+/**
+ * How long a finished build's output may stay open before the build is judged on what it printed.
+ *
+ * Found live on WebContainer (2026-12-11): `npm run build` exits 0 in about 17 s but its output stream
+ * never closes, because the stream also carries the process's descendants. `#runBuildAction` awaited
+ * that stream after the exit, so Share sat on "Building & publishing…" with `dist/` already written and
+ * the build action left `running`. The agent executor's `runSegment` already bounds the same drain.
+ */
+export const BUILD_OUTPUT_DRAIN_MS = 2_000;
+
+/**
+ * Waits for a finished build's output to close, but never longer than the drain window.
+ * @param outputClosed - Settles when the output stream has been read to its end (or errored).
+ * @param drainMs - The longest wait after the process exited.
+ * @returns `closed` when the stream ended in time, otherwise `still-open`.
+ */
+export async function drainBuildOutput(
+  outputClosed: Promise<unknown>,
+  drainMs: number = BUILD_OUTPUT_DRAIN_MS,
+): Promise<'closed' | 'still-open'> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const windowClosed = new Promise<'still-open'>((resolve) => {
+    timer = setTimeout(() => resolve('still-open'), drainMs);
+  });
+  const ended = outputClosed.then(
+    () => 'closed' as const,
+    () => 'closed' as const,
+  );
+  const outcome = await Promise.race([ended, windowClosed]);
+  clearTimeout(timer);
+
+  return outcome;
+}

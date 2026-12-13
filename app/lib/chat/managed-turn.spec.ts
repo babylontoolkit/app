@@ -72,7 +72,7 @@ describe('resumeAction', () => {
     expect(resumeAction(undefined, undefined)).toEqual({ kind: 'append', content: RESUME_PLACEHOLDER });
   });
 
-  it('RELOADS over the server-written partial reply of the pending turn (T10) — appending would show it twice', () => {
+  it('RELOADS over the saved partial reply of the pending turn (T10) — appending would show it twice', () => {
     expect(resumeAction('assistant', 'make it drift', `${MANAGED_ASSISTANT_ID_PREFIX}sevt_9`)).toEqual({
       kind: 'reload',
     });

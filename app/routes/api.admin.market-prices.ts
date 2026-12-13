@@ -48,14 +48,28 @@ const BAKED_BY_PROVIDER: Record<MarketPriceProvider, typeof BAKED_MARKET_PRICES>
 /**
  * Which marketplace a request is about.
  *
- * 🔴 The value arrives in an ADMIN-supplied body and selects which price list a promotion overwrites,
- * so an unrecognised value must never be coerced — writing one gateway's rates over KIE's pointer is a
- * silent repricing of every generation. Default `KIE` preserves the pre-2026-08-10 request shape
- * exactly (an older admin bundle sends no provider), and anything else is refused by name.
+ * 🔴 The value selects which price list a promotion overwrites, so an unrecognised value is never
+ * coerced — writing one gateway's rates over another's pointer is a silent repricing of every
+ * generation — and is refused by name.
+ *
+ * An ABSENT value means Anthropic on a READ (owner, 2026-12-11: it is the only list that prices agent
+ * turns, so it is the one the panel opens on). A WRITE must name its list: defaulting a promotion or a
+ * rollback would apply it to Anthropic's live LLM prices without anyone having said so (the panel
+ * always sends `provider`).
  */
-function requireProvider(value: unknown): MarketPriceProvider {
+function requireProvider(value: unknown, use: 'read' | 'write'): MarketPriceProvider {
   if (value === undefined || value === null || value === '') {
-    return 'KIE';
+    if (use === 'read') {
+      return 'Anthropic';
+    }
+
+    throw new Response(
+      JSON.stringify({
+        error: true,
+        message: `Name the price list to change: provider must be one of ${MARKET_PRICE_PROVIDERS.join(', ')}.`,
+      }),
+      { status: 400, headers: { 'content-type': 'application/json' } },
+    );
   }
 
   const match = MARKET_PRICE_PROVIDERS.find((name) => name === value);
@@ -79,7 +93,7 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
 
     const store = getObjectStore(context);
     const url = new URL(request.url);
-    const provider = requireProvider(url.searchParams.get('provider') ?? undefined);
+    const provider = requireProvider(url.searchParams.get('provider') ?? undefined, 'read');
 
     const [active, pointer, versions] = await Promise.all([
       ensureMarketPrices(provider, context),
@@ -122,7 +136,7 @@ interface MarketPricesActionBody {
   /** fetch-feed: optional server-side model filter. */
   filter?: string;
 
-  /** Which marketplace this action targets. Absent = KIE, the original request shape. */
+  /** Which marketplace this action targets. Required: a write never defaults to a list. */
   provider?: string;
 }
 
@@ -133,7 +147,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
     const body = await request.json<MarketPricesActionBody>();
     const store = getObjectStore(context);
 
-    const provider = requireProvider(body.provider);
+    const provider = requireProvider(body.provider, 'write');
 
     if (body.action === 'promote') {
       const result = await promoteMarketPrices(store, provider, body.list, { note: body.note });

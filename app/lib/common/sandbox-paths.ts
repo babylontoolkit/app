@@ -31,7 +31,7 @@
  * Every root a provider may put a project at.
  *
  * A LIST, not a single constant, because a file map can outlive the provider that produced it — a
- * working copy (§4.5.4c) written under WebContainer is restored into a CodeSandbox project, and its
+ * checkpoint (§4.12) written under WebContainer is restored into a CodeSandbox project, and its
  * keys still carry the old root. Recognising both is what makes that survivable rather than a
  * project full of paths nothing matches.
  *
@@ -53,7 +53,7 @@ export const SANDBOX_ROOTS = ['/home/project', '/project/workspace'] as const;
  *
  * Idempotent by construction: an already-relative path has no root to strip and comes back
  * unchanged, so it is safe to call on a value of unknown provenance — which is the common case,
- * since store keys, repo trees and working copies do not agree about which form they carry.
+ * since store keys, repo trees and checkpoints do not agree about which form they carry.
  */
 export function toProjectRelativePath(rawPath: string): string {
   for (const root of SANDBOX_ROOTS) {
@@ -85,8 +85,8 @@ export function isSandboxAbsolutePath(rawPath: string): boolean {
  *
  * That is not hypothetical. `recordAgentWrite` was handed `action.filePath` — which is
  * project-relative, always, because that is the artifact format the model emits — through a parameter
- * declared as `absoluteFilePath`, so **every file the model wrote was in the map, in the ZIP, in the
- * working copy and in the model's own context TWICE**. Measured on a real project: 14 duplicated
+ * declared as `absoluteFilePath`, so **every file the model wrote was in the map, in the ZIP, in every
+ * checkpoint and in the model's own context TWICE**. Measured on a real project: 14 duplicated
  * files, 90,092 chars ≈ 22.5k tokens, re-sent at the 2× cache-write rate on every turn for the life
  * of the project (`_specs/cold-start-cost_plan.md` §2). It is also a correctness defect — the model is
  * shown two copies of `Home.tsx` and can edit one while the other goes stale — and the relative twin
@@ -99,7 +99,7 @@ export function isSandboxAbsolutePath(rawPath: string): boolean {
  * rule drifts.
  *
  * Idempotent, because {@link toProjectRelativePath} is: an already-absolute key comes back unchanged,
- * and a key carrying a FOREIGN provider's root is rebased onto this one (a working copy written under
+ * and a key carrying a FOREIGN provider's root is rebased onto this one (a checkpoint written under
  * WebContainer, restored into a CodeSandbox project).
  */
 export function toSandboxStoreKey(rawPath: string, workdir: string): string {
@@ -144,7 +144,7 @@ export interface DedupedPaths<T> {
 /**
  * 🔴 ONE ENTRY PER FILE, KEYED BY `toProjectRelativePath` — ONE RULE, IN ONE PLACE.
  *
- * The file map is CLIENT-SUPPLIED, so a stale bundle, a working copy written before the
+ * The file map is CLIENT-SUPPLIED, so a stale bundle, a checkpoint written before the
  * `toSandboxStoreKey` fix, or a future ingest path can still hand us `src/pages/Home.tsx` AND
  * `/home/project/src/pages/Home.tsx`. Measured on a real project: 14 files listed twice, ~22.5k
  * tokens per turn at the 2x cache-write rate — and worse than the bill, the model is shown two copies

@@ -10,6 +10,7 @@
  */
 import { WORK_DIR } from '~/utils/constants';
 import { SandboxUnavailableError } from './errors';
+import { refuseUninstalledPackageWasm } from './nodepod-missing-wasm';
 import type { NodepodClient } from './nodepod-provider';
 
 /**
@@ -86,6 +87,9 @@ function createServerReadyHub() {
 
 let booted: Promise<BootedNodepod> | undefined;
 
+/** A failed boot is tried again; the page's `fetch` is wrapped only the first time. */
+let isWasmGuardInstalled = false;
+
 /**
  * Boot the runtime for this tab, once.
  *
@@ -127,7 +131,12 @@ async function connect(): Promise<BootedNodepod> {
 
   try {
     // Not destructured: the naming-convention rule reserves PascalCase for types, and `Nodepod` is a class.
-    const sdk = await import('@babylonjs-toolkit/nodepod');
+    const sdk = await import('@codewrx/nodepod-workspace');
+
+    if (!isWasmGuardInstalled) {
+      refuseUninstalledPackageWasm(window);
+      isWasmGuardInstalled = true;
+    }
 
     const pod = await sdk.Nodepod.boot({
       workdir: NODEPOD_WORKDIR,

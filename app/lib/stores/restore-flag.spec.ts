@@ -10,7 +10,7 @@
  *
  * Stuck OFF early is the mirror: with a boolean instead of a counter, the INNER of two overlapping
  * restores clears the flag on completion and the outer one — still writing and deleting files — is
- * photographed as if the user had made those changes. A mount that restores twice (working copy, then a
+ * photographed as if the user had made those changes. A mount that restores twice (saved copy, then a
  * checkpoint) is the ordinary case, not an exotic one.
  *
  * These are unit tests of the counter itself. `workbench-save-trigger.spec.ts` proves the same properties

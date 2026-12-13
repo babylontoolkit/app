@@ -4,18 +4,13 @@
 
 Free for all uses including commercial. Obligations: retain the MIT license text and copyright notices for inherited code (keep upstream `LICENSE`; our additions may carry our own headers). `FORK_BASE.md` records provenance. Done by construction — no ongoing action.
 
-## WebContainers (proprietary — StackBlitz)
+## WebContainers (proprietary — StackBlitz) — ACTIVE licence terms (2026-12-11)
 
-- **Trigger:** production commercial use serving customers requires licensing. The prototype/POC exemption is about OUR product's lifecycle stage — local dev, staging, internal and acquirer demos are exempt. It is NOT about users making "prototype games": the moment external users are served at app.babylontoolkit.com (free or paid, beta or GA), we are in commercial production use.
-- **On-ramp (Phase 3 gate):** paid StackBlitz commercial plan → WebContainer API integration up to 500 sessions/month per their ToS. In place before the first external user. Dev instruments session counts against this cap.
-- **Scale (Phase 4):** negotiated commercial license (private pricing) or execute the sandbox swap (spec/sandbox-seam.md).
-- **Get in writing (management, start NOW — sales cycles are slow):**
-  1. Confirmation of the 500-session/month reading for our beta shape
-  2. That charging users credits is covered (expected yes — commercial is commercial)
-  3. Session definition/counting methodology
-  4. Pricing structure beyond 500 sessions
-  Contact: webcontainers.io/enterprise form or hello@stackblitz.com.
-- Charging credits requires no *extra* permission beyond the commercial license itself; monetization model is our business decision.
+- **Status:** licensed for production. On 2026-12-11 the owner reversed the 2026-07-31 "priced out" decision (SPEC §8 decision 9, §A.2): StackBlitz funding comes with using its commercial WebContainers. The licence binds per RUNTIME, not per product — it covers the `webcontainer` image (`VITE_SANDBOX_PROVIDER=webcontainer`); the default Nodepod image serves no WebContainers and needs nothing from StackBlitz.
+- **Client ID and Allowed sites:** the image is built with `VITE_WEBCONTAINER_CLIENT_ID` (public by design, rides in the headless iframe URL) and every origin that serves it is listed in StackBlitz's API console "Allowed sites". When the ID is set, `auth.init` runs before every boot and a refusal is a named boot failure.
+- **How sessions are counted (SPEC §8 decision 9, D5):** one `webcontainer_sessions` row (`user_id`, `project_id`, `booted_at`) the first time a project opens in a WebContainer boot; opening another project in the same tab is another session, because a boot serves one project at a time. Recorded server-side behind the verified-user wall, fire-and-forget (a failed record never blocks a boot). Settings → Admin → usage totals them per day (last 31 days), per month (last 12 months) and per user — the number to reconcile against the agreement. If the agreement defines a session differently, change the report to its definition; never estimate.
+- **Charging credits** needs no extra permission beyond the commercial licence itself; the monetization model is our business decision.
+- **History:** the 2026-07-31 negotiation quoted ~$10,000 per 8,000 API calls and WebContainer went local-dev only (SPEC §6); the 500-sessions/month ToS reading was never a usable on-ramp. Kept so the reversal is understood, not re-litigated.
 
 ## Together CodeSandbox (commercial API — the built §8 alternative runtime)
 
@@ -23,8 +18,8 @@ Free for all uses including commercial. Obligations: retain the MIT license text
   negotiation) where StackBlitz requires a contract from a vendor that has not answered. The
   provider is BUILT and selected per-build via `VITE_SANDBOX_PROVIDER` (`spec/sandbox-seam.md`).
 - **A deploy that runs on the CodeSandbox provider does not serve WebContainers**, so the StackBlitz
-  Phase-3 gate does not apply to that build — the gate binds per-RUNTIME, not per-product. A
-  WebContainer build for external users still requires the StackBlitz plan first.
+  terms do not apply to that build — they bind per-RUNTIME, not per-product. (CodeSandbox is
+  disabled in `ENABLED_SANDBOX_PROVIDERS` since the Nodepod cutover; this section is kept as its record.)
 - Costs are usage-billed to our workspace (VM-hours by tier + API request caps —
   `spec/sandbox-codesandbox.md` §7); commercial use is within their published API terms. Get the
   paid-plan tier ("SDK lite" restrictions on the free Build plan are unverified) confirmed before
@@ -45,7 +40,7 @@ Commercial API terms via the Console org (Appendix A.1). User prompts/content pa
 ## Acquisition data-room checklist (keep current)
 
 - [ ] MIT notices retained; FORK_BASE.md current
-- [ ] StackBlitz plan/license docs + written answers on file
+- [ ] StackBlitz agreement (2026-12-11), client ID's Allowed sites list, and the session-count definition on file
 - [ ] Anthropic commercial terms accepted under company org
 - [ ] ToS/Privacy versions archived; user-IP clause present
 - [ ] Ledger financial records complete (append-only by design)

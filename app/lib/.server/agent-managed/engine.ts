@@ -26,7 +26,6 @@
  */
 import type { Message } from 'ai';
 import { managedBuildPhases, type CreationPhaseId, type CreationPlan } from '~/lib/agent/creation-plan';
-import { userTypedText } from '~/lib/chat/message-envelope';
 import { checkCreditGate } from '~/lib/.server/billing/gate';
 import { ensureMarketPrices, LLM_PRICE_PROVIDERS } from '~/lib/.server/billing/market-price-store';
 import { decideModelTier, tierDeclinedNotice, type ModelTierDecision } from '~/lib/.server/billing/premium';
@@ -42,18 +41,18 @@ import {
   type AgentSettlement,
 } from '~/lib/.server/agent/proxy';
 import type { GenerationUsage } from '~/lib/.server/agent/step-usage';
+import { bridgeTurnNotes } from '~/lib/.server/agent/bridge-notes';
 import { cancelGenerationToolCalls } from '~/lib/.server/agent/mcp-relay';
+import { NO_FINISHED_JOBS, readFinishedJobs, type FinishedJobsReport } from '~/lib/.server/bridge/finished-jobs';
+import { startGameTurn } from '~/lib/.server/bridge/game-companion';
+import { resolveBridgeTurn, type BridgeTurn, type BridgeUiEvent } from '~/lib/.server/bridge/service';
 import type { McpLiveTool, McpToolCallEvent } from '~/lib/.server/agent/mcp-tools';
-import { NO_REPLAY, PLAN_MODE } from '~/types/message-marks';
 import type { PreviewToolCallEvent } from '~/lib/.server/agent/preview-tools';
 import { EMPTY_RESPONSE_ERROR } from '~/lib/.server/agent/retry-policy';
 import { resolveToolLoopConfig, resolveTurnCeiling } from '~/lib/.server/agent/tool-loop';
 import { getGenerationLog } from '~/lib/.server/agent/usage';
 import type { MediaTaskEvent } from '~/lib/.server/agent/media-tools';
-import { managedAssistantId, planManagedTranscript } from '~/lib/.server/agent/transcript-recovery';
-import { buildTurnAnnotations } from '~/lib/.server/agent/turn-annotations';
 import { resolveMediaProvider } from '~/lib/.server/media/provider';
-import { getChat, putChat } from '~/lib/.server/projects/message-store';
 import { getObjectStore } from '~/lib/.server/storage';
 import { getPromptStore } from '~/lib/.server/prompt/store';
 import {
@@ -75,15 +74,17 @@ import { getManagedClient, getManagedEngineConfig } from './config';
 import { createManagedDispatcher } from './dispatch';
 import { buildManagedUserMessage } from './message';
 import { createStepTracker } from './step';
+import { describeManagedGeneration, managedAssistantId } from './managed-reply';
 import { createCreditsEstimator, type CreditsEstimator } from './credits-estimate';
 import type { ApiUsageLike } from './session-cost';
 import { recordManagedBuildPhases } from './build-complete';
 import { ensureManagedAgentRecord, getManagedAgentRecord } from './provision';
 import { REFERENCE_MOUNT_PATH } from './system-prompt';
-import { MANAGED_BUILTIN_TOOLSET, MANAGED_CUSTOM_TOOLS } from './tools';
+import { MANAGED_BRIDGE_TOOLS, MANAGED_BUILTIN_TOOLSET, MANAGED_CUSTOM_TOOLS } from './tools';
 import { getManagedSettledAt, getOrCreateManagedSession, ManagedSessionError } from './sessions';
-import { inspectSession, SUPERSEDE_WAIT_MS, supersedePendingTurn } from './session-health';
+import { hasCurrentTool, inspectSession, SUPERSEDE_WAIT_MS, supersedePendingTurn } from './session-health';
 import {
+  CARRIED_USAGE_ID_SUFFIX,
   DETACH_SETTLE_POLL_MS,
   DETACH_SETTLE_WAIT_MS,
   flushDetachedTail,
@@ -101,6 +102,9 @@ import { openRunningGeneration } from '~/lib/.server/billing/running-generation'
 import { ensureBillingSweep } from '~/lib/.server/billing/sweep';
 import { runManagedTurn, type ManagedTurnEnd, type ManagedTurnResult } from './turn';
 import { budgetAmountCents, ceilingUsdForCredits } from './usage';
+import type { ProjectCompanion } from '~/lib/bridge/companions';
+import { platformOrDefault } from '~/lib/registry/platforms';
+import type { GamePlatformId } from '~/types/game-registry';
 
 const logger = createScopedLogger('managed-engine');
 
@@ -111,8 +115,8 @@ const CARRIED_CHARGE_LABEL = `${MANAGED_CHARGE_LABEL} — carried over`;
  * What a managed turn needs — the subset of `AgentRequest` that means something on this engine.
  *
  * Absent on purpose: BYOK (`apiKeys`/`providerSettings`/`model` — Managed Agents runs on the platform's
- * Anthropic key only, D8), and the legacy prompt-assembly inputs (`toolkitSystems`, `creationPhase`,
- * `gameBackend`, `assetNotes`) that T9 re-introduces as first-message guidance where they still apply.
+ * Anthropic key only, D8), and the legacy prompt-assembly inputs (`creationPhase`, `gameBackend`)
+ * that T9 re-introduces as first-message guidance where they still apply.
  * `chatMode` and `mcpTools` arrived 2026-10-03 (`_specs/managed-only_plan.md`): Plan turns and MCP turns
  * run here too.
  */
@@ -158,7 +162,24 @@ export interface ManagedTurnRequest {
   /** The project's starter (`Project.templateId`) — the row, never the body. */
   starterId?: string;
 
-  useAssetLibrary?: boolean;
+  /**
+   * The project's game platform (`Project.platform`, null read as BabylonJS) — the ROW, never the body
+   * (game-platform-pill T6). Every turn's message names it, the first build's phase lines follow it,
+   * and it decides the read-only zones and the `check_game` probe.
+   */
+  gamePlatform?: GamePlatformId;
+
+  /**
+   * The game's companion project, kept in the user's own project folder (SPEC §4.5.4d). Checked by the route; used for
+   * this turn and never stored or logged.
+   */
+  companion?: ProjectCompanion;
+
+  /** The name to create the companion under, made from the game's name. Checked by the route, never stored or logged. */
+  companionName?: string;
+
+  /** The components of the user's 3D models (§4.9) — untrusted; capped by `modelComponentsNote`. */
+  assetNotes?: unknown;
 
   /** Remix context — the only source of server env. */
   context?: unknown;
@@ -220,6 +241,29 @@ export function sessionSwitchReason(
   }
 
   return null;
+}
+
+/**
+ * The bridge jobs that finished since the last turn, for one managed turn's note (D-P1). Read only when the user
+ * has a paired computer, exactly as the legacy engine does, so a project with no computer costs no store read.
+ * Reading changes nothing: the jobs count as reported once the session has accepted the message (`confirm`).
+ * @param request - The turn's request. A resume sends no message, so it reports nothing.
+ * @param bridgeTurn - The turn's bridge, from `resolveBridgeTurn`.
+ * @param projectId - The project whose jobs are reported.
+ * @returns The jobs, and how to settle them.
+ */
+async function finishedJobsForTurn(
+  request: ManagedTurnRequest,
+  bridgeTurn: BridgeTurn,
+  projectId: string,
+): Promise<FinishedJobsReport> {
+  const hasPairedComputer = bridgeTurn.state === 'online' || bridgeTurn.state === 'offline';
+
+  if (request.resume || !hasPairedComputer) {
+    return NO_FINISHED_JOBS;
+  }
+
+  return readFinishedJobs(projectId, request.context);
 }
 
 /** The legacy engine's gate refusal, reproduced exactly (`proxy.ts`, "2. Credit gate"). */
@@ -600,7 +644,7 @@ export async function runManagedGeneration(request: ManagedTurnRequest): Promise
         projectId,
         chatId,
         userId,
-        generationId: `${generationId}_carry`,
+        generationId: `${generationId}${CARRIED_USAGE_ID_SUFFIX}`,
         model: servedModel,
 
         /* Verifier slip d: a carry is not this turn's build or repair — an edit, labelled as carried over. */
@@ -627,26 +671,47 @@ export async function runManagedGeneration(request: ManagedTurnRequest): Promise
   }
 
   /*
-   * An EXISTING session created before `mcp_*` existed has no MCP tools (managed-only plan D7): give it the
-   * current list on the first turn that carries MCP tools. The session is idle here (any pending turn was
-   * superseded above). Best effort — a failure leaves the session as it was and the turn runs without them.
+   * The Desktop Client Bridge (§4.17, D-P1): the user's most recently seen present computer, resolved from the
+   * session user on the server — never from the body. Its tools are declared on every session; the dispatcher
+   * decides per call whether this turn may use them.
    */
-  if (
-    !request.resume &&
-    !sessionRef.created &&
-    (request.mcpTools?.length ?? 0) > 0 &&
-    inspection?.kind === 'live' &&
-    inspection.toolNames &&
-    !inspection.toolNames.includes('mcp_call')
-  ) {
+  const bridgeTurn = await resolveBridgeTurn({ user: request.user, projectId, context: request.context });
+  const isBridgeOnline = bridgeTurn.state === 'online';
+
+  /* The game's own companion project: the one its browser keeps, or one a job recorded that it does not know yet. */
+  const { game, unsaved: unsavedCompanion } = startGameTurn(
+    { userId, projectId },
+    platformOrDefault(request.gamePlatform).id,
+    request.companion,
+  );
+
+  /*
+   * An EXISTING session created before `mcp_*` (managed-only plan D7), any of the bridge tools (D-P1) or one of their
+   * arguments existed lacks them: give it the current list on the first turn that needs them. The session is idle here (any pending turn
+   * was superseded above). Best effort — a failure leaves the session as it was and the turn runs without them.
+   */
+  const sessionTools = inspection?.kind === 'live' ? inspection.tools : undefined;
+  const lacksMcpTools = (request.mcpTools?.length ?? 0) > 0 && !sessionTools?.some(({ name }) => name === 'mcp_call');
+
+  /*
+   * Every bridge tool must be present, not just `bridge_job`: a session created before the Blender companion
+   * tools (`blender_setup` / `blender_project` / `blender_serve`) has `bridge_job` and would never get them. And with
+   * every argument: one created before `project` and `companion` could not say which project a call works in.
+   */
+  const lacksBridgeTools = isBridgeOnline && !MANAGED_BRIDGE_TOOLS.every((tool) => hasCurrentTool(sessionTools, tool));
+
+  if (!request.resume && !sessionRef.created && sessionTools && (lacksMcpTools || lacksBridgeTools)) {
     try {
       await client.beta.sessions.update(sessionRef.sessionId, { agent: { tools: currentSessionTools() } });
-      logger.info(`Session ${sessionRef.sessionId}: given the current tool list (it had no MCP tools)`);
+      logger.info(
+        `Session ${sessionRef.sessionId}: given the current tool list (its MCP or bridge tools were missing or older)`,
+      );
     } catch (error) {
-      logger.warn(`Session ${sessionRef.sessionId}: could not add the MCP tools: ${(error as Error)?.message}`);
+      logger.warn(`Session ${sessionRef.sessionId}: could not add the current tools: ${(error as Error)?.message}`);
     }
   }
 
+  const jobsReport = await finishedJobsForTurn(request, bridgeTurn, projectId);
   const userMessage = request.resume
     ? null
     : buildManagedUserMessage({
@@ -657,9 +722,19 @@ export async function runManagedGeneration(request: ManagedTurnRequest): Promise
         buildPhases,
         planMode: isDiscussTurn,
         mcpTools: request.mcpTools,
+        gamePlatform: request.gamePlatform,
+        bridgeNotes: bridgeTurnNotes({
+          bridgeTurn,
+          finishedJobs: jobsReport.jobs,
+          gamePlatform: game.platform,
+          companion: game.companion,
+          companionName: request.companionName,
+        }),
+        assetNotes: request.assetNotes,
       });
 
   if (!request.resume && !userMessage) {
+    jobsReport.release();
     throw new ManagedSessionError('This turn has no message to send.');
   }
 
@@ -682,6 +757,10 @@ export async function runManagedGeneration(request: ManagedTurnRequest): Promise
   const mediaListeners: Array<(event: MediaTaskEvent) => void> = [];
   const mcpListeners: Array<(event: McpToolCallEvent) => void> = [];
 
+  /* Consent prompts and job rows (§4.17) — `api.agent.ts` forwards them to the browser, as on the legacy loop. */
+  const bridgeListeners: Array<(event: BridgeUiEvent) => void> = [];
+  const emitBridgeEvent = (event: BridgeUiEvent) => bridgeListeners.forEach((listener) => listener(event));
+
   /*
    * T8: the media tools, answered by the SERVER exactly as the legacy engine answers them (debit → task
    * → path); `media-task` reaches the route through `onMediaTask` and the browser writes the bytes.
@@ -690,7 +769,7 @@ export async function runManagedGeneration(request: ManagedTurnRequest): Promise
   const mediaProvider = resolveMediaProvider(request.context);
 
   const overlay = new WorkspaceOverlay(request.files ?? {});
-  const wsState = newWorkspaceTurnState();
+  const wsState = newWorkspaceTurnState(request.gamePlatform);
   const emitTodos = (items: TodoItem[]) => todoListeners.forEach((listener) => listener(items));
 
   /*
@@ -743,6 +822,24 @@ export async function runManagedGeneration(request: ManagedTurnRequest): Promise
           emit: (event) => mediaListeners.forEach((listener) => listener(event)),
         }
       : null,
+    bridge: {
+      turn: bridgeTurn,
+      isFirstBuildTurn,
+      runContext:
+        isBridgeOnline && bridgeTurn.device
+          ? {
+              userId,
+              projectId,
+              generationId,
+              deviceId: bridgeTurn.device.id,
+              deviceName: bridgeTurn.device.name,
+              game,
+              abortSignal: dispatchSignal,
+              context: request.context,
+              emit: emitBridgeEvent,
+            }
+          : null,
+    },
   });
 
   const usage = deferred<GenerationUsage>();
@@ -772,9 +869,6 @@ export async function runManagedGeneration(request: ManagedTurnRequest): Promise
       })
     : null;
 
-  /* This turn's identity across requests (the session's `user.message` event id) and its narration. */
-  let turnId: string | undefined;
-  let narration = '';
   const assistantIdListeners: Array<(messageId: string) => void> = [];
 
   async function* run(): AsyncGenerator<AgentChunk> {
@@ -791,12 +885,18 @@ export async function runManagedGeneration(request: ManagedTurnRequest): Promise
     try {
       yield* runTurn();
     } finally {
+      jobsReport.release();
       releaseGeneration();
       releaseChat();
     }
   }
 
   async function* runTurn(): AsyncGenerator<AgentChunk> {
+    /* Here and not where it was found: the route listens only once the turn runs. */
+    if (unsavedCompanion) {
+      emitBridgeEvent(unsavedCompanion);
+    }
+
     let result: ManagedTurnResult | null = null;
     let end: ManagedTurnEnd['kind'] = 'failed';
     let failed = false;
@@ -829,18 +929,16 @@ export async function runManagedGeneration(request: ManagedTurnRequest): Promise
           steps.observe(event);
           credits?.observe(event);
         },
+        onMessageAccepted: () => {
+          void keepAlive(request.context, jobsReport.confirm(), `bridge jobs reported ${generationId}`);
+        },
         onTurnId: (id) => {
-          turnId = id;
           assistantIdListeners.forEach((listener) => listener(managedAssistantId(id)));
         },
       });
       let step = await turn.next();
 
       while (!step.done) {
-        if (step.value.type === 'text') {
-          narration += step.value.value;
-        }
-
         yield step.value;
         step = await turn.next();
       }
@@ -1043,55 +1141,22 @@ export async function runManagedGeneration(request: ManagedTurnRequest): Promise
       } catch (error) {
         logger.warn(`Could not record managed generation ${generationId}: ${(error as Error)?.message}`);
       }
-
-      /*
-       * T10: the turn's record, written by the SERVER at the end of every request — a managed turn can
-       * finish with nobody listening (a closed tab), and the browser used to be the only writer. Never
-       * throws (`writeManagedTranscript`).
-       */
-      await writeManagedTranscript({
-        generation,
-        projectId,
-        chatId,
-        turnId,
-        narration,
-        didWork: overlay.writes.size > 0 || (result?.toolCallsAnswered ?? 0) > 0,
-        messages: request.messages,
-        context: request.context,
-        facts: {
-          usage: settled.usage,
-          outcome: facts,
-          workspaceSummary: summary,
-          settlement: agentSettlement,
-          creationPhasesCompleted: completedPhases,
-          creationCredits: await creationCredits.promise,
-        },
-        fallbackTurnId: generationId,
-      });
     }
   }
 
   const generation: AgentGeneration = {
-    engine: 'managed',
+    ...describeManagedGeneration({
+      generationId,
+      promptVersionId: activeVersionId,
+      model: servedModel,
+      effort: servedEffort,
+      tier: tierDecision.tier,
+      tierReason: tierDecision.reason,
+      notice: tierNotice,
+    }),
     creationPhasesCompleted: phasesCompleted.promise,
     creationCredits: creationCredits.promise,
     textStream: run(),
-    generationId,
-    promptVersionId: activeVersionId ?? '',
-    model: servedModel,
-    provider: 'Anthropic',
-
-    /* The effort the session runs at — shown in `/context` and recorded on the row (D9). */
-    effort: servedEffort,
-
-    /* One provisioned agent per rung (D10, §4.6.1a): the rung that RAN and why. */
-    tier: tierDecision.tier,
-    tierReason: tierDecision.reason,
-    notice: tierNotice,
-    blocksLoaded: [],
-
-    /* The session holds the history on Anthropic's side; nothing is re-sent, so there is nothing to meter. */
-    historyStats: { messages: 0, chars: 0, attachments: 0, attachmentTokens: 0, maxTurns: 0 },
 
     /* A Plan turn: the route writes PLAN_MODE then NO_REPLAY before any text (managed-only plan D3). */
     discussMode: isDiscussTurn,
@@ -1100,7 +1165,6 @@ export async function runManagedGeneration(request: ManagedTurnRequest): Promise
     currentActivity: () => null,
     currentStep: () => steps.current(),
     currentCreditsEstimate: () => credits?.current() ?? null,
-    toolContext: { loaded: new Set<string>(), offerLoadSkill: false },
     usage: usage.promise,
     outcome: outcome.promise,
     settlement: settlementPromise.promise,
@@ -1111,79 +1175,8 @@ export async function runManagedGeneration(request: ManagedTurnRequest): Promise
     onAgentTodos: (listener) => todoListeners.push(listener),
     onMediaTask: (listener) => mediaListeners.push(listener),
     onAssistantMessageId: (listener) => assistantIdListeners.push(listener),
-    onBridgeEvent: () => undefined,
+    onBridgeEvent: (listener) => bridgeListeners.push(listener),
   };
 
   return generation;
-}
-
-/**
- * Store this request's view of the turn in the chat's transcript (T10, `planManagedTranscript`): the
- * agent's narration only — never a tool input, never a file body — with the same annotations the route
- * streams. Idempotent per TURN: the reply's id comes from the session's `user.message` event id, so a
- * resume replaces the detached request's partial reply instead of adding a second one. Never throws.
- */
-function firstUserTitle(messages: Message[]): string | undefined {
-  const first = messages.find((m) => m.role === 'user');
-  const text = first
-    ? userTypedText(String(first.content ?? ''))
-        .trim()
-        .replace(/\s+/g, ' ')
-    : '';
-
-  return text ? text.slice(0, 80) : undefined;
-}
-
-async function writeManagedTranscript(input: {
-  generation: AgentGeneration;
-  projectId: string;
-  chatId: string;
-  turnId?: string;
-  fallbackTurnId: string;
-  narration: string;
-  didWork: boolean;
-  messages: Message[];
-  context?: unknown;
-  facts: Parameters<typeof buildTurnAnnotations>[1];
-}): Promise<void> {
-  try {
-    const annotations = buildTurnAnnotations(input.generation, input.facts);
-    const lastUser = [...input.messages].reverse().find((m) => m.role === 'user');
-    const existing = await getChat(input.projectId, input.chatId, input.context);
-
-    const plan = planManagedTranscript({
-      serverChatId: input.chatId,
-      existing,
-      requestMessages: input.messages.map((m) => ({
-        id: m.id,
-        role: m.role,
-        content: m.role === 'user' ? userTypedText(String(m.content ?? '')) : String(m.content ?? ''),
-      })),
-      userMessage: lastUser ? { id: lastUser.id, content: userTypedText(String(lastUser.content ?? '')) } : null,
-      assistant: {
-        id: managedAssistantId(input.turnId ?? input.fallbackTurnId),
-        role: 'assistant',
-        content: input.narration,
-        annotations: [
-          /* A Plan turn's marks, in the route's order, so its follow-up button survives a reload (D3). */
-          ...(input.generation.discussMode ? [PLAN_MODE, NO_REPLAY] : []),
-          annotations.usage,
-          annotations.agentMeta,
-          ...(annotations.agentWorkspace ? [annotations.agentWorkspace] : []),
-          annotations.credits,
-        ],
-      },
-      didWork: input.didWork,
-
-      /* Only used when nothing is stored yet; the client renames it as it always has. */
-      title: firstUserTitle(input.messages),
-      now: new Date().toISOString(),
-    });
-
-    if (plan) {
-      await putChat(input.projectId, plan, input.context);
-    }
-  } catch (error) {
-    logger.error(`Could not store the transcript of ${input.generation.generationId}: ${(error as Error)?.message}`);
-  }
 }

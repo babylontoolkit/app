@@ -78,7 +78,7 @@ function fence(source: DocSource, body: string): string {
  * Assemble the base prompt.
  *
  * Order is load-bearing. The platform identity section comes FIRST because it must override the parts
- * of the Agent Reference's router index that describe a different host (a `StarterAssets.git` clone,
+ * of the Agent Reference's router index that describe a different host (an `AppTemplate.git` clone,
  * a network that does not exist here).
  *
  * ⚠️ **`referenceIndex` goes immediately after the router index, and that adjacency is the point**

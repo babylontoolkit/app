@@ -16,12 +16,11 @@
  * — two different meanings of "play" nested inside each other. The published build resolves its mount
  * point at runtime (`appBasename()`, see `publish.ts`), so the rename costs the build nothing.
  *
- * The ONLY unauthenticated project read on the platform (§4.5, migration 0001's public-read policy):
- * a game is playable if and only if it has a live share. Everything is served from object storage;
+ * Unauthenticated: a game is playable if and only if it has a record that staff did not remove
+ * (`published-games.ts`). The project it was built from is never read, and may be gone. Everything is served from object storage;
  * the server never runs the game.
  */
 import type { LoaderFunctionArgs } from '@remix-run/cloudflare';
-import { getProjectStore } from '~/lib/.server/projects/store';
 import { getObjectStore } from '~/lib/.server/storage';
 import {
   buildContentKey,
@@ -33,11 +32,12 @@ import {
   shareUrl,
 } from '~/lib/.server/share/serve';
 import { contentTypeFor } from '~/lib/.server/share/publish';
+import { getPublishedGameStore } from '~/lib/.server/share/published-games';
 import { renderPlayWrapper } from '~/lib/.server/share/wrapper';
-import { env } from '~/lib/.server/env';
+import { appUrlForRequest } from '~/lib/.server/platform-urls';
 
 function notFound(): Response {
-  return new Response('This game is not available.', { status: 404, headers: { 'content-type': 'text/plain' } });
+  return new Response('This game is no longer available.', { status: 404, headers: { 'content-type': 'text/plain' } });
 }
 
 /**
@@ -85,10 +85,10 @@ export async function loader({ params, request, context }: LoaderFunctionArgs) {
     return playNotIsolated();
   }
 
-  const project = await getProjectStore(context).getByShareId(shareId);
+  const game = await getPublishedGameStore(context).get(shareId);
 
-  // No project, or the share was pulled (id kept, `sharedAt` cleared) → gone. Same answer either way.
-  if (!project || !project.sharedAt) {
+  // Taken offline, removed by staff, or never there. Same answer either way.
+  if (!game || game.removedAt) {
     return notFound();
   }
 
@@ -105,11 +105,7 @@ export async function loader({ params, request, context }: LoaderFunctionArgs) {
    * one answer that is correct for a visitor, a crawler and a link unfurler at the same time.
    */
   if (domain && !onShareHost) {
-    /*
-     * `shareId` rather than `project.shareId`: the row's field is optional on the type, and this is
-     * the id we actually RESOLVED the project by — so it is the one that is certainly correct.
-     */
-    const canonical = shareUrl({ shareId, shareSlug: project.shareSlug }, context);
+    const canonical = shareUrl({ shareId, shareSlug: game.slug }, context);
     const target = `${canonical}${rest ? `/${rest}` : ''}${url.search}`;
 
     return new Response(null, {
@@ -133,17 +129,18 @@ export async function loader({ params, request, context }: LoaderFunctionArgs) {
   if (mode === 'wrapper') {
     const html = renderPlayWrapper({
       shareId,
-      title: project.shareTitle || project.name,
-      description: project.shareDescription,
-      solo: project.soloLaunch ?? false,
+      title: game.title,
+      description: game.description,
+      solo: game.soloLaunch,
 
       /*
        * The game document lives at the SAME address as this wrapper — on a vanity host that is the
        * project's own origin, in local dev it is `/app/<id>`. So the iframe src is always relative to
-       * here, and only the Remix link has to reach back to the app (see `wrapper.ts`).
+       * here, and only the badge has to reach back to the app (see `wrapper.ts`).
        */
       gameBase: onShareHost ? '' : `/app/${encodeURIComponent(shareId)}`,
-      appOrigin: env(context, 'APP_URL')?.trim().replace(/\/+$/, '') ?? '',
+      canRemix: Boolean(game.repositoryUrl),
+      appOrigin: appUrlForRequest(request, context),
     });
 
     return new Response(html, {

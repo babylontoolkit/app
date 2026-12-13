@@ -16,11 +16,16 @@
  * call. It is safe to expose unauthenticated: it reveals which subsystems are configured, which is the
  * same thing the credits-vs-pro UI already reflects, and never a credential.
  */
-import { isSandboxProviderEnabled } from '~/lib/common/sandbox-runtime';
+import {
+  isSandboxProviderEnabled,
+  resolveSandboxProviderId,
+  type SandboxProviderId,
+} from '~/lib/common/sandbox-runtime';
 import { getPlatformConfig, hasPlatformKey } from '~/lib/.server/agent/config';
 import { isSupabaseConfigured } from '~/lib/.server/supabase/client';
 import { isStripeConfigured } from '~/lib/.server/billing/stripe';
 import { isSandboxConfigured } from '~/lib/.server/sandbox/config';
+import { isPlayServableInProduction, resolvePlayOrigin } from '~/lib/.server/share/serve';
 import { isMonitoringConfigured } from './index';
 import { getActivePrompt } from '~/lib/.server/prompt/active';
 
@@ -42,6 +47,14 @@ export interface HealthReport {
    * ignores this; the credential-pass verification (§9a) keys on it to confirm "all green in prod".
    */
   ready: boolean;
+
+  /**
+   * The workspace runtime this image was built for (`VITE_SANDBOX_PROVIDER`, resolved through the same
+   * enable wall as the browser seam). A build-time fact about the image, so an operator can confirm
+   * which runtime a deploy serves — and that a rollback really is the previous image — without
+   * opening a project.
+   */
+  sandbox: { provider: SandboxProviderId };
 }
 
 /**
@@ -94,11 +107,11 @@ export async function buildHealthReport(context: unknown): Promise<HealthReport>
 
     /*
      * The play origin must be a SEPARATE registrable domain in production so shared game HTML can never
-     * touch app cookies (§5). Reported here so the §9a check can confirm it is set — its absence is the
+     * touch app cookies (§5). Reported here so the §9a check can confirm it — an overlap is the
      * one "degraded" that is a genuine security concern in prod, which `share/serve.ts` enforces at the
      * serve path.
      */
-    playOrigin: shareDomainPresent(context) ? 'ok' : 'degraded',
+    playOrigin: isShareDomainReady(context) ? 'ok' : 'degraded',
 
     monitoringErrors: isMonitoringConfigured(context).errors ? 'ok' : 'degraded',
     monitoringAnalytics: isMonitoringConfigured(context).analytics ? 'ok' : 'degraded',
@@ -126,6 +139,7 @@ export async function buildHealthReport(context: unknown): Promise<HealthReport>
     timestamp: new Date().toISOString(),
     dependencies,
     ready: Object.values(dependencies).every((d) => d === 'ok'),
+    sandbox: { provider: resolveSandboxProviderId(import.meta.env?.VITE_SANDBOX_PROVIDER) },
   };
 }
 
@@ -159,8 +173,14 @@ function usesCodeSandbox(): boolean {
   );
 }
 
-/** `SHARE_DOMAIN` is a domain string, not a flag — presence is what matters, so read it directly. */
-function shareDomainPresent(context: unknown): boolean {
-  const value = (context as { cloudflare?: { env?: Record<string, string> } })?.cloudflare?.env?.SHARE_DOMAIN;
-  return Boolean(value || process.env.SHARE_DOMAIN);
+/**
+ * Whether published games have a domain of their own that is separate from the app's. Production has a
+ * default, so only an overlap or a retired setting fails there; development has none and reports degraded.
+ */
+function isShareDomainReady(context: unknown): boolean {
+  try {
+    return resolvePlayOrigin(context).isolated && isPlayServableInProduction(context);
+  } catch {
+    return false;
+  }
 }

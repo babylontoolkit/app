@@ -5,7 +5,8 @@
  *        → { credits, usd, model, kind }             — the price shown BEFORE Generate; never debits
  *   POST /api/projects/:id/media  { action:'start', model, prompt, options, durationSeconds, fileName }
  *        → { taskId, destPath, credits, usd }        — debits up-front, creates the KIE task
- *   GET  /api/projects/:id/media                      → { tasks }  — recent tasks for the panel
+ *   GET  /api/projects/:id/media                      → { tasks }  — recent tasks for the panel; also
+ *        clears the prompts of renders older than `MEDIA_WORDS_KEEP_MS`
  *
  * Two walls as everywhere (verified user + owned project), and the credit rules live in
  * `media/service.ts`: exact-price debit before any spend, refuse-if-unpriced, refuse-if-insufficient
@@ -21,7 +22,7 @@ import { getMediaConfig, getMediaProvider, NotConfiguredError, mediaKeyEnvFor } 
 import { ensureMarketPrices } from '~/lib/.server/billing/market-price-store';
 import { mediaProviderFor } from '~/lib/.server/media/provider';
 import { listMediaTasks } from '~/lib/.server/media/store';
-import { MediaRefusedError, quoteMediaRequest, startMediaTask } from '~/lib/.server/media/service';
+import { clearOldMediaWords, MediaRefusedError, quoteMediaRequest, startMediaTask } from '~/lib/.server/media/service';
 import { keepAlive } from '~/lib/.server/runtime/keep-alive';
 import { validatePanelSoundRequest } from '~/lib/media/sound-request';
 
@@ -39,7 +40,15 @@ export async function loader({ request, params, context }: LoaderFunctionArgs) {
     const user = await requireVerifiedUser(request, context);
     await requireOwnedProject(user, params.projectId!, context);
 
-    const tasks = await listMediaTasks(getObjectStore(context), params.projectId!);
+    const objectStore = getObjectStore(context);
+    const tasks = await listMediaTasks(objectStore, params.projectId!);
+
+    /* Housekeeping on a read the app already makes; the list never waits for it or fails because of it. */
+    void keepAlive(
+      context,
+      clearOldMediaWords({ projectId: params.projectId!, objectStore }),
+      'clearing old render prompts',
+    ).catch(() => undefined); // `keepAlive` has logged it; the next visit tries again
 
     return json({ tasks });
   } catch (error) {

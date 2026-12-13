@@ -9,7 +9,7 @@
  * `/bt-landing` redesign that came back, on reload, as the project from before the run.
  *
  * The bytes are not actually lost. The artifact IS the work — `<boltAction type="file">` blocks with
- * the bodies inside them — and the server stores the assistant's text (`transcript-recovery.ts`). So
+ * the bodies inside them — and the conversation is saved as it arrives (`chat-folder.ts`). So
  * the honest remedy is to give the user what they paid for rather than to refund it: re-apply the
  * turn. That also avoids inventing an ack-based refund, which would make killing a tab a way to get
  * free generations.
@@ -30,7 +30,7 @@
  * The two states are indistinguishable from the facts below. So the answer is `offer` — the same
  * posture §4.13 takes for a divergence, where the platform never merges and always asks.
  *
- * `apply` is returned only when there is nothing to destroy: no local copy, no working copy, no repo.
+ * `apply` is returned only when there is nothing to destroy: no folder and no checkpoint.
  */
 import type { MountSource } from './mount-source';
 
@@ -50,8 +50,7 @@ export interface UnappliedTurnFacts {
   hasFileActions: boolean;
 
   /**
-   * The message id recorded on the copy that was mounted (`LocalSnapshot.messageId`, or the server
-   * working copy's).
+   * The message id recorded on the copy that was mounted (`LocalSnapshot.messageId`).
    *
    * Equal to `lastAssistantMessageId` means that turn is already in the files — the ordinary, healthy
    * case after every successful generation, and the one that must never trigger anything.
@@ -96,18 +95,6 @@ export function detectUnappliedTurn(facts: UnappliedTurnFacts): UnappliedTurn {
    * Checked BEFORE the source rules so it holds no matter where the project mounts from next time.
    */
   if (facts.resolvedMessageId === last) {
-    return { action: 'none' };
-  }
-
-  /*
-   * 🔴 Never against a repo, and never into a divergence.
-   *
-   * The repo is the user's own committed history and is authoritative about its own contents; writing
-   * a local artifact over it is precisely the silent merge §4.13 forbids. A divergence is the case
-   * where the platform has already decided it cannot choose — resolving it by writing files would
-   * answer the question the two-button dialog exists to ask.
-   */
-  if (facts.source === 'repo' || facts.source === 'diverged') {
     return { action: 'none' };
   }
 

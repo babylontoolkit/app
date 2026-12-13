@@ -1,11 +1,10 @@
 /**
- * "Where does my game live?" (SPEC §4.5.4b)
+ * "Where does my game live?" (SPEC §4.5.4d)
  *
- * The page a user reaches from the amber badge when they want to know what it is on about. It is
- * written for someone who came here to make a game and has never heard of git — which is most of them,
- * and the whole reason repo-primary persistence needs explaining at all: every other tool they have
- * used saves invisibly, so "your work is in this tab until you save it" is genuinely surprising and
- * needs to be said in words, once, properly.
+ * The page a user reaches from the header menu when they want to know where their game is kept. It is
+ * written for someone who came here to make a game and has never heard of git. Every other tool they have
+ * used keeps a copy online, so "your work is a folder on your computer, and we have no copy" is genuinely
+ * surprising and needs to be said in words, once, properly.
  *
  * ## The rules for editing this page
  *
@@ -13,9 +12,8 @@
  * the furthest it goes, because that is a place a person can picture. `save-status.spec.ts` pins the
  * same rule on every string in the badge; this page is held to it by review.
  *
- * **Do not sell it.** The honest facts are persuasive on their own: it is free, it is theirs, and it
- * takes one click. Overselling invites the suspicion that we want their code somewhere we can see it,
- * which is the exact opposite of what this design does.
+ * **Do not sell it, and do not soften it.** There is one copy and we cannot bring it back. That is the
+ * price of the work being theirs alone, and a reader who learns it here backs up in time.
  *
  * **Answer the fear, not the feature.** People do not want to know how saving works. They want to know
  * whether the thing they made is going to be there tomorrow, and who can see it.
@@ -24,14 +22,21 @@ import { json, type MetaFunction } from '@remix-run/cloudflare';
 import { Header } from '~/components/header/Header';
 import BackgroundRays from '~/components/ui/BackgroundRays';
 import { brand } from '~/config/brand';
+import { SUPPORTED_BROWSERS } from '~/lib/local-project/status';
 
 export const meta: MetaFunction = () => [
   { title: `Saving your projects — ${brand.productName}` },
-  { name: 'description', content: 'Where your games are kept, and how to make sure you never lose one.' },
+  { name: 'description', content: 'Where your games are kept, and how to back them up.' },
 ];
 
 export const loader = () => json({});
 
+/** What a projects folder looks like, for a reader who has never seen theirs. */
+const EXAMPLE_FOLDERS = `My Projects
+├─ kart-racer
+└─ space-chess`;
+
+/** One question a worried reader asks, and its answer. */
 function Question({ children, q }: { q: string; children: React.ReactNode }) {
   return (
     <section className="flex flex-col gap-2">
@@ -51,92 +56,157 @@ export default function SavingProjects() {
           <header className="flex flex-col gap-2">
             <h1 className="text-2xl font-bold text-bolt-elements-textPrimary">Saving your projects</h1>
             <p className="text-bolt-elements-textSecondary">
-              The short version: we keep a recovery copy of your project so you cannot lose it by accident, and{' '}
-              <strong>Commit changes</strong> puts your game in your own GitHub account, where it is yours and it stays.
-              Nothing is ever written to your account unless you ask for it.
+              The short version: your projects and your chats are files in a folder on <strong>your computer</strong>.
+              They are saved there as you work. We do not keep a copy.
             </p>
           </header>
 
-          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-300">
-            If you see <strong>“Changes not synced”</strong> at the top of a project, the work you have just done is not
-            in your GitHub account yet. One click on <strong>Commit changes</strong> puts it there.
+          <div
+            role="note"
+            className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300"
+          >
+            <strong>We cannot recover a lost project.</strong> If the folder is deleted or your computer breaks, we have
+            nothing to give you back. Keep a second copy: in GitHub, in GitLab, or with your own backup.
           </div>
 
-          <Question q="Why isn’t it just saved to GitHub automatically?">
+          <Question q="Where is my game?">
             <p>
-              Because it is <em>your</em> account. Writing to it is the one thing we do that leaves this website and
-              lands somewhere with your name on it, where anyone you have shared it with can see it — so it happens when
-              you decide it should, and not a moment before. Press <strong>Commit changes</strong> whenever the game is
-              at a point you would want to come back to.
+              The first time you make a project, you choose a folder on your computer. Every project gets its own folder
+              inside it:
             </p>
+            <pre
+              aria-label="Example: My Projects, with one folder for each game"
+              className="overflow-x-auto rounded-lg border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 px-4 py-3 text-sm leading-relaxed text-bolt-elements-textPrimary"
+            >
+              {EXAMPLE_FOLDERS}
+            </pre>
             <p>
-              You are not risking anything by waiting. We keep a recovery copy of your project, so closing the tab does
-              not lose your work — the copy in your GitHub account is about <em>owning</em> your game, not about
-              rescuing it.
+              They are ordinary files. You can look at them, copy them, or open them in any editor. To see or change the
+              folder, go to <strong>Settings → Features → Where your projects live</strong>.
             </p>
-            <p>
-              The first save is the one we cannot do for you, because it has to go somewhere that belongs to{' '}
-              <em>you</em>. We do not keep a copy of your game on our servers — only a note of what it is called and the
-              conversation you had with us while making it. That is deliberate: your game is yours, and it should not
-              stop existing because you stopped using this website.
-            </p>
-            <p className="text-sm text-bolt-elements-textTertiary">
-              The one exception is a game you <strong>publish</strong> for other people to play. Then we do keep a copy,
-              because that is what makes it playable and remixable by everyone else — and it only happens when you ask
-              for it.
-            </p>
+          </Question>
+
+          <Question q="How do I back it up?">
+            <p>Any of these works, and you can use more than one:</p>
+            <ul className="list-disc pl-5 flex flex-col gap-1.5">
+              <li>
+                <strong>GitHub or GitLab.</strong> Open the project, use the menu at the top, and choose{' '}
+                <strong>Link to GitHub</strong> or <strong>Link to GitLab</strong>. After that, press{' '}
+                <strong>Commit changes</strong> whenever the game is at a point you would want to come back to. This
+                keeps the game’s files, but <strong>not your chats</strong>.
+              </li>
+              <li>
+                <strong>Your own backup.</strong> Include your projects folder in the backup you already use, or copy it
+                to another drive. This keeps everything, chats included.
+              </li>
+            </ul>
           </Question>
 
           <Question q="What happens when I press Commit changes?">
             <p>
-              The first time, we ask GitHub for permission, make a new <strong>private</strong> repository in your
-              account named after your project, and put your game in it. Private means nobody can see it but you.
+              Linking a project makes a new <strong>private</strong> place for it in your own account, named after your
+              project, and puts your game in it. Private means only you, and people you invite, can see it.
             </p>
             <p>
-              After that, each press adds whatever you have changed since the last one. The badge at the top tells you
-              when there is something waiting — it turns amber and says <strong>Changes not synced</strong>.
+              After that, each press adds whatever you have changed since the last one. When something is waiting, the
+              top of the project says <strong>Changes not synced</strong>. Nothing is sent to your account unless you
+              press the button.
+            </p>
+            <p>
+              You need a free GitHub or GitLab account, and that is all. You do not have to learn how they work. If a
+              press fails, we tell you, and the files on your computer are not changed.
             </p>
           </Question>
 
-          <Question q="Do I need to know how GitHub works?">
+          <Question q="Can I work on another computer?">
+            <p>Yes. There are two ways:</p>
+            <ul className="list-disc pl-5 flex flex-col gap-1.5">
+              <li>
+                <strong>Through GitHub or GitLab.</strong> Press <strong>Commit changes</strong> on the first computer.
+                On the other one, sign in here, press <strong>Clone a repo</strong> on the start page and pick your
+                game. It becomes a new project there. Your chats do not come with it.
+              </li>
+              <li>
+                <strong>By copying the folder.</strong> Copy the whole project folder, hidden files included, into the
+                projects folder on the other computer. Your chats come with it. If the dashboard shows{' '}
+                <strong>Use this project</strong>, press it.
+              </li>
+            </ul>
             <p>
-              No. You need a free GitHub account, and that is the whole of it. You never have to open GitHub, learn any
-              of it, or type anything into it.
-            </p>
-            <p>
-              It is there because it is the best free place in the world to keep code that belongs to you — and because
-              it means your game is somewhere real, rather than somewhere we happen to be looking after.
+              The two computers do not update each other. A change you make on one is not on the other until you move it
+              there yourself.
             </p>
           </Question>
 
-          <Question q="Can I open my game on another computer?">
+          <Question q="Which browsers work?">
             <p>
-              Yes. Sign in anywhere and open the project. If you have committed it to GitHub, it comes back from your
-              account, right up to your last commit — on your laptop, at work, on a friend’s machine. Anything you have
-              made since then is still in the browser you made it in, so commit before you move.
+              To build, use {SUPPORTED_BROWSERS} on a computer. Safari, Firefox and phones cannot save to a folder on
+              your computer, so you cannot build there. You can still play games, browse the gallery and manage your
+              account.
             </p>
+          </Question>
+
+          <Question q="My browser asks to open the folder again. Is something wrong?">
+            <p>
+              No. Browsers ask for a click before a website may open a folder. If you cleared your browser’s data,
+              choose the same folder again, and your projects and chats are back.
+            </p>
+          </Question>
+
+          <Question q="What happens when I delete something?">
+            <ul className="list-disc pl-5 flex flex-col gap-1.5">
+              <li>
+                <strong>A project:</strong> its folder is deleted from your computer, chats included. It does not go to
+                the Trash, and we cannot bring it back. A copy in GitHub or GitLab stays.
+              </li>
+              <li>
+                <strong>A chat:</strong> its file is deleted from the project folder. The game does not change.
+              </li>
+              <li>
+                <strong>A published game:</strong> it stays online when you delete its project, unless you tick{' '}
+                <strong>Also take the game offline</strong>. You can take it offline later from the dashboard.
+              </li>
+              <li>
+                <strong>Your account:</strong> your published games are deleted. The folders on your computer are not
+                touched.
+              </li>
+            </ul>
           </Question>
 
           <Question q="Who can see my game?">
             <p>
-              Only you. The repository we make is private. If you want other people to play your game, that is what{' '}
-              <strong>Share</strong> does, and it is a separate choice you make on purpose.
+              Only you, until you press <strong>Share</strong>. Then we put the finished, playable game online, and
+              anyone with the link can play it. Your project files and chats stay on your computer.
+            </p>
+            <p>
+              If you add a public repository address when you share, anyone can copy the code there and make their own
+              version. Leave it empty and nobody can remix your game.
+            </p>
+            <p>
+              A published game is not a backup. It is only the playable version, and we may take it down at any time.
             </p>
           </Question>
 
-          <Question q="Where does my conversation with the AI go?">
+          <Question q="Where do my conversations with the AI go?">
             <p>
-              We keep the conversation so it shows up in your chat list on any device. The AI that builds your game is
-              run by Anthropic, so its agent sessions — the conversation and the steps it takes on your project — are
-              also processed and stored by Anthropic under its Managed Agents data retention terms, and are not covered
-              by zero data retention.
+              They are saved in the project’s folder, in a hidden folder called <strong>.btk</strong>. We do not keep
+              them.
+            </p>
+            <p>
+              The AI is run by Anthropic. Anthropic stores each session, meaning the conversation and the steps the AI
+              takes on your project, under its own data retention terms. Those sessions are not covered by zero data
+              retention, and deleting a chat here does not delete them there. Our{' '}
+              <a className="text-bolt-elements-item-contentAccent hover:underline" href={brand.urls.privacy}>
+                Privacy Policy
+              </a>{' '}
+              says more.
             </p>
           </Question>
 
           <Question q="It says there are two versions of my project. What did I do?">
             <p>
-              Nothing wrong. It means your game changed in two places — here, and somewhere else (another device, or an
-              editor on your computer). We will not guess which one you meant, so we ask.
+              Nothing wrong. It means your game changed in two places: on this computer, and in your GitHub or GitLab
+              account, perhaps from another computer. We will not guess which one you meant, so we ask.
             </p>
             <p>
               Whichever you pick, the other one is kept. You are choosing which version to carry on with, not which one
@@ -144,25 +214,19 @@ export default function SavingProjects() {
             </p>
           </Question>
 
-          <Question q="It failed. Is my work gone?">
-            <p>
-              No. A commit that does not work changes nothing — your game is still right here, exactly as it was, and
-              you can press <strong>Try again</strong>. We tell you when one fails, every time. If we are quiet, it
-              worked.
-            </p>
-            <p>If it says your connection expired, GitHub has simply forgotten us; press Reconnect and carry on.</p>
-          </Question>
-
           <Question q="Can I stop using this and keep my game?">
             <p>
-              Yes, and you do not need our permission or our help. It is already in your account, in ordinary code you
-              can open in any editor. Nothing about your game depends on us still being here.
+              Yes, and you do not need our permission or our help. It is already on your computer, in ordinary code you
+              can open in any editor.
             </p>
           </Question>
 
           <footer className="pt-4 border-t border-bolt-elements-borderColor text-sm text-bolt-elements-textTertiary">
             Still stuck?{' '}
-            <a className="text-accent hover:underline" href={`mailto:${brand.support.email}?subject=Saving%20projects`}>
+            <a
+              className="text-bolt-elements-item-contentAccent hover:underline"
+              href={`mailto:${brand.support.email}?subject=Saving%20projects`}
+            >
               Ask us
             </a>
             .

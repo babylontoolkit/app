@@ -25,20 +25,19 @@ export interface IChatMetadata {
   projectId?: string;
 
   /**
-   * This chat's identity ON THE SERVER (§4.5.6) — `messages/{projectId}/{serverChatId}.json`.
+   * This chat's identity everywhere but in this browser (§4.5.6): the name of its file in the project folder
+   * (`.btk/chats/<serverChatId>.json`), its billing row and its AI session.
    *
    * 🔴 **This exists because the obvious key is a data-loss bug.** A chat's local id (`ChatHistoryItem.id`,
-   * the IndexedDB key, the thing in the URL) comes from `getNextId`, which is `max(local keys) + 1` — a
-   * PER-BROWSER counter that hands out "1", "2", "3". It is unique inside one IndexedDB and nowhere
-   * else, so keying the server transcript by it means this laptop's chat "1" and that desktop's chat
-   * "1" are the SAME OBJECT: two devices, one project, one silently overwrites the other. Under
-   * §4.5.4b the conversation is the only thing we still store for the user — losing it is losing it.
+   * the IndexedDB key) comes from `getNextId`, which is `max(local keys) + 1` — a PER-BROWSER counter that
+   * hands out "1", "2", "3". Two browsers' first chats would be the same file, and one would silently
+   * overwrite the other.
    *
    * So the server id is a UUID minted here, and it is deliberately NOT the local id: upstream owns
    * `getNextId` and the URL scheme, we own this. Additive — upstream pulls still merge (§2.1a).
    *
-   * Absent on chats created before §4.5.6, and on any chat that has never been saved to the server
-   * (it is minted at first save, not at chat creation — an abandoned empty chat should cost nothing).
+   * Absent on a chat that has never been saved: it is minted at first save, not at chat creation, so an
+   * abandoned empty chat costs nothing.
    */
   serverChatId?: string;
 }
@@ -347,36 +346,7 @@ async function getUrlIds(db: IDBDatabase): Promise<string[]> {
   });
 }
 
-export async function forkChat(db: IDBDatabase, chatId: string, messageId: string): Promise<string> {
-  const chat = await getMessages(db, chatId);
-
-  if (!chat) {
-    throw new Error('Chat not found');
-  }
-
-  // Find the index of the message to fork at
-  const messageIndex = chat.messages.findIndex((msg) => msg.id === messageId);
-
-  if (messageIndex === -1) {
-    throw new Error('Message not found');
-  }
-
-  // Get messages up to and including the selected message
-  const messages = chat.messages.slice(0, messageIndex + 1);
-
-  return createChatFromMessages(db, chat.description ? `${chat.description} (fork)` : 'Forked chat', messages);
-}
-
-export async function duplicateChat(db: IDBDatabase, id: string): Promise<string> {
-  const chat = await getMessages(db, id);
-
-  if (!chat) {
-    throw new Error('Chat not found');
-  }
-
-  return createChatFromMessages(db, `${chat.description || 'Chat'} (copy)`, chat.messages);
-}
-
+/** @returns The new chat's address: its server chat id when it belongs to a project, else one made for this browser. */
 export async function createChatFromMessages(
   db: IDBDatabase,
   description: string,
@@ -384,33 +354,19 @@ export async function createChatFromMessages(
   metadata?: IChatMetadata,
 ): Promise<string> {
   const newId = await getNextId(db);
-  const newUrlId = await getUrlId(db, newId); // Get a new urlId for the duplicated chat
+  const newUrlId = metadata?.serverChatId ?? (await getUrlId(db, newId));
 
   await setMessages(
     db,
     newId,
     messages,
-    newUrlId, // Use the new urlId
+    newUrlId,
     description,
     undefined, // Use the current timestamp
     metadata,
   );
 
-  return newUrlId; // Return the urlId instead of id for navigation
-}
-
-export async function updateChatDescription(db: IDBDatabase, id: string, description: string): Promise<void> {
-  const chat = await getMessages(db, id);
-
-  if (!chat) {
-    throw new Error('Chat not found');
-  }
-
-  if (!description.trim()) {
-    throw new Error('Description cannot be empty');
-  }
-
-  await setMessages(db, id, chat.messages, chat.urlId, description, chat.timestamp, chat.metadata);
+  return newUrlId;
 }
 
 export async function updateChatMetadata(

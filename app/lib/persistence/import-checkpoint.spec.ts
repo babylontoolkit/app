@@ -1,23 +1,18 @@
 /**
- * The first durable copy of an imported project (SPEC §4.5.4b, §4.5.4c, §4.12, §4.13a).
+ * The first undo point of an imported project (SPEC §4.5.4d, §4.12, §4.13a).
  *
- * 🔴 Everything here fails SILENTLY, on the only copy of somebody's project. `importChat` ends in a
- * full page load and the enabled sandbox provider does not survive one, so this checkpoint IS the
- * import as far as the next page load is concerned. A lax serialize writes a map that DELETES the
- * binaries it could not read (a checkpoint restores with `protectNothing`); a swallowed failure leaves
- * the user believing an import landed when it did not; a checkpoint written before the map is captured
- * is a photograph of a half-arrived project.
+ * The folder on the user's disk is what carries an import across the page load that ends it. This is the
+ * version the user can go back to, and it is restored with `protectNothing`: a lax serialize would write a
+ * map that DELETES the binaries it could not read, and a swallowed failure would leave the user believing
+ * they can go back when they cannot.
  *
- * Collaborators are mocked at the LEAF — the local snapshot store, the serialize policy's input, the
- * working-copy writer — so the module under test is real and the assertions are about ORDER, ARGUMENTS
- * and what reaches the user.
+ * Collaborators are mocked at the LEAF — the local snapshot store and the serialize policy's input — so the
+ * module under test is real and the assertions are about ARGUMENTS and what reaches the user.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const snapshots = vi.hoisted(() => ({ createLocalSnapshot: vi.fn() }));
 const workbench = vi.hoisted(() => ({ serializeFiles: vi.fn(), files: { get: vi.fn(() => ({})) } }));
-const workingCopy = vi.hoisted(() => ({ saveWorkingCopy: vi.fn() }));
-const budget = vi.hoisted(() => ({ withinWorkingCopyBudget: vi.fn(() => true) }));
 const toasts = vi.hoisted(() => ({ warn: vi.fn(), error: vi.fn(), success: vi.fn(), info: vi.fn() }));
 const log = vi.hoisted(() => ({ error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), trace: vi.fn() }));
 const history = vi.hoisted(() => ({ db: {} as IDBDatabase | undefined }));
@@ -28,8 +23,6 @@ vi.mock('~/utils/logger', async (importOriginal) => ({
   createScopedLogger: () => log,
 }));
 vi.mock('~/lib/persistence/local-snapshots', () => ({ createLocalSnapshot: snapshots.createLocalSnapshot }));
-vi.mock('~/lib/persistence/projects', () => ({ saveWorkingCopy: workingCopy.saveWorkingCopy }));
-vi.mock('~/lib/persistence/working-copy-size', () => ({ withinWorkingCopyBudget: budget.withinWorkingCopyBudget }));
 vi.mock('~/lib/stores/workbench', () => ({ workbenchStore: workbench }));
 
 /*
@@ -55,8 +48,6 @@ beforeEach(() => {
   history.db = {} as IDBDatabase;
   workbench.serializeFiles.mockResolvedValue(FILES);
   snapshots.createLocalSnapshot.mockResolvedValue({ id: 'snap_1', seq: 3 });
-  workingCopy.saveWorkingCopy.mockResolvedValue(undefined);
-  budget.withinWorkingCopyBudget.mockReturnValue(true);
   workbench.files = { get: vi.fn(() => FILES) };
 });
 
@@ -96,69 +87,10 @@ describe('the map it checkpoints', () => {
   });
 });
 
-describe('the server recovery copy', () => {
-  /*
-   * A folder import has no repository behind it, so the local checkpoint and this copy are the only
-   * places the project exists (§4.5.4c).
-   *
-   * 🔴 Written from the map already in hand, under the checkpoint's OWN seq — never re-read from the
-   * store. Resume compares the two copies, and one monotonic counter is what makes that comparison
-   * mean anything.
-   */
-  it('is written from the checkpointed map, under the checkpoint’s own seq', async () => {
-    await checkpointImportedProject({ projectId: 'prj_1', name: 'my-game', serverCopy: true });
-
-    expect(workingCopy.saveWorkingCopy).toHaveBeenCalledWith('prj_1', 3, FILES);
-  });
-
-  /*
-   * The CONTROL. A git import is born LINKED, and a linked browser with no local checkpoint mounts from
-   * the repo — `selectMountSource` never ranks the working copy against it — so a copy written here
-   * would be written and never read.
-   */
-  it('is not written for an import that has a repository', async () => {
-    await checkpointImportedProject({ projectId: 'prj_1', name: 'octocat/Hello', files: FILES });
-
-    expect(workingCopy.saveWorkingCopy).not.toHaveBeenCalled();
-  });
-
-  /*
-   * The §4.16 size gate, applied exactly as `checkpointProject` applies it: over the client budget the
-   * project keeps its local checkpoint and simply has no server copy. Uploading it is what froze the
-   * tab on media-heavy projects.
-   */
-  it('is skipped, not attempted, for a project over the client budget', async () => {
-    budget.withinWorkingCopyBudget.mockReturnValue(false);
-
-    await expect(checkpointImportedProject({ projectId: 'prj_1', name: 'my-game', serverCopy: true })).resolves.toBe(
-      true,
-    );
-
-    expect(workingCopy.saveWorkingCopy).not.toHaveBeenCalled();
-    expect(snapshots.createLocalSnapshot).toHaveBeenCalledTimes(1);
-    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('budget'));
-  });
-
-  /* Sequenced after the checkpoint: a failed upload degrades to "no recovery copy", never "no checkpoint". */
-  it('never takes the checkpoint down with it', async () => {
-    workingCopy.saveWorkingCopy.mockRejectedValue(new Error('offline'));
-
-    await expect(checkpointImportedProject({ projectId: 'prj_1', name: 'my-game', serverCopy: true })).resolves.toBe(
-      true,
-    );
-
-    expect(snapshots.createLocalSnapshot).toHaveBeenCalledTimes(1);
-
-    // Logged for us; not toasted, because the user has already been told everything actionable.
-    expect(log.warn).toHaveBeenCalled();
-    expect(toasts.warn).not.toHaveBeenCalled();
-  });
-});
-
 describe('every failure is loud', () => {
   /**
-   * 🔴 The user is the only party who can act on this: their import may simply not come back. A
-   * `logger.error` on that path is a silent data loss with a receipt nobody reads (`spec/fail-loud.md`).
+   * 🔴 The user is the only party who can act on this: they cannot go back to what they just imported. A
+   * `logger.error` on that path is a missing undo with a receipt nobody reads (`spec/fail-loud.md`).
    */
   it('warns the user, naming the cause and the consequence, when the snapshot write fails', async () => {
     snapshots.createLocalSnapshot.mockRejectedValue(new Error('IndexedDB is full'));
@@ -172,9 +104,9 @@ describe('every failure is loud', () => {
     // The cause, in the failure's own words — never a fixed "something went wrong".
     expect(message).toContain('IndexedDB is full');
 
-    // The consequence, and the one action that fixes it.
-    expect(message).toMatch(/reload/i);
-    expect(message).toMatch(/repositor/i);
+    // The consequence, without scaring anyone: the files themselves did arrive.
+    expect(message).toContain('Your files are imported');
+    expect(message).toMatch(/not be able to go back/i);
 
     // Asserted alongside, so "made it loud" cannot mean "moved the record into a toast that auto-dismisses".
     expect(log.error).toHaveBeenCalledWith(expect.stringContaining('checkpoint'), expect.any(Error));
@@ -205,7 +137,7 @@ describe('every failure is loud', () => {
     expect(workbench.serializeFiles).toHaveBeenCalledTimes(CHECKPOINT_SERIALIZE_ATTEMPTS);
   });
 
-  /* No database is not "nothing to do" — it means this import has no copy at all. */
+  /* No database is not "nothing to do" — it means this import has no undo point at all. */
   it('warns when the browser has no local database', async () => {
     history.db = undefined;
 
@@ -220,7 +152,7 @@ describe('every failure is loud', () => {
    * module that warns on every import, which is how a real warning stops being read.
    */
   it('says nothing when the checkpoint succeeds', async () => {
-    await checkpointImportedProject({ projectId: 'prj_1', name: 'my-game', serverCopy: true });
+    await checkpointImportedProject({ projectId: 'prj_1', name: 'my-game' });
 
     expect(toasts.warn).not.toHaveBeenCalled();
     expect(log.error).not.toHaveBeenCalled();

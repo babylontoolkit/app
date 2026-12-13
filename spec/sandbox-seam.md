@@ -97,22 +97,27 @@ Measured against real call sites, not copied from WebContainer's `.d.ts`:
   `writeFile` aliases the same way (`toBytes` returns a `Uint8Array` argument unchanged). WebContainer
   and CodeSandbox decode a fresh buffer off a transport, so a caller that takes ownership is correct
   on two providers and destructive on the third, with nothing at the call site to say which. **What it
-  cost:** `writeWorkingCopyFromStore` pushed `bytes.buffer` onto its worker `postMessage` transfer
+  cost:** a save pushed `bytes.buffer` onto its worker `postMessage` transfer
   list, which detached **the VFS's own storage for every binary in the project** — so the next
   `serializeFiles` died on all of them at once (`TypeError: Cannot perform Construct on a detached or
   out-of-bounds ArrayBuffer`, thrown by `buffer@5.7.1`'s `fromArrayView` under `bytesToBase64`). It
   presented as *"the first Save or Link to GitHub always fails, then works after a refresh"* — the
   refresh reboots the pod and rehydrates the VFS — and as `IncompleteSerializationError` on the
-  **local checkpoint**, i.e. §4.12 undo and §4.5.4c crash recovery going dark for the turn, correctly
-  refusing to write a poisoned map. Fixed by copying (`new Uint8Array(bytes)`) before transferring;
-  pinned by `working-copy-detach.spec.ts`, whose worker double calls `structuredClone(msg, {transfer})`
-  so it detaches for real — **a stubbed `postMessage` does nothing to a buffer, which is why every
-  existing working-copy spec passed against the broken code.**
+  **local checkpoint**, i.e. §4.12 undo going dark for the turn, correctly
+  refusing to write a poisoned map. The rule: copy (`new Uint8Array(bytes)`) before
+  transferring or keeping. That save is gone; the project-folder mirror follows the same rule. A test
+  double for it must call `structuredClone(msg, {transfer})` so it detaches for real — **a stubbed
+  `postMessage` does nothing to a buffer, which is why every spec of the time passed against the
+  broken code.**
 - `mount(tree)` — atomic. Not a nicety: the starter used to arrive as ~64 sequential writes that
   raced a cold boot, so `npm install` ran against an empty directory.
 - `spawn(command, args, options)` — returns a process with `output` / `input` / `exit` / `kill` / `resize`.
 - `watchPaths` / `onServerReady` / `onPort` — named for what they do. Two of these were
-  `container.internal.*`, i.e. `@unstableInternal` in StackBlitz's own types.
+  `container.internal.*`, i.e. `@unstableInternal` in StackBlitz's own types. `onPort` must report `open` when a server
+  starts listening, `close` once when it stops, and `open` again when it returns on the same port. `PreviewsStore` removes
+  a closed port from the preview list, and the recovery of a stopped dev server depends on it
+  (`spec/sandbox-nodepod.md`). A provider whose runtime has no close event must ask the runtime, as Nodepod's does; one
+  that reports only `open` leaves a dead preview on screen.
 - `textSearch?` — **optional**, gated by a capability flag. WebContainer forwards
   `internal.textSearch`; **Nodepod implements it in the adapter over the VFS** (2026-07-31) rather
   than shelling out to the runtime's `grep -r`, which writes ANSI colour unconditionally, honours no
@@ -193,8 +198,15 @@ Honesty matters more here than a clean scorecard:
    stream reader, every signal reaches every waiter; plan T9c.)
 3. **`mount()` corrupts binaries on the WebContainer provider** (`TextDecoder('latin1')` =
    windows-1252). Documented at length in `~/lib/registry/mount-tree.ts`. This is a property of one
-   provider; the seam permits `Uint8Array` contents and a correct provider would carry them.
-4. **`useGit.ts`** stubs symlinks and `chmod` because WebContainer has neither.
+   provider; the seam permits `Uint8Array` contents and a correct provider would carry them. The
+   App Builder works around it — the mount tree carries text only and every binary is written with
+   `fs.writeFile` — and on the WebContainer image (shipping again since 2026-12-11) a project's
+   export was measured byte-identical, binaries included, on 2026-12-12.
+4. **`useGit.ts`** stubs symlinks and `chmod` because WebContainer has neither — **reported, not
+   silent, since 2026-12-11**: a clone records every file mode `chmod` could not keep and shows one
+   toast ("N file modes were not kept on this runtime"), and a refused symlink keeps `EPERM` and
+   names the link's path in the clone's error. WebContainer ships again as the `webcontainer` image
+   (SPEC §8 decision 9), so this is now a production behaviour, not a local-dev one.
 
 None of these block a swap. All of them are one module each.
 
@@ -284,5 +296,5 @@ removal as a win.
 - `import { webcontainer } from '~/lib/webcontainer'` outside `app/lib/sandbox/index.ts`. This is the
   subtler bypass: it type-checks, it works, and it never names the package.
 - Feature-detecting a capability by probing for a method instead of reading `capabilities`.
-- Serializing provider-specific state into snapshots or the working copy.
+- Serializing provider-specific state into checkpoints or the project's folder.
 - UI that assumes zero-latency local FS semantics.

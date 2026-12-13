@@ -1,5 +1,5 @@
 /**
- * What the user is told about where their work lives (SPEC §4.5.4b).
+ * What the user is told about where their work lives (SPEC §4.5.4b, §4.5.4d).
  *
  * These tests are mostly about ONE claim: the platform must never say "saved" about work that is not
  * saved. Everything else here is comfort; that one is the product promise, and it is the one a
@@ -10,9 +10,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  decideNudge,
   describeBranchState,
-  describeProjectSaveBadge,
+  describeFolderSave,
   describeSaveStatus,
   shouldWarnBeforeUnload,
   type BranchStateFacts,
@@ -20,6 +19,7 @@ import {
 import { canOpenPullRequest } from '~/lib/git/provider-urls';
 import type { SaveState } from './save-queue';
 import type { RepoStatus } from './projects';
+import type { ProjectMirrorStatus } from '~/lib/local-project/status';
 
 const idle: SaveState = { status: 'idle' };
 const unlinked: RepoStatus = { linked: false };
@@ -27,9 +27,8 @@ const linked: RepoStatus = { linked: true, provider: 'github', repo: 'jane/space
 
 describe('the badge — unlinked', () => {
   /*
-   * The copy changed with §4.5.4c and the CLAIM is the point. It used to say the project "only exists
-   * in this browser" — true when written, false once the platform kept a recovery copy. It must now
-   * describe what syncing is actually for (owning the code) without pretending the work is in danger.
+   * The folder on the user's computer is the only copy, so the text says where the project is and what a
+   * link adds. It must never promise a copy on our servers: there is none.
    */
   it('offers to sync, without claiming the work exists nowhere else', () => {
     const view = describeSaveStatus({ repo: unlinked, unsavedWork: true, saveState: idle });
@@ -39,7 +38,8 @@ describe('the badge — unlinked', () => {
     expect(view.action).toBe('save');
     expect(view.actionLabel).toBe('Link to GitHub');
     expect(view.detail).not.toMatch(/only exists in this browser/i);
-    expect(view.detail).toMatch(/recovery copy/i);
+    expect(view.detail).toMatch(/in your projects folder/i);
+    expect(view.detail).not.toMatch(/recovery|server/i);
   });
 
   /** Before the first status fetch lands. The safe default is "not saved", never a hopeful blank. */
@@ -300,143 +300,77 @@ describe('the platform never claims work is saved when it is not', () => {
   });
 });
 
-describe('the dashboard card badge', () => {
-  /**
-   * 🔴 The regression this replaced: the card rendered a repo chip only when `linkedRepo` was set, so
-   * a browser-only project — the one state worth warning about — was the one state the dashboard said
-   * nothing about at all. Silence reads as "fine".
-   */
-  it('warns on a browser-only project rather than saying nothing', () => {
-    const badge = describeProjectSaveBadge({});
+/* ---------------------------------------------------------------- the project's folder (§4.5.4d) */
 
-    expect(badge.tone).toBe('warning');
-    expect(badge.label).toBe('Not linked to a repository');
+const FILES_WRITTEN: ProjectMirrorStatus = { dirName: 'space-racer', pending: 0 };
+
+describe('is the project on the user’s disk?', () => {
+  it('says nothing before a project is open', () => {
+    expect(describeFolderSave({ chat: { status: 'idle' } })).toMatchObject({ status: 'unknown', label: '' });
   });
 
-  it('names the repo on a saved project, quietly', () => {
-    const badge = describeProjectSaveBadge({ provider: 'github', linkedRepo: 'jane/space-racer' });
-
-    expect(badge.tone).toBe('neutral');
-    expect(badge.label).toBe('jane/space-racer');
-    expect(badge.detail).toContain('GitHub');
+  it('says saved, and where, once every file and the conversation are written', () => {
+    expect(describeFolderSave({ chat: { status: 'saved' }, files: FILES_WRITTEN })).toEqual({
+      status: 'saved',
+      label: 'Saved',
+      detail: 'Saved in your projects folder, in space-racer.',
+      canRetry: false,
+    });
   });
 
-  it('names GitLab when that is where it lives', () => {
-    expect(describeProjectSaveBadge({ provider: 'gitlab', linkedRepo: 'jane/x' }).detail).toContain('GitLab');
+  it.each([
+    ['a file is still waiting', { chat: { status: 'saved' }, files: { ...FILES_WRITTEN, pending: 2 } }],
+    ['the conversation is still being written', { chat: { status: 'saving' }, files: FILES_WRITTEN }],
+  ] as const)('says saving, not saved, while %s', (_case, facts) => {
+    expect(describeFolderSave(facts).status).toBe('saving');
   });
 
-  /**
-   * A dashboard cannot know whether the LATEST work is saved — `unsavedWork` lives in one browser's
-   * checkpoint state, and a card for a project last edited elsewhere has no honest answer. So the card
-   * must never make the header's claim.
-   */
-  it('does not claim the latest changes are saved — only where the project lives', () => {
-    expect(describeProjectSaveBadge({ provider: 'github', linkedRepo: 'jane/x' }).label).not.toMatch(/saved/i);
+  it('shows a conversation that could not be written, in the failure’s own words', () => {
+    const chat = { status: 'failed', message: 'The disk is full.', retrying: true } as const;
+
+    expect(describeFolderSave({ chat, files: FILES_WRITTEN })).toEqual({
+      status: 'failed',
+      label: 'Not saved',
+      detail: 'The disk is full.',
+      canRetry: true,
+    });
   });
 
-  it('never uses git jargon', () => {
-    for (const project of [{}, { provider: 'github' as const, linkedRepo: 'jane/x' }]) {
-      const badge = describeProjectSaveBadge(project);
+  /* The folder is the only copy, so a write in flight must never hide one that failed. */
+  it('lets a failed file outrank everything else', () => {
+    const view = describeFolderSave({
+      chat: { status: 'saving' },
+      files: { ...FILES_WRITTEN, pending: 4, error: 'No space left' },
+    });
 
-      for (const word of ['commit', 'push', 'remote', 'HEAD', 'origin']) {
-        expect(`${badge.label} ${badge.detail}`.toLowerCase()).not.toContain(word.toLowerCase());
-      }
-    }
-  });
-});
-
-/* ------------------------------------------------------------------- nudges */
-
-const nudge = (over: Partial<Parameters<typeof decideNudge>[0]>) =>
-  decideNudge({ linked: false, generationCount: 0, firstToastShown: false, bannerEvery: 5, ...over });
-
-describe('nudges are milestone-based', () => {
-  it('says nothing before the user has made anything', () => {
-    expect(nudge({ generationCount: 0 })).toBe('none');
-  });
-
-  it('speaks once after the first creation — the moment there is something to lose', () => {
-    expect(nudge({ generationCount: 1 })).toBe('toast');
-  });
-
-  it('never repeats the one-time toast', () => {
-    expect(nudge({ generationCount: 1, firstToastShown: true })).toBe('none');
-  });
-
-  it('never nudges a saved project', () => {
-    expect(nudge({ linked: true, generationCount: 5 })).toBe('none');
-    expect(nudge({ linked: true, generationCount: 1 })).toBe('none');
-  });
-
-  it('shows the banner at each milestone', () => {
-    expect(nudge({ generationCount: 5, firstToastShown: true })).toBe('banner');
-    expect(nudge({ generationCount: 10, firstToastShown: true })).toBe('banner');
-  });
-
-  it('stays quiet between milestones', () => {
-    for (const generationCount of [2, 3, 4, 6, 7, 8, 9, 11]) {
-      expect(nudge({ generationCount, firstToastShown: true })).toBe('none');
-    }
-  });
-
-  it('honours the operator’s cadence rather than a hardcoded 5', () => {
-    expect(nudge({ generationCount: 3, firstToastShown: true, bannerEvery: 3 })).toBe('banner');
-    expect(nudge({ generationCount: 5, firstToastShown: true, bannerEvery: 3 })).toBe('none');
-  });
-
-  /**
-   * "Not now" means not now, not never. Honouring it forever would be a user deciding once, in a hurry,
-   * to never be warned that their work is at risk.
-   */
-  it('respects a dismissal at the milestone it was made at', () => {
-    expect(nudge({ generationCount: 5, firstToastShown: true, bannerDismissedAtCount: 5 })).toBe('none');
-  });
-
-  it('asks again at the NEXT milestone — five more things have happened since', () => {
-    expect(nudge({ generationCount: 10, firstToastShown: true, bannerDismissedAtCount: 5 })).toBe('banner');
-  });
-
-  /**
-   * 🔴 T17 (2026-07-28). A creation checkpoints after its first machine-written message, so
-   * `generationCount` reaches 1 while the build is still applying — and the "not saved" toast fired
-   * over a half-built project. Mid-work, every nudge waits.
-   */
-  it('says NOTHING while a generation is still applying, even at a toast-worthy moment', () => {
-    expect(nudge({ generationCount: 1, applying: true })).toBe('none');
-    expect(nudge({ generationCount: 5, firstToastShown: true, applying: true })).toBe('none');
-  });
-
-  it('nudges as before once applying is false', () => {
-    expect(nudge({ generationCount: 1, applying: false })).toBe('toast');
-    expect(nudge({ generationCount: 5, firstToastShown: true, applying: false })).toBe('banner');
+    expect(view.status).toBe('failed');
+    expect(view.detail).toContain('No space left');
+    expect(view.detail).toContain('space-racer');
   });
 });
 
 describe('the beforeunload warning', () => {
-  it('fires when closing the tab would actually lose work', () => {
-    expect(shouldWarnBeforeUnload({ unsavedWork: true, generationCount: 3, recoverable: false })).toBe(true);
-  });
-
-  /*
-   * 🔴 §4.5.4c. `unsavedWork` stopped meaning "would be lost" — it means "not in your own repository",
-   * which is the ordinary state of every project mid-build now that the platform keeps a recovery
-   * copy. Warning there would fire the unstyleable browser dialog on almost every close, which is the
-   * cry-wolf failure the test below exists to prevent, arrived at from the other direction.
-   */
-  it('does NOT fire when the work reached the recovery copy', () => {
-    expect(shouldWarnBeforeUnload({ unsavedWork: true, generationCount: 3, recoverable: true })).toBe(false);
+  it.each([
+    ['files are still waiting', { chat: { status: 'saved' }, files: { ...FILES_WRITTEN, pending: 1 } }],
+    ['a file could not be written', { chat: { status: 'saved' }, files: { ...FILES_WRITTEN, error: 'No space left' } }],
+    [
+      'the conversation could not be written',
+      { chat: { status: 'failed', message: 'The disk is full.', retrying: true }, files: FILES_WRITTEN },
+    ],
+  ] as const)('fires when %s, because closing the tab would lose it', (_case, facts) => {
+    expect(shouldWarnBeforeUnload(facts)).toBe(true);
   });
 
   /**
    * 🔴 A browser's unload prompt cannot be styled or explained. Firing it when nothing is at stake
    * trains the user to click straight through it — which disarms it for the one time it mattered.
    */
-  it('does NOT fire on a saved project', () => {
-    expect(shouldWarnBeforeUnload({ unsavedWork: false, generationCount: 3, recoverable: false })).toBe(false);
-  });
-
-  it('does not fire on an empty project the user just opened and closed', () => {
-    expect(shouldWarnBeforeUnload({ unsavedWork: true, generationCount: 0, recoverable: false })).toBe(false);
+  it.each([
+    ['everything is written', { chat: { status: 'saved' }, files: FILES_WRITTEN }],
+    ['a reply is still being saved', { chat: { status: 'saving' }, files: FILES_WRITTEN }],
+    ['no project is open', { chat: { status: 'idle' } }],
+  ] as const)('does NOT fire when %s', (_case, facts) => {
+    expect(shouldWarnBeforeUnload(facts)).toBe(false);
   });
 });
 
@@ -709,28 +643,5 @@ describe('plain language in the branch group (§4.5.4b)', () => {
     const poisoned = `Branch: ${BRANCH} — pull from origin`;
 
     expect(branchJargon.some((word) => poisoned.toLowerCase().includes(word.toLowerCase()))).toBe(true);
-  });
-});
-
-/*
- * The disk folder (§4.5.4d, owner 2026-09-15): a project on the user's own disk is saved for the
- * purposes of nagging, and on a browser that can do it the first-save moment belongs to the first-run
- * folder gate, not the GitHub toast.
- */
-describe('nudges and the projects folder', () => {
-  const firstCreation = { linked: false, generationCount: 1, firstToastShown: false, bannerEvery: 5 };
-
-  it('CONTROL: without the folder facts the first creation still toasts', () => {
-    expect(decideNudge(firstCreation)).toBe('toast');
-  });
-
-  it('a project on disk is never nudged — not the toast, not the banner', () => {
-    expect(decideNudge({ ...firstCreation, onDisk: true })).toBe('none');
-    expect(decideNudge({ ...firstCreation, onDisk: true, generationCount: 5 })).toBe('none');
-  });
-
-  it('when the folder gate covers the first save, the GitHub toast stands down but the milestone banner does not', () => {
-    expect(decideNudge({ ...firstCreation, folderSetupCoversFirstSave: true })).toBe('none');
-    expect(decideNudge({ ...firstCreation, folderSetupCoversFirstSave: true, generationCount: 5 })).toBe('banner');
   });
 });

@@ -339,6 +339,15 @@ export class BoltShell {
    */
   #oscCarry = '';
 
+  /** How many commands this shell has reported starting, whoever typed them. */
+  #commandsStarted = 0;
+
+  /** Whether the last command this shell reported starting is still running. */
+  #commandRunning = false;
+
+  /** Bytes that could still complete into an OSC sequence for {@link #trackRunningCommand}. */
+  #commandSignalCarry = '';
+
   /** Accumulates output only so an `exp://` URL split across chunks still matches. */
   #expoBuffer = '';
 
@@ -350,6 +359,41 @@ export class BoltShell {
 
   ready() {
     return this.#readyPromise;
+  }
+
+  /**
+   * Which command is running in this shell, or `undefined` while it waits at its prompt.
+   *
+   * Two equal answers mean the same command is still running. A shell that reports each command it
+   * starts (`beginOsc`) answers for commands the user typed as well; any other shell knows only the
+   * commands `executeCommand` sent.
+   */
+  get runningCommandId(): string | undefined {
+    if (this.#sandbox?.shell.beginOsc) {
+      return this.#commandRunning ? `command-${this.#commandsStarted}` : undefined;
+    }
+
+    const execution = this.executionState.get();
+
+    return execution?.active ? execution.sessionId : undefined;
+  }
+
+  /**
+   * Keeps {@link runningCommandId} current from the shell's own start and end signals.
+   * @param output - The next chunk of the shell's output.
+   */
+  #trackRunningCommand(output: string) {
+    const { signals, rest } = scanOscSignals(this.#commandSignalCarry + output);
+    this.#commandSignalCarry = rest;
+
+    for (const { code } of signals) {
+      if (code === this.#sandbox?.shell.beginOsc) {
+        this.#commandsStarted += 1;
+        this.#commandRunning = true;
+      } else if (code === 'exit' || code === 'prompt') {
+        this.#commandRunning = false;
+      }
+    }
   }
 
   async init(sandbox: SandboxProvider, terminal: ITerminal) {
@@ -416,6 +460,7 @@ export class BoltShell {
     const jshReady = withResolvers<void>();
     const readyOsc = sandbox.shell.readyOsc;
     let isInteractive = false;
+    const trackRunningCommand = (output: string) => this.#trackRunningCommand(output);
     streamA
       .pipeTo(
         new WritableStream({
@@ -431,6 +476,7 @@ export class BoltShell {
               }
             }
 
+            trackRunningCommand(data);
             terminal.write(data);
           },
         }),

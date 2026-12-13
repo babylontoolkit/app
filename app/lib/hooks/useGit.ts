@@ -27,7 +27,7 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { bootedProjectId, requireBootedSandbox, SANDBOX_REQUIRES_PROJECT } from '~/lib/sandbox';
 import type { SandboxProvider } from '~/lib/sandbox';
-import { NO_ROLLBACK, openImportWorkspace } from '~/lib/registry/import-project';
+import { NO_ROLLBACK, openImportWorkspace, recordImportPlatform } from '~/lib/registry/import-project';
 import { clearWorkspace } from '~/lib/registry/clear-workspace';
 import git, { type PromiseFsClient } from 'isomorphic-git';
 import http from 'isomorphic-git/http/web';
@@ -49,11 +49,76 @@ export const repoNameOf = (url: string): string => {
   return last.replace(/\.git$/i, '') || 'Imported Repository';
 };
 
+/**
+ * The paths whose file mode the sandbox could not keep during one git operation.
+ *
+ * Some runtimes (WebContainer) have no `chmod`, so an executable bit in a cloned repository is dropped.
+ * It used to be dropped silently; now each path is recorded and the operation reports the count once,
+ * so a script that stops being executable is a stated fact rather than a mystery.
+ */
+export class DroppedFileModes {
+  /** Each path whose mode was not kept, in the order first seen. */
+  readonly #paths = new Set<string>();
+
+  /**
+   * Records one path whose mode was not kept.
+   *
+   * @param path - The path `chmod` was asked to change.
+   */
+  record(path: string): void {
+    this.#paths.add(path);
+  }
+
+  /** The recorded paths, in the order first seen. */
+  get paths(): string[] {
+    return [...this.#paths];
+  }
+
+  /** Forgets every recorded path; called at the start of each git operation. */
+  clear(): void {
+    this.#paths.clear();
+  }
+
+  /**
+   * The one sentence the operation reports, or `undefined` when every mode was kept.
+   *
+   * @returns "N file modes were not kept on this runtime", or `undefined`.
+   */
+  report(): string | undefined {
+    const count = this.#paths.size;
+
+    if (count === 0) {
+      return undefined;
+    }
+
+    return count === 1
+      ? '1 file mode was not kept on this runtime'
+      : `${count} file modes were not kept on this runtime`;
+  }
+}
+
+/**
+ * The symbolic link a runtime refused to create, read off the error `symlink` throws — or `undefined`.
+ *
+ * @param error - Whatever a clone rejected with.
+ * @returns The link's path inside the project, when the error is that refusal.
+ */
+export function refusedSymlinkPath(error: unknown): string | undefined {
+  if (!(error instanceof Error)) {
+    return undefined;
+  }
+
+  const details = error as Error & { code?: string; syscall?: string; path?: string };
+
+  return details.code === 'EPERM' && details.syscall === 'symlink' ? details.path : undefined;
+}
+
 export function useGit() {
   const [ready, setReady] = useState(false);
   const [sandbox, setSandbox] = useState<SandboxProvider>();
   const [fs, setFs] = useState<PromiseFsClient>();
   const fileData = useRef<Record<string, { data: any; encoding?: string }>>({});
+  const droppedModes = useRef(new DroppedFileModes());
   useEffect(() => {
     /*
      * 🔴 A clone runs from the landing page, before any project exists — and on a runtime whose
@@ -74,7 +139,7 @@ export function useGit() {
       .then((container) => {
         fileData.current = {};
         setSandbox(container);
-        setFs(getFs(container, fileData));
+        setFs(getFs(container, fileData, droppedModes.current));
         setReady(true);
       })
       .catch((error) => logger.warn(`Git is unavailable here: ${(error as Error).message}`));
@@ -111,9 +176,12 @@ export function useGit() {
       let ownsWorkspace = false;
 
       if (!activeSandbox || !activeFs) {
-        const workspace = await openImportWorkspace({ name: repoNameOf(url) });
+        const workspace = await openImportWorkspace({
+          name: repoNameOf(url),
+          source: { from: 'repository', repository: url },
+        });
         activeSandbox = workspace.sandbox;
-        activeFs = getFs(workspace.sandbox, fileData);
+        activeFs = getFs(workspace.sandbox, fileData, droppedModes.current);
         workspaceProjectId = workspace.projectId;
         rollback = workspace.rollback;
         ownsWorkspace = Boolean(workspace.projectId);
@@ -123,6 +191,7 @@ export function useGit() {
       }
 
       fileData.current = {};
+      droppedModes.current.clear();
 
       /*
        * 🔴 A clone needs an EMPTY directory, and on a server sandbox the workspace it was just handed
@@ -209,10 +278,26 @@ export function useGit() {
              */
           });
 
+          const modeReport = droppedModes.current.report();
+
+          if (modeReport) {
+            toast.info(modeReport);
+          }
+
           const data: Record<string, { data: any; encoding?: string }> = {};
 
           for (const [key, value] of Object.entries(fileData.current)) {
             data[key] = value;
+          }
+
+          /*
+           * The project was registered before the clone, so it was recorded as BabylonJS; now that the
+           * files have landed, set the platform their framework folder shows. Only for a project THIS
+           * call registered — a clone into an open project adds files to it and must not relabel it.
+           * Never throws, so a failed update leaves the import intact.
+           */
+          if (ownsWorkspace && workspaceProjectId) {
+            await recordImportPlatform(workspaceProjectId, Object.keys(data));
           }
 
           /*
@@ -235,6 +320,15 @@ export function useGit() {
            */
           if (error instanceof Error && error.name === 'UserCanceledError') {
             const message = 'That repository needs a connected account to read. Connect it in Settings and try again.';
+
+            toast.error(message);
+            throw new Error(message);
+          }
+
+          const symlinkPath = refusedSymlinkPath(error);
+
+          if (symlinkPath) {
+            const message = `This runtime cannot create symbolic links, and the repository has one at ${symlinkPath}.`;
 
             toast.error(message);
             throw new Error(message);
@@ -285,9 +379,18 @@ export function useGit() {
   return { ready, gitClone };
 }
 
-const getFs = (
+/**
+ * The `fs` isomorphic-git runs against, backed by the sandbox.
+ *
+ * @param sandbox - The booted sandbox.
+ * @param record - Collects every written file, for the import's file map.
+ * @param droppedModes - Collects every path whose mode `chmod` could not keep.
+ * @returns A promise-style fs client.
+ */
+export const getFs = (
   sandbox: SandboxProvider,
   record: MutableRefObject<Record<string, { data: any; encoding?: string }>>,
+  droppedModes: DroppedFileModes,
 ) => ({
   promises: {
     readFile: async (path: string, options: any) => {
@@ -459,24 +562,27 @@ const getFs = (
       }
     },
     lstat: async (path: string) => {
-      return await getFs(sandbox, record).promises.stat(path);
+      return await getFs(sandbox, record, droppedModes).promises.stat(path);
     },
     readlink: async (path: string) => {
       throw new Error(`EINVAL: invalid argument, readlink '${path}'`);
     },
     symlink: async (target: string, path: string) => {
       /*
-       * Since WebContainer doesn't support symlinks,
-       * we'll throw a "operation not supported" error
+       * WebContainer cannot create symlinks. The refusal keeps Node's EPERM shape and carries the
+       * link's path, so the clone's error names WHICH link failed (`refusedSymlinkPath`).
        */
-      throw new Error(`EPERM: operation not permitted, symlink '${target}' -> '${path}'`);
+      const refusal = new Error(`EPERM: operation not permitted, symlink '${target}' -> '${path}'`);
+      Object.assign(refusal, { code: 'EPERM', syscall: 'symlink', path: pathUtils.relative(sandbox.workdir, path) });
+      throw refusal;
     },
 
-    chmod: async (_path: string, _mode: number) => {
+    chmod: async (path: string, _mode: number) => {
       /*
-       * WebContainer doesn't support changing permissions,
-       * but we can pretend it succeeded for compatibility
+       * WebContainer cannot change permissions. The call still succeeds so the clone completes, but
+       * the path is recorded and the clone reports the dropped modes once (`DroppedFileModes`).
        */
+      droppedModes.record(pathUtils.relative(sandbox.workdir, path));
       return await Promise.resolve();
     },
   },

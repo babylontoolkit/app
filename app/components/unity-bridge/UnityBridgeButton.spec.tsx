@@ -25,28 +25,23 @@ type StatusBody = Record<string, unknown>;
 
 const unpaired: StatusBody = { enabled: true, state: 'unpaired', productionOrigin: null };
 
-const studioMac = (currentProject?: string) => ({
-  name: 'Studio Mac',
-  online: true,
-  hello: {
-    protocol: 2,
-    helperVersion: '2.0.0',
-    os: 'darwin',
-    projectsDir: 'Unity',
-    unityProjects: [{ key: 'k1', name: 'Racer' }],
-    ...(currentProject ? { currentProject } : {}),
-    scriptsDisabledLocally: false,
-  },
-});
-
-const onlineWith = (currentProject?: string): StatusBody => ({
+const online: StatusBody = {
   enabled: true,
   state: 'online',
   productionOrigin: null,
-  device: studioMac(currentProject),
-});
-
-const online = onlineWith();
+  device: {
+    name: 'Studio Mac',
+    online: true,
+    hello: {
+      protocol: 5,
+      helperVersion: '2.0.0',
+      os: 'darwin',
+      projectsDir: 'Unity',
+      unityProjects: [{ key: 'k1', name: 'Racer' }],
+      scriptsDisabledLocally: false,
+    },
+  },
+};
 
 let fetchMock: ReturnType<typeof vi.fn>;
 
@@ -120,11 +115,11 @@ describe('UnityBridgeButton', () => {
     render(<UnityBridgeButton />);
 
     await waitFor(() => expect(iconButton().querySelector('.i-ph\\:cube-duotone')).not.toBeNull());
-    expect(iconButton().getAttribute('title')).toBe('Connect Unity');
+    expect(iconButton().getAttribute('title')).toBe('Connect Desktop Client Bridge');
     fireEvent.click(iconButton());
 
     expect(bridgeDialogStore.get()).toBe('bridge');
-    expect(await screen.findByText('The Unity Bridge is turned off on this server.')).toBeTruthy();
+    expect(await screen.findByText('The Desktop Client Bridge is turned off on this server.')).toBeTruthy();
     expect(screen.queryByText(/--install-service/)).toBeNull();
   });
 
@@ -136,34 +131,30 @@ describe('UnityBridgeButton', () => {
     fireEvent.click(iconButton());
 
     expect(bridgeDialogStore.get()).toBe('bridge');
-    expect(await screen.findByText('Connect Unity and Blender')).toBeTruthy();
+    expect(await screen.findByText('Connect Unity, Unreal and Blender')).toBeTruthy();
   });
 
-  it('unpaired → "Connect Unity", no success colour; the dialog shows the one install command', async () => {
+  it('unpaired → "Connect Desktop Client Bridge", no success colour; the dialog shows the one install command', async () => {
     answerStatusWith(unpaired);
     render(<UnityBridgeButton />);
 
-    await waitFor(() => expect(iconButton().getAttribute('title')).toBe('Connect Unity'));
+    await waitFor(() => expect(iconButton().getAttribute('title')).toBe('Connect Desktop Client Bridge'));
     await waitFor(() => expect(iconButton().querySelector('.i-ph\\:cube-duotone')).not.toBeNull());
     expect(bridgeIcon().className).not.toContain('text-bolt-elements-icon-success');
     fireEvent.click(iconButton());
 
     expect(bridgeDialogStore.get()).toBe('bridge');
 
-    // D59 + D61: the command appears once the Game Builder projects folder is filled; it points at its Unity folder.
-    fireEvent.change(await screen.findByLabelText('Your Game Builder projects folder'), {
-      target: { value: '/Users/me/Projects' },
-    });
     expect(
       await screen.findByText(
-        /^npx @babylonjs-toolkit\/agent bridge --install-service --pair K7QM-2XWD --projects "\/Users\/me\/Projects\/Unity" --server http:\/\/localhost/,
+        /^npx @codewrx\/bolt-desktop-agent@latest bridge --install-service --pair K7QM-2XWD --server http:\/\/localhost/,
       ),
     ).toBeTruthy();
     expect(screen.queryByLabelText('Pairing code')).toBeNull();
     expect(screen.queryByLabelText('Dev server address')).toBeNull();
   });
 
-  it('offline → "Connect Unity" and no success colour', async () => {
+  it('offline → "Connect Desktop Client Bridge" and no success colour', async () => {
     answerStatusWith({
       enabled: true,
       state: 'offline',
@@ -174,29 +165,22 @@ describe('UnityBridgeButton', () => {
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     await waitFor(() => expect(iconButton().querySelector('.i-ph\\:cube-duotone')).not.toBeNull());
-    expect(iconButton().getAttribute('title')).toBe('Connect Unity');
+    expect(iconButton().getAttribute('title')).toBe('Connect Desktop Client Bridge');
     expect(bridgeIcon().className).not.toContain('text-bolt-elements-icon-success');
   });
 
-  it('online → success colour and the title "Unity Bridge: <device>"', async () => {
+  it('online → success colour and the title "Desktop Client Bridge: <device>"', async () => {
     answerStatusWith(online);
     render(<UnityBridgeButton />);
 
     // Asserted on the ICON: a colour class on the button loses to IconButton's base colour.
     await waitFor(() => expect(bridgeIcon().className).toContain('text-bolt-elements-icon-success'));
     expect(iconButton().className).not.toContain('text-bolt-elements-icon-success');
-    expect(iconButton().getAttribute('title')).toBe('Unity Bridge: Studio Mac');
+    expect(iconButton().getAttribute('title')).toBe('Desktop Client Bridge: Studio Mac');
 
     fireEvent.click(iconButton());
     expect(bridgeDialogStore.get()).toBe('bridge');
-    expect(await screen.findByText('Unity Bridge connected')).toBeTruthy();
-  });
-
-  it('online with a current Unity project → the title adds " · <project>"', async () => {
-    answerStatusWith(onlineWith('Racer'));
-    render(<UnityBridgeButton />);
-
-    await waitFor(() => expect(iconButton().getAttribute('title')).toBe('Unity Bridge: Studio Mac · Racer'));
+    expect(await screen.findByText('Desktop Client Bridge connected')).toBeTruthy();
   });
 
   it('a project switch clears a pending consent prompt and any open dialog', async () => {

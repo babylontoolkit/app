@@ -1,29 +1,30 @@
 /**
  * Git sync for one project (SPEC §4.5.4b, §4.13) — AVAILABLE TO ALL USERS, never gated.
  *
- *   GET  /api/projects/:id/github                             → where it is saved + the repo's head
- *   POST /api/projects/:id/github  { op: 'save',    files, summary? }        → create the repo + push + link
- *   POST /api/projects/:id/github  { op: 'clone',   repo, branch?, provider? } → import a repo's tree
- *   POST /api/projects/:id/github  { op: 'link',    repo, branch, provider? }
- *   POST /api/projects/:id/github  { op: 'push',    files, summary? }
- *   POST /api/projects/:id/github  { op: 'pull' }
- *   POST /api/projects/:id/github  { op: 'resolve', choice, files? }
+ *   GET  /api/projects/:id/github?provider=&repository=&branch=&lastSyncedCommit=   → the repo's head
+ *   POST /api/projects/:id/github  { op, link?, … }
+ *     { op: 'save',    files, summary?, projectName?, provider? }  → create the repo + push + link
+ *     { op: 'clone',   repo, branch?, provider? }                  → import a repo's tree
+ *     { op: 'link',    repo, branch, provider, head? }             → check an address and make it a link
+ *     { op: 'push',    files, summary? }
+ *     { op: 'pull' }
+ *     { op: 'resolve', choice, files? }
+ *     { op: 'branches' | 'commits' | 'tree' | 'create-branch' | 'delete-branch' | 'switch-branch' | 'discard' }
+ *
+ * ## 🔴 The link comes with the request and goes back with the answer (§4.5.4d)
+ *
+ * Which repository a project is in is kept in its folder on the user's computer, not here. Every request
+ * carries it as `link` (`git/request-link.ts` checks it), and every operation that moves it answers with
+ * the new `link`, which the browser writes to the folder. A request without one is an unlinked project.
  *
  * Two walls as always (verified user + owned project). No entitlement check anywhere — Pro adds only
  * BYOK + model choice (§4.6.1); a person's project is never held hostage to the platform (§4.13).
  *
  * ## 🔴 This route is a RELAY, not a store (§4.5.4b)
  *
- * Under repo-primary persistence the user's game lives in THEIR repo and, before they save, only in
- * their browser. The platform keeps the project record, the chat, and the repo pointer — never the
- * code. So `push` takes the files from the request body and hands them straight to the provider, and
- * `pull` hands the provider's answer straight back. Nothing is written to the snapshot store on the
- * way through; the bytes exist here only for the life of the request.
- *
- * This is why `push` carries a body at all. It used to read `project.currentSnapshotId` and pull the
- * files out of OUR object storage — which only worked because we were keeping a full copy of every
- * project, which is the thing §4.5.4b removes. The checkpoint history now lives in the browser
- * (`lib/persistence/local-snapshots.ts`), so the browser is the only place a push can source from.
+ * The user's game lives on their computer and, if they want, in their repo. So `push` takes the files from
+ * the request body and hands them straight to the provider, and `pull` hands the provider's answer
+ * straight back. The bytes exist here only for the life of the request.
  *
  * The checkpoint that a pull must take FIRST (§4.12, §4.13) therefore also happens client-side, before
  * the pulled files are applied. The server cannot take it: it has nothing to take a checkpoint OF.
@@ -46,9 +47,10 @@
 import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from '@remix-run/cloudflare';
 import { requireVerifiedUser } from '~/lib/.server/supabase/auth';
 import { requireOwnedProject } from '~/lib/.server/projects/ownership';
-import { getProjectStore } from '~/lib/.server/projects/store';
+import { denyWithoutPositiveBalance } from '~/lib/.server/billing/project-account';
 import { divergenceBranchName, isValidDivergenceChoice } from '~/lib/.server/git/sync-logic';
 import { GitProviderError, parseRepo, type GitProvider, type GitProviderId } from '~/lib/.server/git/provider';
+import { readQueryLink, readRequestLink } from '~/lib/.server/git/request-link';
 import { resolveProvider } from '~/lib/.server/git/resolve';
 import { configuredProviders } from '~/lib/.server/git/oauth';
 import { saveToNewRepo } from '~/lib/.server/git/save';
@@ -66,7 +68,7 @@ import {
 import { getOAuthConfig } from '~/lib/.server/git/oauth';
 import { errorResponse } from '~/lib/.server/http';
 import { createScopedLogger } from '~/utils/logger';
-import type { Project } from '~/lib/.server/projects/types';
+import type { LocalGitLink } from '~/lib/local-project/project-format';
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
 
 const logger = createScopedLogger('git.sync-route');
@@ -86,11 +88,17 @@ interface Body {
     | 'delete-branch'
     | 'switch-branch'
     | 'discard';
+
+  /** The project's repository, from its folder. Absent on an unlinked project. Checked by `readRequestLink`. */
+  link?: unknown;
   repo?: string;
   branch?: string;
   provider?: string;
 
-  /** The project, from the browser — the only place it exists before it reaches the repo (§4.5.4b). */
+  /** `save` only: what to call the repository of a project that has none yet. Used once, never stored. */
+  projectName?: unknown;
+
+  /** The project's files, from the browser. */
   files?: SerializedFileMap;
   summary?: string;
   choice?: string;
@@ -157,31 +165,15 @@ function buildInFlightMessage(op: 'switch-branch' | 'discard'): string {
   return `This project is building right now. Wait for it to finish, or press Stop, before ${IN_FLIGHT_VERB[op]}.`;
 }
 
+/** The longest name a repository is derived from. */
+const MAX_PROJECT_NAME_LENGTH = 120;
+
+/** Which account a FIRST save goes to. A linked project says so itself. */
 function parseProviderId(raw: string | undefined): GitProviderId {
-  // GitHub remains the default so projects linked before §4.5.4b keep working untouched.
   return raw === 'gitlab' ? 'gitlab' : 'github';
 }
 
-/** A full 40-hex git object id, or `undefined` — never a half-trusted string. */
-const COMMIT_SHA = /^[0-9a-f]{40}$/;
-
-/**
- * The caller-supplied commit sha, validated at the boundary.
- *
- * This value decides whether a later mount reports a divergence, so a junk string does not merely
- * fail to help — it pins the project to a commit that does not exist and makes EVERY future open
- * diverge, permanently and silently. Refused rather than coerced, for the `parseUserEffort` reason:
- * it arrives in a browser body, and inventing a plausible-looking answer is the costly direction.
- */
-function parseCommitSha(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') {
-    return undefined;
-  }
-
-  const sha = raw.trim().toLowerCase();
-
-  return COMMIT_SHA.test(sha) ? sha : undefined;
-}
+const refuseRequest = (message: string, status: number) => json({ error: true, message }, { status });
 
 /** A provider failure becomes an HTTP shape the client can act on — `reconnect` drives the re-auth UI. */
 function providerErrorResponse(error: GitProviderError) {
@@ -216,12 +208,12 @@ function requireFiles(files: SerializedFileMap | undefined) {
 }
 
 /**
- * Where this project is saved, and where its repo currently is (§4.5.4b).
+ * Where the project's repository is right now (§4.13).
  *
- *   GET /api/projects/:id/github → { linked, provider?, repo?, branch?, lastSyncedCommitSha?, remoteHead? }
+ *   → { linked, provider?, repo?, branch?, lastSyncedCommitSha?, remoteHead?, configuredProviders }
  *
- * The browser calls this when opening a project, and feeds the answer to `selectMountSource` along
- * with its own local state. That function decides what to mount; this only reports facts.
+ * The browser asks this when it opens a project, and feeds the answer to `selectMountSource` along with
+ * its own local state. That function decides what to mount; this only reports facts.
  *
  * 🔴 **`remoteHead` is absent when we could not ask, and that is not the same as `null`.**
  * `null` means the branch genuinely has no commits. Absent means offline, or a lapsed token, or the
@@ -235,6 +227,13 @@ export async function loader({ request, params, context }: LoaderFunctionArgs) {
   try {
     const user = await requireVerifiedUser(request, context);
     const project = await requireOwnedProject(user, params.projectId!, context);
+    const sentLink = readQueryLink(request.url);
+
+    if (!sentLink.ok) {
+      return refuseRequest(sentLink.message, 400);
+    }
+
+    const { link } = sentLink;
 
     /*
      * Which providers this deployment can save to (§4.5.4b). The client needs this BEFORE the first
@@ -243,23 +242,22 @@ export async function loader({ request, params, context }: LoaderFunctionArgs) {
      */
     const providers = configuredProviders(context);
 
-    if (!project.linkedRepo || !project.linkedBranch) {
+    if (!link) {
       return json({ linked: false, configuredProviders: providers });
     }
 
     const base = {
       linked: true,
-      provider: project.provider ?? 'github',
-      repo: project.linkedRepo,
-      branch: project.linkedBranch,
-      lastSyncedCommitSha: project.lastSyncedCommitSha,
-      autoPush: project.autoPush ?? true,
+      provider: link.provider,
+      repo: link.repository,
+      branch: link.branch,
+      lastSyncedCommitSha: link.lastSyncedCommit,
       configuredProviders: providers,
     };
 
     try {
-      const provider = await resolveProvider(context, user.id, base.provider as GitProviderId);
-      const remoteHead = await provider.getBranchHead(parseRepo(project.linkedRepo, project.linkedBranch));
+      const provider = await resolveProvider(context, user.id, link.provider);
+      const remoteHead = await provider.getBranchHead(parseRepo(link.repository, link.branch));
 
       return json({ ...base, remoteHead });
     } catch (error) {
@@ -277,15 +275,21 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
   try {
     const user = await requireVerifiedUser(request, context);
     const project = await requireOwnedProject(user, params.projectId!, context);
-    const projects = getProjectStore(context);
     const body = await request.json<Body>();
+    const sentLink = readRequestLink(body.link);
+
+    if (!sentLink.ok) {
+      return refuseRequest(sentLink.message, 400);
+    }
+
+    const { link } = sentLink;
 
     /*
      * CLONE (§4.13) — import an existing repository's tree into this project.
      *
      * It lives HERE, as an op on the project's git route, rather than on a route of its own, and that
      * is a security property rather than tidiness: by the time a clone runs the project already exists
-     * (`openImportWorkspace` registers it and takes `PROJECT_CREATE_CREDITS` before any fetch), so
+     * (`openImportWorkspace` registers it before any fetch; an import is never charged for it), so
      * BOTH walls apply — verified user AND owned project — instead of the single `requireVerifiedUser`
      * a standalone route would have carried. It also inherits this file's `providerErrorResponse`
      * mapper, without which a `GitProviderError` reaching `errorResponse` would flatten to a generic
@@ -298,6 +302,13 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
     if (body.op === 'clone') {
       if (!body.repo) {
         return json({ error: true, message: 'Enter a repository to import.' }, { status: 400 });
+      }
+
+      // An import is free, but like every way of bringing in a project it needs a balance above zero.
+      const denied = await denyWithoutPositiveBalance({ userId: user.id, context });
+
+      if (denied) {
+        return denied;
       }
 
       /*
@@ -327,65 +338,42 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
       }
     }
 
-    // Linking stores the repo pointer; it needs no provider call.
+    /*
+     * Make an address the user chose, or a repository we just imported, this project's link. Nothing is
+     * stored: the checked link goes back and the browser keeps it in the folder.
+     *
+     * `head` is the commit the caller already holds. An import read the tree at a known commit and must say
+     * so: without it the next open compares the repository with nothing and reports two versions of a
+     * project nobody has changed. A link the user typed has none, because nothing was read yet.
+     */
     if (body.op === 'link') {
-      if (!body.repo || !body.branch) {
-        return json({ error: true, message: 'Linking needs a repo (owner/name) and a branch.' }, { status: 400 });
-      }
-
-      /*
-       * All three together — `provider` is not optional here (§4.5.4b, migration 0006's
-       * `projects_link_complete_check`). A repo without a provider names no adapter, so the project
-       * would read as LINKED while every save silently had nowhere to go.
-       */
-      const providerId = parseProviderId(body.provider);
-
-      /*
-       * 🔴 A CLONE KNOWS WHICH COMMIT IT TOOK, AND NOT RECORDING IT MANUFACTURES A DIVERGENCE.
-       *
-       * `undefined` is the right answer for a bare link — the user named a repo they had not read, so
-       * the platform has never agreed with it about anything. It is the WRONG answer for an import,
-       * which just read the tree at a known head, and the difference is not cosmetic:
-       * `selectMountSource` computes `remoteMoved = remoteHead !== lastSyncedCommitSha`, so a
-       * freshly-cloned project mounts as `diverged` against the very commit it was cloned from
-       * (MEASURED live 2026-08-03 in a browser with every store wiped).
-       *
-       * What that costs is invisible from here and was reported as three unrelated bugs: the user is
-       * asked to choose between two byte-identical versions; whichever they pick runs a FULL restore
-       * that rewrites every file including `vite.config.ts`; Vite sees its config change and RESTARTS,
-       * and a restart clears the terminal — so the `npm install` log and the dev-server banner scroll
-       * away and the workspace looks like nothing ever ran. Owner: *"There is no proper npm install and
-       * npm run dev."* Correct observation, three layers downstream of its cause.
-       *
-       * Optional, and validated: the sha arrives in a browser body, and a caller that does not know
-       * its head must still be able to link.
-       */
-      const head = parseCommitSha(body.head);
-
-      if (body.head !== undefined && head === undefined) {
-        return json({ error: true, message: 'That is not a commit sha.' }, { status: 400 });
-      }
-
-      await projects.update(project.id, {
-        provider: providerId,
-        linkedRepo: body.repo,
-        linkedBranch: body.branch,
-        lastSyncedCommitSha: head,
+      const made = readRequestLink({
+        provider: body.provider,
+        repository: body.repo,
+        branch: body.branch,
+        lastSyncedCommit: body.head,
       });
 
-      return json({ ok: true, provider: providerId, linkedRepo: body.repo, linkedBranch: body.branch });
+      if (!made.ok) {
+        return refuseRequest(made.message, 400);
+      }
+
+      if (!made.link) {
+        return refuseRequest('Linking needs a provider, a repository (owner/name) and a branch.', 400);
+      }
+
+      return json({ ok: true, link: made.link });
     }
 
     /*
      * SAVE (§4.5.4b) — the one click that makes a browser-only project permanent.
      *
-     * It is its own op rather than "link, then push" because the two must not be separable: a link
-     * recorded without a successful push is a project that says "Saved To GitHub" and points at an
-     * empty repository. So the record is written only after the bytes land, and a failed Save leaves
-     * the project honestly UNLINKED.
+     * It is its own op rather than "link, then push" because the two must not be separable: a link without a
+     * successful push points at an empty repository. So the link is returned only after the bytes land, and
+     * a failed Save leaves the project honestly UNLINKED.
      *
-     * Handled BEFORE the linked-repo check below, because Save is precisely what a project with no
-     * repo does. An already-linked project that presses Save just pushes (`saveExisting`).
+     * Handled BEFORE the linked-repo check below, because Save is precisely what a project with no repo
+     * does. An already-linked project that presses Save just pushes.
      */
     if (body.op === 'save') {
       const refusal = requireFiles(body.files);
@@ -394,7 +382,7 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
         return refusal;
       }
 
-      return await save({ user, project, body, projects, context });
+      return await save({ userId: user.id, link, body, context });
     }
 
     /*
@@ -405,10 +393,9 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
      * needs to know that nothing happened AND why. Falling through to the shared gate would tell them
      * the button is unavailable without telling them what would make it work — and the far worse
      * reading, that Discard on an unlinked project might mean "delete everything", is exactly the one
-     * this sentence forecloses. There is nothing to reset TO: an unlinked project's files exist
-     * nowhere else.
+     * this sentence forecloses. There is nothing to reset TO.
      */
-    if (body.op === 'discard' && (!project.linkedRepo || !project.linkedBranch)) {
+    if (body.op === 'discard' && !link) {
       return json(
         {
           error: true,
@@ -420,23 +407,15 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
       );
     }
 
-    if (!project.linkedRepo || !project.linkedBranch) {
-      return json({ error: true, message: 'This project is not linked to a repository yet.' }, { status: 409 });
+    if (!link) {
+      return refuseRequest('This project is not linked to a repository yet.', 409);
     }
-
-    /*
-     * The PROJECT decides which provider it is saved to, not the request body. Once linked, the repo
-     * and the adapter that can reach it are one fact; letting a caller pass `provider: 'gitlab'` for a
-     * GitHub-linked project would resolve the wrong token against the wrong host. The body fallback is
-     * only for rows linked before §4.5.4b, which have a repo and no provider column value.
-     */
-    const providerId = project.provider ?? parseProviderId(body.provider);
 
     let provider: GitProvider;
 
     try {
       // Throws a typed `auth` error when the user has not connected, or their token lapsed.
-      provider = await resolveProvider(context, user.id, providerId);
+      provider = await resolveProvider(context, user.id, link.provider);
     } catch (error) {
       if (error instanceof GitProviderError) {
         return providerErrorResponse(error);
@@ -445,7 +424,7 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
       throw error;
     }
 
-    const ref = parseRepo(project.linkedRepo, project.linkedBranch);
+    const ref = parseRepo(link.repository, link.branch);
 
     try {
       if (body.op === 'push') {
@@ -458,7 +437,7 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
         const result = await provider.fastForwardPush({
           ref,
           files: body.files!,
-          lastSyncedCommitSha: project.lastSyncedCommitSha,
+          lastSyncedCommitSha: link.lastSyncedCommit,
           summary: body.summary,
         });
 
@@ -467,19 +446,20 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
           return json({ ok: false, divergence: true, remoteHead: result.divergence.remoteHead }, { status: 409 });
         }
 
-        await projects.update(project.id, { lastSyncedCommitSha: result.commitSha });
-
-        return json({ ok: true, commitSha: result.commitSha });
+        return json({
+          ok: true,
+          commitSha: result.commitSha,
+          link: { ...link, lastSyncedCommit: result.commitSha } satisfies LocalGitLink,
+        });
       }
 
       if (body.op === 'pull') {
-        return await pull({ provider, ref, projectId: project.id, context });
+        return await pull({ provider, link, context });
       }
 
       /*
        * The three READ ops (§4.13a). All three sit after the linked-repo gate above, so `ref` is the
-       * project's own repository and no caller-supplied coordinate reaches a provider — the rule that
-       * made `git-proxy`'s open forwarder a spend hole.
+       * project's own repository, read with the signed-in user's own access.
        */
       if (body.op === 'branches') {
         return json({ ok: true, branches: await provider.listBranches(ref) });
@@ -555,14 +535,14 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
          */
         /*
          * ⚠️ `getBranchHead` is read EVEN WHEN the synced sha will win, and that extra call is
-         * deliberate. The obvious saving — `project.lastSyncedCommitSha ? undefined : await …` —
+         * deliberate. The obvious saving — `link.lastSyncedCommit ? undefined : await …` —
          * moves the precedence rule OUT of the pure function and into the call site, so "which sha
          * wins" would be decided in two places that agree today. That is the shape this codebase
          * keeps rediscovering, and a create is a rare interactive action already bounded by its own
          * rate limit; one ref read is the cheaper half of that trade.
          */
         const base = decideBranchCreateBase({
-          lastSyncedCommitSha: project.lastSyncedCommitSha,
+          lastSyncedCommitSha: link.lastSyncedCommit,
           liveHead: await provider.getBranchHead(ref),
         });
 
@@ -589,19 +569,19 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
         }
 
         /*
-         * 🔴 BOTH TUPLE FIELDS, ONE UPDATE, and the sha we actually branched from.
-         *
-         * §4.5.4b makes the link tuple all-or-nothing. Writing `linkedBranch` without
-         * `lastSyncedCommitSha` leaves the project claiming agreement with a commit on a DIFFERENT
-         * branch, so the next push measures its fast-forward against a commit this branch never had.
+         * 🔴 Branch and commit move TOGETHER, to the commit we actually branched from. A new branch beside
+         * the old commit would claim agreement with a commit this branch may never have had, and the next
+         * push would be measured against it.
          *
          * ⚠️ NO FILE IS TOUCHED. That is the whole feature: the user's in-progress work carries onto
-         * the new branch exactly as it is. A create that also restored a tree would silently discard
-         * whatever they were in the middle of.
+         * the new branch exactly as it is.
          */
-        await projects.update(project.id, { linkedBranch: name, lastSyncedCommitSha: created.head });
-
-        return json({ ok: true, branch: name, head: created.head });
+        return json({
+          ok: true,
+          branch: name,
+          head: created.head,
+          link: { ...link, branch: name, lastSyncedCommit: created.head } satisfies LocalGitLink,
+        });
       }
 
       if (body.op === 'delete-branch') {
@@ -720,15 +700,17 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
         }
 
         /*
-         * 🔴 BOTH TUPLE FIELDS, ONE UPDATE, AND THE HEAD WE ACTUALLY JUST READ — never a head seen in
-         * an earlier branch list. A stale sha here re-creates the measured 2026-08-03 false divergence
-         * against the very commit we are holding; a stale branch aims every later push at the branch
-         * the user just left. The guard already ran inside the read, so this cannot claim agreement
-         * with bytes we refused.
+         * 🔴 Branch and commit together, and the head we ACTUALLY just read, never one from an earlier branch
+         * list: a stale commit reports two versions of the files we are holding, and a stale branch aims
+         * every later push at the branch the user just left.
          */
-        await projects.update(project.id, { linkedBranch: branch, lastSyncedCommitSha: read.head });
-
-        return json({ ok: true, files: read.files, head: read.head, branch });
+        return json({
+          ok: true,
+          files: read.files,
+          head: read.head,
+          branch,
+          link: { ...link, branch, lastSyncedCommit: read.head } satisfies LocalGitLink,
+        });
       }
 
       if (body.op === 'resolve') {
@@ -764,25 +746,20 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
           }
 
           /*
-           * 🔴 THE PROJECT FOLLOWS THE BRANCH IT JUST ESCAPED TO (defect fixed 2026-08-21).
-           *
-           * This arm returned the new branch name and updated NOTHING, while `push` and `save` both
-           * update — so after resolving a divergence this way the project stayed pointed at the branch
-           * it had just been forced off, still carrying the stale `lastSyncedCommitSha` that caused
-           * the divergence. Every later push measured against that same stale commit and diverged
-           * again, and the user's work sat on a branch the project did not know about.
-           *
-           * The DB constraint (migration 0006 `projects_link_complete_check`) is satisfied because the
-           * linked-repo gate above guarantees `provider` and `linked_repo` are already non-null; this
-           * writes the other two fields of the tuple together.
+           * 🔴 THE PROJECT FOLLOWS THE BRANCH IT JUST ESCAPED TO. Left on the old branch with the old commit,
+           * every later push would diverge again, and the user's work would sit on a branch the project
+           * does not know about.
            */
-          await projects.update(project.id, { linkedBranch: branch, lastSyncedCommitSha: result.commitSha });
-
-          return json({ ok: true, branch, commitSha: result.commitSha });
+          return json({
+            ok: true,
+            branch,
+            commitSha: result.commitSha,
+            link: { ...link, branch, lastSyncedCommit: result.commitSha } satisfies LocalGitLink,
+          });
         }
 
         // pull-overwrite: the same read a pull does. The client checkpoints before applying it.
-        return await pull({ provider, ref, projectId: project.id, context });
+        return await pull({ provider, link, context });
       }
 
       return json({ error: true, message: 'Unknown operation.' }, { status: 400 });
@@ -799,41 +776,24 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
 }
 
 /**
- * Save: create the repo if needed, push, and record the link only once the bytes have landed.
+ * Save: create the repo if needed, push, and answer with the link only once the bytes have landed.
  *
  * An already-linked project takes the push path — Save and "push my latest work" are the same verb to
  * a user, and making the button mean two different things would be the surprise, not the convenience.
  * A divergence on that path returns the two-button choice exactly as a manual push does (§4.13).
  */
-async function save(input: {
-  user: { id: string };
-  project: Project;
-  body: Body;
-  projects: ReturnType<typeof getProjectStore>;
-  context: unknown;
-}) {
-  const { project, body, projects, context } = input;
-  const providerId = project.provider ?? parseProviderId(body.provider);
-
-  let provider: GitProvider;
+async function save(input: { userId: string; link: LocalGitLink | undefined; body: Body; context: unknown }) {
+  const { userId, link, body, context } = input;
 
   try {
-    provider = await resolveProvider(context, input.user.id, providerId);
-  } catch (error) {
-    if (error instanceof GitProviderError) {
-      return providerErrorResponse(error);
-    }
+    const provider = await resolveProvider(context, userId, link?.provider ?? parseProviderId(body.provider));
 
-    throw error;
-  }
-
-  try {
     // Already saved once: this is a push to the repo they already have.
-    if (project.linkedRepo && project.linkedBranch) {
+    if (link) {
       const result = await provider.fastForwardPush({
-        ref: parseRepo(project.linkedRepo, project.linkedBranch),
+        ref: parseRepo(link.repository, link.branch),
         files: body.files!,
-        lastSyncedCommitSha: project.lastSyncedCommitSha,
+        lastSyncedCommitSha: link.lastSyncedCommit,
         summary: body.summary,
       });
 
@@ -841,29 +801,18 @@ async function save(input: {
         return json({ ok: false, divergence: true, remoteHead: result.divergence.remoteHead }, { status: 409 });
       }
 
-      await projects.update(project.id, { lastSyncedCommitSha: result.commitSha });
-
-      return json({ ok: true, commitSha: result.commitSha, repo: project.linkedRepo, branch: project.linkedBranch });
+      return json({
+        ok: true,
+        provider: link.provider,
+        repo: link.repository,
+        branch: link.branch,
+        commitSha: result.commitSha,
+        link: { ...link, lastSyncedCommit: result.commitSha } satisfies LocalGitLink,
+      });
     }
 
-    const saved = await saveToNewRepo({
-      provider,
-      projectName: project.name,
-      files: body.files!,
-      summary: body.summary,
-    });
-
-    /*
-     * The link is written HERE — after the push, never before. All four fields together, which the
-     * database also insists on (`projects_link_complete_check`). Until this line runs the project is
-     * UNLINKED, and that is the truthful state: nothing of it exists outside the browser yet.
-     */
-    await projects.update(project.id, {
-      provider: saved.provider,
-      linkedRepo: saved.repo,
-      linkedBranch: saved.branch,
-      lastSyncedCommitSha: saved.commitSha,
-    });
+    const projectName = typeof body.projectName === 'string' ? body.projectName.slice(0, MAX_PROJECT_NAME_LENGTH) : '';
+    const saved = await saveToNewRepo({ provider, projectName, files: body.files!, summary: body.summary });
 
     return json({
       ok: true,
@@ -872,6 +821,12 @@ async function save(input: {
       repo: saved.repo,
       branch: saved.branch,
       commitSha: saved.commitSha,
+      link: {
+        provider: saved.provider,
+        repository: saved.repo,
+        branch: saved.branch,
+        lastSyncedCommit: saved.commitSha,
+      } satisfies LocalGitLink,
     });
   } catch (error) {
     if (error instanceof GitProviderError) {
@@ -883,52 +838,32 @@ async function save(input: {
 }
 
 /**
- * Read the linked branch and hand the files back.
+ * Read the linked branch and hand the files back, with the link moved to the commit that was read.
  *
- * Note what does NOT happen: no snapshot is written. The files pass through this process and into the
- * response. The CLIENT checkpoints its current state before applying them (§4.12) — it has to, because
- * it is the only party that holds the state being replaced.
+ * The CLIENT checkpoints its current state before applying them (§4.12): it is the only party that holds
+ * the state being replaced. Only a pull and a switch move the commit. A door that merely LOOKS at a branch
+ * (Review changes, Discard) answers without a link, or the next push would fast-forward over work in the
+ * repository that the user has not seen.
  *
- * `lastSyncedCommitSha` moves here rather than on the client, because it is the platform's record of
- * what the repo looked like when we last agreed with it, and it is what the next push's
- * fast-forward check is measured against.
- *
- * 🔴 **THIS IS AN INGEST PATH, and it is the one that was not guarded (2026-08-19).** `cloneRepository`
- * refuses an oversize tree and refuses Git-LFS; this read did neither, so both guards were bypassed by
- * the ordinary workflow they were written for — save a small project, add gigabytes of glTF to the
- * repository from a git client, press Sync. See `assertFetchedTreeUsable` for what each refusal
- * prevents. The check lives HERE, in the shared helper, rather than on `op === 'pull'`, because
- * `op: 'resolve' { choice: 'pull-overwrite' }` is a second door onto the same read: guarding a list of
- * the ops someone enumerated is the `coversWorkspace` mistake, and the next door walks past it.
+ * 🔴 Every read goes through `readBranchTree`, which refuses an oversize tree and Git-LFS pointers.
  */
-async function pull(input: {
-  provider: GitProvider;
-  ref: ReturnType<typeof parseRepo>;
-  projectId: string;
-  context: unknown;
-}) {
+async function pull(input: { provider: GitProvider; link: LocalGitLink; context: unknown }) {
+  const { provider, link, context } = input;
   const pulled = await readBranchTree({
-    provider: input.provider,
-    ref: input.ref,
-    context: input.context,
+    provider,
+    ref: parseRepo(link.repository, link.branch),
+    context,
     operation: 'sync',
   });
 
   if (!pulled) {
-    return json({ error: true, message: 'The linked branch has no commits to pull.' }, { status: 409 });
+    return refuseRequest('The linked branch has no commits to pull.', 409);
   }
 
-  /*
-   * 🔴 THE POINTER MOVES ONLY HERE, and only because a pull genuinely agreed with these bytes.
-   *
-   * `readBranchTree` deliberately does NOT do this — see its comment. `lastSyncedCommitSha` records
-   * the commit we last AGREED with, and the next push's fast-forward check is measured against it, so
-   * a door that merely LOOKS at a branch (Review changes, Discard) must leave it alone or the next
-   * push fast-forwards over work in the repository, silently. The guard already ran inside the read,
-   * before anything was returned, which is the ordering that stops us claiming agreement with bytes
-   * the user never received.
-   */
-  await getProjectStore(input.context).update(input.projectId, { lastSyncedCommitSha: pulled.head });
-
-  return json({ ok: true, files: pulled.files, head: pulled.head });
+  return json({
+    ok: true,
+    files: pulled.files,
+    head: pulled.head,
+    link: { ...link, lastSyncedCommit: pulled.head } satisfies LocalGitLink,
+  });
 }

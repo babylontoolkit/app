@@ -140,7 +140,7 @@ describe('previewUrlForProjectFile', () => {
     });
 
     /*
-     * A map key can outlive the provider that wrote it — a working copy (§4.5.4c) written under one
+     * A map key can outlive the provider that wrote it — a saved copy written under one
      * runtime is restored into a project on another, and its keys still carry the old root. Rebasing is
      * what makes that survivable instead of a `/@fs` path nothing on this disk matches.
      */

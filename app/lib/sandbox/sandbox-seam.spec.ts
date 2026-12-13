@@ -8,7 +8,7 @@
  * anyway, but only because nobody tested it: at the time this seam was extracted, THIRTEEN modules
  * imported `@webcontainer/api` and seven more reached the boot singleton directly.
  *
- * So the guard is structural, in the `outbound-enumerate.spec.ts` / `no-server-storage.spec.ts`
+ * So the guard is structural, in the `outbound-enumerate.spec.ts` / `no-project-content.spec.ts`
  * shape: it reads the source, it is default-deny (a new file is a failure until someone writes down
  * why it is allowed), and it carries CONTROLS proving the reader still sees anything at all. A scan
  * that silently matches nothing reports a clean bill of health forever — that trap has now been hit
@@ -158,8 +158,8 @@ const MAY_IMPORT_NODEPOD_SDK: Record<string, string> = {
 };
 
 describe('the sandbox seam is default-deny', () => {
-  it('no module outside the boot module imports @babylonjs-toolkit/nodepod', () => {
-    const offenders = filesReferencing('@babylonjs-toolkit/nodepod').filter(
+  it('no module outside the boot module imports @codewrx/nodepod-workspace', () => {
+    const offenders = filesReferencing('@codewrx/nodepod-workspace').filter(
       (file) => !(file in MAY_IMPORT_NODEPOD_SDK),
     );
 
@@ -171,7 +171,7 @@ describe('the sandbox seam is default-deny', () => {
      * Without the control, deleting the boot module — or breaking `sourceWithoutComments` so it strips
      * code rather than comments — makes the test above pass by matching nothing at all.
      */
-    expect(filesReferencing('@babylonjs-toolkit/nodepod')).toContain('app/lib/sandbox/nodepod-boot.ts');
+    expect(filesReferencing('@codewrx/nodepod-workspace')).toContain('app/lib/sandbox/nodepod-boot.ts');
   });
 
   /*
@@ -181,7 +181,7 @@ describe('the sandbox seam is default-deny', () => {
    * specification (`spec/sandbox-seam.md`).
    */
   it('the adapter itself never imports the SDK — it takes an injected client', () => {
-    expect(filesReferencing('@babylonjs-toolkit/nodepod')).not.toContain('app/lib/sandbox/nodepod-provider.ts');
+    expect(filesReferencing('@codewrx/nodepod-workspace')).not.toContain('app/lib/sandbox/nodepod-provider.ts');
   });
 
   it('no module outside the adapter imports @webcontainer/api', () => {
@@ -410,8 +410,11 @@ describe('the WebContainer adapter translates the right calls', () => {
     provider.onServerReady(serverReady);
     provider.onPort(port);
 
-    expect(double.on).toHaveBeenNthCalledWith(1, 'server-ready', serverReady);
-    expect(double.on).toHaveBeenNthCalledWith(2, 'port', port);
+    // The provider's own local-host rule follows `port` from creation, so only the last two calls are these.
+    expect(double.on.mock.calls.slice(-2)).toEqual([
+      ['server-ready', serverReady],
+      ['port', port],
+    ]);
   });
 
   it('routes watchPaths and textSearch through container.internal', () => {
@@ -440,10 +443,11 @@ describe('the WebContainer adapter translates the right calls', () => {
     expect(provider.workdir).toBe('/somewhere/else');
   });
 
-  it('defaults spawn args so a bare command still reaches the container', () => {
+  it('defaults spawn args so a bare command still reaches the container', async () => {
     const double = createContainerDouble();
 
-    providerOver(double).spawn('npm');
+    // Awaited: a spawn first checks whether the Vite dep cache should be restored (`vite-cache.ts`).
+    await providerOver(double).spawn('npm');
 
     expect(double.spawn).toHaveBeenCalledWith('npm', [], undefined);
   });

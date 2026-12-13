@@ -13,15 +13,38 @@
  * caller can render.
  */
 
+/**
+ * The one named cause a runtime gives for a boot that never produced a sandbox, when it can tell.
+ *
+ * A machine-readable word beside the human sentence, so a test, a log search and the boot screen agree
+ * on WHICH failure happened without parsing prose. WebContainer names five
+ * (`webcontainer-provider.ts`, `classifyWebContainerBootFailure`); a provider that cannot tell leaves
+ * it unset.
+ */
+export type SandboxFailureReason =
+  | 'browser-unsupported'
+  | 'not-isolated'
+  | 'storage-blocked'
+  | 'licence-rejected'
+  | 'boot-failed';
+
 /** The sandbox could not be started or reached at all — "not configured", 503, network. */
 export class SandboxUnavailableError extends Error {
   /** Whether trying again could plausibly work. Drives the boot screen's retry affordance. */
   readonly retryable: boolean;
 
-  constructor(message: string, options: { retryable?: boolean } = {}) {
+  /** The named cause, when the runtime could tell which one it was. */
+  readonly reason?: SandboxFailureReason;
+
+  /**
+   * @param message - The sentence the boot screen shows: what failed and what to do.
+   * @param options - `retryable` (default true) and the named `reason`, when known.
+   */
+  constructor(message: string, options: { retryable?: boolean; reason?: SandboxFailureReason } = {}) {
     super(message);
     this.name = 'SandboxUnavailableError';
     this.retryable = options.retryable ?? true;
+    this.reason = options.reason;
   }
 }
 
@@ -79,10 +102,21 @@ export class SandboxAdoptionError extends Error {
  *
  * Pure, because the alternative is an `instanceof` chain inlined at each call site, and a boot screen
  * that shows the wrong thing is a defect nobody would ever see in a stack trace.
+ *
+ * @param error - Whatever an open or a boot rejected with.
+ * @returns The sentence, whether Retry is offered, and the named cause when known — or `undefined`.
  */
-export function describeSandboxFailure(error: unknown): { message: string; retryable: boolean } | undefined {
+export function describeSandboxFailure(
+  error: unknown,
+): { message: string; retryable: boolean; reason?: SandboxFailureReason } | undefined {
   if (error instanceof SandboxUnavailableError) {
-    return { message: error.message, retryable: error.retryable };
+    /*
+     * The named cause rides along beside the sentence: the boot screen shows the sentence (which
+     * already says the cause in words), and a log or test can key on the word.
+     */
+    return error.reason
+      ? { message: error.message, retryable: error.retryable, reason: error.reason }
+      : { message: error.message, retryable: error.retryable };
   }
 
   if (error instanceof SandboxProjectMismatchError || error instanceof SandboxAdoptionError) {

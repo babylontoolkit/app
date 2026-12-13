@@ -42,6 +42,12 @@ const seams = vi.hoisted(() => ({
   awaitStarterRunning: vi.fn(),
 }));
 
+/* jsdom cannot write to a projects folder, and without one nothing is created. The folder is taken as chosen. */
+vi.mock('~/lib/local-project', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('~/lib/local-project')>()),
+  requireProjectsFolderForWorkspace: async () => 'proceed',
+  createFolderForNewProject: async () => ({}),
+}));
 vi.mock('~/lib/registry/create-project', () => ({
   createProjectFromRegistry: seams.createProjectFromRegistry,
 }));
@@ -111,6 +117,7 @@ const workbench = vi.hoisted(() => {
      * component builds over them are the thing under test below.
      */
     previews: store([] as unknown[]),
+    boltTerminal: { runningCommandId: undefined },
     firstArtifact: { runner: { actions: store({} as Record<string, { type: string; status: string }>) } },
     alert: store(undefined),
     deployAlert: store(undefined),
@@ -188,8 +195,7 @@ vi.mock('./BaseChat', () => ({
   ),
 }));
 
-import Cookies from 'js-cookie';
-import { PROMPT_COOKIE_KEY } from '~/utils/constants';
+import { forgetPromptDraft } from '~/lib/chat/prompt-draft';
 import { bootProgress } from '~/lib/stores/boot-progress';
 import { CREATION_CHECKPOINT_LABEL } from '~/lib/persistence/local-snapshots';
 import { ChatImpl } from './Chat.client';
@@ -210,7 +216,7 @@ beforeEach(() => {
    * with a non-empty box is now a DIFFERENT path (it carries them), so the leak would silently change
    * which behaviour every test here drives.
    */
-  Cookies.remove(PROMPT_COOKIE_KEY);
+  forgetPromptDraft();
 
   vi.stubGlobal(
     'fetch',
@@ -431,13 +437,12 @@ describe('a creation contacts no model at all', () => {
   });
 
   /**
-   * 🔴 A CREATED PROJECT UPLOADS ITS CONVERSATION — nothing else will (found live, 2026-07-29).
+   * 🔴 A CREATED PROJECT SAVES A CHECKPOINT — nothing else will (found live, 2026-07-29).
    *
-   * The server copy of a chat is written by `checkpointProject` at the END of a generation, and creation
-   * no longer runs one (T5). So a created-but-not-yet-built project uploaded NOTHING: `/api/chats`
-   * returned `[]` and the sidebar read "No previous conversations" beside the open chat. Nothing threw —
-   * the old flow uploaded the transcript as a SIDE EFFECT of the generation it fired, a dependency
-   * nobody had written down, so deleting the generation deleted the upload with it.
+   * `checkpointProject` runs at the END of a generation, and creation no longer runs one (T5). So a
+   * created-but-not-yet-built project was saved NOWHERE, and nothing threw: the old flow saved it as a
+   * SIDE EFFECT of the generation it fired, a dependency nobody had written down, so deleting the
+   * generation deleted the save with it.
    *
    * Which makes the id the whole assertion: a checkpoint against the wrong message id is a checkpoint
    * that runs, succeeds, and stores the wrong thing.
@@ -459,16 +464,14 @@ describe('a creation contacts no model at all', () => {
     /**
      * 🔴 AND IT LABELS THE BASELINE — the half of this call that was pure luck (owner, 2026-08-15).
      *
-     * The test above, and the comment it sits under, are entirely about the CONVERSATION. But
-     * `checkpointProject` also writes a LOCAL checkpoint of the files, and at this moment those files
-     * are the stock starter: creation clones the pinned template, scaffolds the §4.4b class, installs
+     * The test above is about the MESSAGE the checkpoint belongs to. The checkpoint also holds the
+     * files, and at this moment those files are the stock starter: creation clones the pinned template, scaffolds the §4.4b class, installs
      * and serves, and contacts no model (§4.4a). So this is the project's baseline — the one state a
      * user can always be returned to, taken before a single credit of generation is spent, and the
      * anchor a future "discard my changes" is measured against.
      *
-     * Nothing named it and nothing asserted it. An optimisation that made creation upload just the
-     * transcript — an entirely reasonable-looking change, given every word written about this call —
-     * would have removed the baseline with nothing failing. That is the same shape as the dependency
+     * Nothing named it and nothing asserted it. An optimisation that skipped the files here would
+     * have removed the baseline with nothing failing. That is the same shape as the dependency
      * this call was itself added to fix.
      *
      * ⚠️ Asserted against the exported `CREATION_CHECKPOINT_LABEL`, never a re-typed string: two places
@@ -495,15 +498,15 @@ describe('a creation contacts no model at all', () => {
     /**
      * 🔴 FIRE-AND-FORGET MEANS THE NET NEVER TAKES DOWN THE THING IT PROTECTS.
      *
-     * The project is mounted, installed and serving by the time this runs; a failed upload is a chat
-     * that is missing from the sidebar until the first build turn, which is precisely the state that
-     * existed before the fix. Letting the rejection escape would instead send a perfectly good creation
+     * The project is mounted, installed and serving by the time this runs; a failed checkpoint is a project
+     * with no undo point until the first build turn, which is precisely the state that existed before the
+     * fix. Letting the rejection escape would instead send a perfectly good creation
      * into the catch branch and tell the user their setup did not finish — and an unawaited rejection in
      * jsdom surfaces as an unhandled error, i.e. loudly wrong for a strictly better outcome.
      */
     it('a REJECTED checkpoint does not fail the creation or strand the splash', async () => {
       checkpointProject = vi.fn(async () => {
-        throw new Error('the working copy could not be uploaded');
+        throw new Error('the checkpoint could not be saved');
       });
 
       mountChat();

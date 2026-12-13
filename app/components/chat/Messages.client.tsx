@@ -6,7 +6,7 @@ import { StreamingStatus } from './StreamingStatus';
 import { UserMessage } from './UserMessage';
 import { useLocation } from '@remix-run/react';
 import { db, chatId, projectId } from '~/lib/persistence/useChatHistory';
-import { forkChat } from '~/lib/persistence/db';
+import { forkChat } from '~/lib/persistence/chat-import';
 import {
   createLocalSnapshot,
   listLocalSnapshots,

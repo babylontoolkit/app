@@ -3,7 +3,8 @@ import { toast } from 'react-toastify';
 import { ImportExportService } from '~/lib/services/importExportService';
 import { useIndexedDB } from '~/lib/hooks/useIndexedDB';
 import { claimForImport, filterOwnedRecords, localViewer } from '~/lib/persistence/local-owner';
-import { generateId } from 'ai';
+import { importChatFile } from '~/lib/persistence/chat-import';
+import { checkAccountForImport } from '~/lib/stores/session';
 
 interface UseDataOperationsProps {
   /**
@@ -564,140 +565,37 @@ export function useDataOperations({
   );
 
   /**
-   * Import chats from a JSON file
-   * @param file The file to import
+   * Add the chats of a JSON file to the project that is open. They go into its folder, where the sidebar reads
+   * them; this browser's own copy alone would never be shown.
    */
   const handleImportChats = useCallback(
     async (file: File) => {
-      if (!db) {
-        toast.error('Database not available', {
-          position: 'bottom-right',
-          autoClose: 3000,
-        });
-        return;
-      }
-
       setIsImporting(true);
-      setProgressPercent(0);
-
-      // Dismiss any existing toast first
       toast.dismiss('progress-toast');
 
-      toast.loading(`Importing chats from ${file.name}...`, {
-        position: 'bottom-right',
-        autoClose: 3000,
-        toastId: 'progress-toast',
-      });
-
       try {
-        // Step 1: Read file
-        showProgress('Reading file', 20);
+        const account = await checkAccountForImport();
 
-        const fileContent = await file.text();
-
-        // Step 2: Parse JSON and validate structure
-        showProgress('Parsing chat data', 40);
-
-        const importedData = JSON.parse(fileContent);
-
-        if (!importedData.chats || !Array.isArray(importedData.chats)) {
-          throw new Error('Invalid chat data format: missing or invalid chats array');
+        if (!account.allowed) {
+          throw new Error(account.reason ?? 'You cannot import chats right now.');
         }
 
-        // Step 3: Validate each chat object
-        showProgress('Validating chat data', 60);
+        showProgress(`Importing chats from ${file.name}`, 50);
 
-        const validatedChats = importedData.chats.map((chat: any) => {
-          if (!chat.id || !Array.isArray(chat.messages)) {
-            throw new Error('Invalid chat format: missing required fields');
-          }
+        const count = await importChatFile(await file.text());
 
-          // Ensure each message has required fields
-          const validatedMessages = chat.messages.map((msg: any) => {
-            if (!msg.role || !msg.content) {
-              throw new Error('Invalid message format: missing required fields');
-            }
-
-            return {
-              id: msg.id || generateId(),
-              role: msg.role,
-              content: msg.content,
-              name: msg.name,
-              function_call: msg.function_call,
-              timestamp: msg.timestamp || Date.now(),
-            };
-          });
-
-          return {
-            id: chat.id,
-            description: chat.description || '',
-            messages: validatedMessages,
-            timestamp: chat.timestamp || new Date().toISOString(),
-            urlId: chat.urlId || null,
-            metadata: chat.metadata || null,
-          };
-        });
-
-        // Step 4: Save current chats for potential undo
-        showProgress('Preparing database transaction', 70);
-
-        const currentChats = await ImportExportService.exportAllChats(db);
-        setLastOperation({ type: 'import-chats', data: { previous: currentChats } });
-
-        // Step 5: Import chats
-        showProgress(`Importing ${validatedChats.length} chats`, 80);
-
-        const transaction = db.transaction(['chats'], 'readwrite');
-        const store = transaction.objectStore('chats');
-
-        let processed = 0;
-
-        for (const chat of validatedChats) {
-          /*
-           * Claimed for the importing account (`local-owner.ts`). Two reasons, and the second is the
-           * one that bites: an `ownerId` inside a user-supplied file is not evidence of anything, and
-           * an UNSTAMPED write is invisible to the person who just made it — the import would report
-           * success and the chats would never appear.
-           */
-          store.put(claimForImport(chat));
-          processed++;
-
-          if (processed % 5 === 0 || processed === validatedChats.length) {
-            showProgress(
-              `Imported ${processed} of ${validatedChats.length} chats`,
-              80 + (processed / validatedChats.length) * 20,
-            );
-          }
-        }
-
-        await new Promise((resolve, reject) => {
-          transaction.oncomplete = resolve;
-          transaction.onerror = reject;
-        });
-
-        // Step 6: Complete
-        showProgress('Completing import', 100);
-
-        // Dismiss progress toast before showing success toast
         toast.dismiss('progress-toast');
-
-        toast.success(`${validatedChats.length} chats imported successfully`, {
+        toast.success(`${count === 1 ? '1 chat was' : `${count} chats were`} added to the open project.`, {
           position: 'bottom-right',
           autoClose: 3000,
         });
-
-        if (onReloadChats) {
-          onReloadChats();
-        }
+        onReloadChats?.();
       } catch (error) {
         console.error('Error importing chats:', error);
-
-        // Dismiss progress toast before showing error toast
         toast.dismiss('progress-toast');
-
-        toast.error(`Failed to import chats: ${error instanceof Error ? error.message : 'Unknown error'}`, {
+        toast.error(`Chats were not imported. ${error instanceof Error ? error.message : 'Unknown error'}`, {
           position: 'bottom-right',
-          autoClose: 3000,
+          autoClose: 10_000,
         });
       } finally {
         setIsImporting(false);
@@ -705,7 +603,7 @@ export function useDataOperations({
         setProgressMessage('');
       }
     },
-    [db, onReloadChats, showProgress],
+    [onReloadChats, showProgress],
   );
 
   /**
@@ -878,7 +776,7 @@ export function useDataOperations({
     // Dismiss any existing toast first
     toast.dismiss('progress-toast');
 
-    toast.loading('Deleting all chats...', {
+    toast.loading('Clearing chats from this browser...', {
       position: 'bottom-right',
       autoClose: 3000,
       toastId: 'progress-toast',
@@ -886,22 +784,22 @@ export function useDataOperations({
 
     try {
       // Step 1: Save current chats for potential undo
-      showProgress('Backing up current chats', 25);
+      showProgress('Keeping a copy for undo', 25);
 
       const currentChats = await ImportExportService.exportAllChats(db);
       setLastOperation({ type: 'reset-chats', data: { previous: currentChats } });
 
       // Step 2: Delete chats
-      showProgress('Deleting chats from database', 50);
+      showProgress('Clearing chats from this browser', 50);
       await ImportExportService.deleteAllChats(db);
 
       // Step 3: Complete
-      showProgress('Completing deletion', 100);
+      showProgress('Finishing', 100);
 
       // Dismiss progress toast before showing success toast
       toast.dismiss('progress-toast');
 
-      toast.success('All chats deleted successfully', {
+      toast.success('Chats cleared from this browser', {
         position: 'bottom-right',
         autoClose: 3000,
       });
@@ -915,7 +813,7 @@ export function useDataOperations({
       // Dismiss progress toast before showing error toast
       toast.dismiss('progress-toast');
 
-      toast.error(`Failed to delete chats: ${error instanceof Error ? error.message : 'Unknown error'}`, {
+      toast.error(`Could not clear the chats: ${error instanceof Error ? error.message : 'Unknown error'}`, {
         position: 'bottom-right',
         autoClose: 3000,
       });
@@ -1105,39 +1003,6 @@ export function useDataOperations({
 
           if (onReloadSettings) {
             onReloadSettings();
-          }
-
-          break;
-        }
-
-        case 'import-chats': {
-          // Delete imported chats and restore previous state
-          await ImportExportService.deleteAllChats(db);
-
-          // Reimport previous chats
-          const transaction = db.transaction(['chats'], 'readwrite');
-          const store = transaction.objectStore('chats');
-
-          for (const chat of lastOperation.data.previous.chats) {
-            // Restoring this account's own export — re-claimed so an undo cannot orphan it.
-            store.put(claimForImport(chat));
-          }
-
-          await new Promise((resolve, reject) => {
-            transaction.oncomplete = resolve;
-            transaction.onerror = reject;
-          });
-
-          // Dismiss progress toast before showing success toast
-          toast.dismiss('progress-toast');
-
-          toast.success('Operation undone successfully', {
-            position: 'bottom-right',
-            autoClose: 3000,
-          });
-
-          if (onReloadChats) {
-            onReloadChats();
           }
 
           break;

@@ -275,7 +275,7 @@ describe('enforceRunningVmCap — the best-effort IO half', () => {
     projects = new FsProjectStore(tmp);
     setProjectStore(projects);
 
-    mine = await projects.create({ userId: 'user-1', name: 'Mine', templateId: 'racing' });
+    mine = await projects.create({ userId: 'user-1', templateId: 'racing' });
     await projects.update(mine.id, { sandboxId: 'sb-keep' });
   });
 
@@ -285,8 +285,8 @@ describe('enforceRunningVmCap — the best-effort IO half', () => {
   });
 
   /** Give `userId` a project already holding `sandboxId`. */
-  const projectWith = async (userId: string, name: string, sandboxId: string) => {
-    const project = await projects.create({ userId, name, templateId: 'racing' });
+  const projectWith = async (userId: string, sandboxId: string) => {
+    const project = await projects.create({ userId, templateId: 'racing' });
     await projects.update(project.id, { sandboxId });
 
     return project;
@@ -304,8 +304,8 @@ describe('enforceRunningVmCap — the best-effort IO half', () => {
   });
 
   it('hibernates the oldest of the user’s OWN other projects once over the cap', async () => {
-    await projectWith('user-1', 'Older', 'sb-old');
-    await projectWith('user-1', 'Newer', 'sb-new');
+    await projectWith('user-1', 'sb-old');
+    await projectWith('user-1', 'sb-new');
 
     service.listRunningSandboxes.mockResolvedValue([
       vm('sb-keep', NOW),
@@ -330,7 +330,7 @@ describe('enforceRunningVmCap — the best-effort IO half', () => {
      * The resumed VM's session started long ago by definition. Counting it as a candidate would put the
      * project to sleep the instant the user opened it.
      */
-    await projectWith('user-1', 'Other', 'sb-other');
+    await projectWith('user-1', 'sb-other');
 
     service.listRunningSandboxes.mockResolvedValue([vm('sb-keep', NOW - 5_000_000), vm('sb-other', NOW - 1_000)]);
 
@@ -352,8 +352,8 @@ describe('enforceRunningVmCap — the best-effort IO half', () => {
      * `listRunningSandboxes` is workspace-wide. Without the intersection against THIS user's rows, one
      * user opening a project hibernates a stranger's — a per-user cap turned into a platform-wide one.
      */
-    await projectWith('someone-else', 'Theirs', 'sb-theirs');
-    await projectWith('user-1', 'Mine too', 'sb-mine-2');
+    await projectWith('someone-else', 'sb-theirs');
+    await projectWith('user-1', 'sb-mine-2');
 
     service.listRunningSandboxes.mockResolvedValue([
       vm('sb-theirs', NOW - 9_000_000),
@@ -373,8 +373,8 @@ describe('enforceRunningVmCap — the best-effort IO half', () => {
   });
 
   it('ignores a recorded sandbox the provider is not running — a stopped VM costs nothing', async () => {
-    await projectWith('user-1', 'Asleep', 'sb-asleep');
-    await projectWith('user-1', 'Awake', 'sb-awake');
+    await projectWith('user-1', 'sb-asleep');
+    await projectWith('user-1', 'sb-awake');
 
     service.listRunningSandboxes.mockResolvedValue([vm('sb-keep', NOW), vm('sb-awake', NOW - 1_000)]);
 
@@ -383,7 +383,7 @@ describe('enforceRunningVmCap — the best-effort IO half', () => {
   });
 
   it('🔴 swallows a provider list failure — the cap must never fail the session it precedes', async () => {
-    await projectWith('user-1', 'Other', 'sb-other');
+    await projectWith('user-1', 'sb-other');
     service.listRunningSandboxes.mockRejectedValue(new Error('provider is having a day'));
 
     await expect(
@@ -411,7 +411,7 @@ describe('enforceRunningVmCap — the best-effort IO half', () => {
      * is in flight still completes at the provider, and the worst case is a VM that stays up until its
      * own idle timeout, which is the exact state this function exists to improve.
      */
-    await projectWith('user-1', 'Other', 'sb-other');
+    await projectWith('user-1', 'sb-other');
     service.listRunningSandboxes.mockReturnValue(neverSettles());
 
     await expect(
@@ -422,7 +422,7 @@ describe('enforceRunningVmCap — the best-effort IO half', () => {
   });
 
   it('gives up waiting on a hung HIBERNATE too — the deadline covers the whole sweep', async () => {
-    await projectWith('user-1', 'Other', 'sb-other');
+    await projectWith('user-1', 'sb-other');
     service.listRunningSandboxes.mockResolvedValue([vm('sb-keep', NOW), vm('sb-other', NOW - 1_000)]);
     service.hibernateSandbox.mockReturnValue(neverSettles());
 
@@ -439,7 +439,7 @@ describe('enforceRunningVmCap — the best-effort IO half', () => {
      * The control for the two cases above: a `Promise.race` that resolved `[]` unconditionally would
      * pass both of them and silently stop reporting anything on the ordinary path.
      */
-    await projectWith('user-1', 'Other', 'sb-other');
+    await projectWith('user-1', 'sb-other');
     service.listRunningSandboxes.mockResolvedValue([vm('sb-keep', NOW), vm('sb-other', NOW - 1_000)]);
 
     await expect(
@@ -455,9 +455,9 @@ describe('enforceRunningVmCap — the best-effort IO half', () => {
      * which a `for … await` loop cannot manage. The 250ms valve exists so a serial implementation fails
      * as an ASSERTION rather than as a hung suite.
      */
-    await projectWith('user-1', 'A', 'sb-a');
-    await projectWith('user-1', 'B', 'sb-b');
-    await projectWith('user-1', 'C', 'sb-c');
+    await projectWith('user-1', 'sb-a');
+    await projectWith('user-1', 'sb-b');
+    await projectWith('user-1', 'sb-c');
 
     service.listRunningSandboxes.mockResolvedValue([
       vm('sb-keep', NOW),
@@ -498,8 +498,8 @@ describe('enforceRunningVmCap — the best-effort IO half', () => {
   });
 
   it('uses the default cap when handed a nonsensical one, rather than sleeping everything', async () => {
-    await projectWith('user-1', 'Older', 'sb-old');
-    await projectWith('user-1', 'Newer', 'sb-new');
+    await projectWith('user-1', 'sb-old');
+    await projectWith('user-1', 'sb-new');
 
     service.listRunningSandboxes.mockResolvedValue([
       vm('sb-keep', NOW),

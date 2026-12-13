@@ -206,7 +206,29 @@ describe('createProjectFromRegistry — the project is created first and foremos
   });
 });
 
-describe('createProjectFromRegistry — the two failures that ARE fatal', () => {
+describe("createProjectFromRegistry — the project's own folder", () => {
+  it('has every file before the workspace even starts', async () => {
+    const folder = { write: vi.fn(), markComplete: vi.fn() };
+    folder.write.mockResolvedValue(undefined);
+    await createProjectFromRegistry({ entry: ENTRY, title: 'Kart', projectId: 'p1', folder });
+
+    const [{ files }] = folder.write.mock.calls[0];
+    expect(files.map(({ path }: { path: string }) => path).sort()).toEqual(mountedPaths().sort());
+    expect(folder.markComplete.mock.invocationCallOrder[0]).toBeLessThan(bootForProject.mock.invocationCallOrder[0]);
+  });
+
+  it('that cannot be written stops the creation, as itself', async () => {
+    const folder = { write: vi.fn().mockRejectedValue(new Error('The disk is full.')), markComplete: vi.fn() };
+
+    await expect(createProjectFromRegistry({ entry: ENTRY, title: 'Kart', projectId: 'p1', folder })).rejects.toThrow(
+      /could not be saved in your projects folder.*The disk is full/,
+    );
+    expect(folder.markComplete).not.toHaveBeenCalled();
+    expect(bootForProject).not.toHaveBeenCalled();
+  });
+});
+
+describe('createProjectFromRegistry — the failures that ARE fatal', () => {
   it('refuses when the starter cannot be fetched (there is nothing to mount)', async () => {
     vi.stubGlobal(
       'fetch',

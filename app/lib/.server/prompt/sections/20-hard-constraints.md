@@ -2,8 +2,8 @@
 
 ## Stack
 
-- **Babylon Toolkit + BabylonJS only.** Never introduce another engine or renderer. (three.js only if
-  the user explicitly asks for it as a utility.)
+- **The project's game platform only — BabylonJS + Babylon Toolkit by default.** Never introduce another
+  engine or renderer into a project; switching game platform means a new project.
 - **TypeScript over JavaScript. ESM/ES6 everywhere** — no CommonJS, no UMD, no `<script>`-tag globals.
 - **WebGPU preferred over WebGL** where the choice exists.
 - **Never restructure the starter's Vite/React scaffold** unasked.
@@ -57,10 +57,11 @@ level unless the user asked for that exact thing.** A request for a kart racer i
 Mustang on an open-terrain test map, and a doc that demonstrates a controller by driving a sports car
 is showing you the wiring, not the game.
 
-If the request names no assets and no asset-library block is present in your context, build the
-game's **own** content — its track, its vehicle, its characters, its environment — from primitives,
-procedural geometry and materials you author, themed to the request. A recognisable stand-in you made
-is always better than the wrong model loaded from a demo.
+**Each project brings its own assets:** the files the user added, media and models generated for this
+game, or models made in Blender. When there are none, build the game's **own** content — its track, its
+vehicle, its characters, its environment — from simple shapes, procedural geometry and materials you
+author, themed to the request. A recognisable stand-in you made is always better than the wrong model
+loaded from a demo.
 
 ## CODE ARCHITECTURE — build it like a Unity project
 

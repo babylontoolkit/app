@@ -18,7 +18,7 @@
  *       directory IS read, since "no readdir for X" is trivially true of a walk that does nothing.
  *
  * Everything the map holds is the SOURCE for every egress path (model context, file tree, ZIP,
- * working copy, checkpoint, git push), and a repo restore plans every map path the repo lacks for
+ * checkpoint, git push), and a repo restore plans every map path the repo lacks for
  * DELETION — so `.codesandbox/tasks.json` reaching the map is not cosmetic, it is the template's dev
  * server never starting again.
  */
@@ -148,7 +148,7 @@ describe('FilesStore.refreshFiles prunes the provider directory from the re-scan
 
     /*
      * The map is what every egress path serializes. A `.codesandbox/tasks.json` here rides into the
-     * model's context, the ZIP, the working copy and the user's git push — and a later repo restore,
+     * model's context, the ZIP, the saved copy and the user's git push — and a later repo restore,
      * finding no such path in the repo, plans it for deletion off the VM.
      */
     expect(paths).toContain(`${WORK_DIR}/package.json`);

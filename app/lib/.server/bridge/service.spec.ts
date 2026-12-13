@@ -77,6 +77,7 @@ function ctx(overrides: Partial<BridgeRunContext> = {}): BridgeRunContext {
     deviceName: 'Studio Mac',
     context: {},
     emit: (event) => void events.push(event),
+    game: { platform: 'babylonjs', companion: { engine: 'unity', project: 'Racer' } },
     ...overrides,
   };
 }
@@ -195,7 +196,7 @@ describe('runBridgeOperation', () => {
     await vi.advanceTimersByTimeAsync(BRIDGE_PICKUP_TIMEOUT_MS + 1);
 
     expect(await pending).toBe(
-      'The Unity Bridge helper did not pick up the job within 30 s. Nothing ran. Ask the user to check the helper is running.',
+      'The Desktop Client Bridge helper did not pick up the job within 30 s. Nothing ran. Ask the user to check the helper is running.',
     );
     expect((await store.getJob(jobId))?.status).toBe('cancelled');
     await expectNothingBilled();
@@ -207,7 +208,7 @@ describe('runBridgeOperation', () => {
     await pickUp();
     expect(deliverBridgeEvent(DEVICE, { jobId, type: 'refused', reason: 'Toolkit too old' })).toBe(true);
 
-    expect(await pending).toBe('The Unity Bridge helper refused to run this: Toolkit too old. Nothing ran.');
+    expect(await pending).toBe('The Desktop Client Bridge helper refused to run this: Toolkit too old. Nothing ran.');
     expect((await store.getJob(jobId))?.status).toBe('refused');
     await expectNothingBilled();
   });
@@ -228,8 +229,8 @@ describe('runBridgeOperation', () => {
 
     await until(() => events.some((e) => e.type === 'bridge-consent'));
 
-    // No hello with a current project → the consent names the device.
-    expect(events[0]).toMatchObject({ type: 'bridge-consent', toolCallId: 'call_1', target: 'Studio Mac' });
+    // The consent names the project the operation works in — here the game's companion.
+    expect(events[0]).toMatchObject({ type: 'bridge-consent', toolCallId: 'call_1', target: 'Unity project Racer' });
 
     // The prompt shows the exact operation, not the tool label (T25 step 4).
     expect(events[0]).toMatchObject({ operation: 'unity command delete_gameobject' });
@@ -358,10 +359,10 @@ describe('runBridgeOperation', () => {
     expect(poll.jobs[0].allowScripts).toBe(false);
 
     const refusal =
-      'Scripts are off for this computer — the user can turn on Allow scripts in the Unity Bridge dialog (the cube icon in the Game Builder).';
+      'Scripts are off for this computer — the user can turn on Allow scripts in the Desktop Client Bridge dialog (the cube icon in the Game Builder).';
 
     deliverBridgeEvent(DEVICE, { jobId, type: 'refused', reason: refusal });
-    expect(String(await pending)).toContain('turn on Allow scripts in the Unity Bridge dialog');
+    expect(String(await pending)).toContain('turn on Allow scripts in the Desktop Client Bridge dialog');
     await until(async () => (await store.getJob(jobId))?.status === 'refused');
     await expectNothingBilled();
   });
@@ -419,7 +420,7 @@ describe('runBridgeOperation', () => {
       jobId,
       type: 'refused',
       reason:
-        'Scripts are disabled on this computer (--no-scripts) — the Allow scripts switch has no effect; the user must re-run the install command from the Unity Bridge dialog without --no-scripts.',
+        'Scripts are disabled on this computer (--no-scripts) — the Allow scripts switch has no effect; the user must re-run the install command from the Desktop Client Bridge dialog without --no-scripts.',
     });
 
     expect(await pending).toMatch(/--no-scripts/);
@@ -427,25 +428,16 @@ describe('runBridgeOperation', () => {
     await expectNothingBilled();
   });
 
-  it("consent names the helper's current Unity project when it reports one", async () => {
-    touchDevice(DEVICE, {
-      protocol: 2,
-      helperVersion: '1.0.0',
-      os: 'darwin',
-      projectsDir: 'Unity',
-      unityProjects: [{ key: 'k1', name: 'Racer' }],
-      currentProject: 'Racer',
-      scriptsDisabledLocally: false,
-    });
-
+  it('consent names the project the call asked for, not the companion', async () => {
     const pending = runBridgeOperation(
       { kind: 'unity.command', name: 'delete_gameobject', params: {} },
       'unity_command delete_gameobject',
       ctx(),
+      { project: 'Archive/Kart' },
     );
 
     await until(() => events.some((e) => e.type === 'bridge-consent'));
-    expect(events[0]).toMatchObject({ type: 'bridge-consent', target: 'Racer' });
+    expect(events[0]).toMatchObject({ type: 'bridge-consent', target: 'Unity project Archive/Kart' });
     deliverClientToolResult({
       generationId: GEN,
       toolCallId: 'consent:call_1',
@@ -479,7 +471,7 @@ describe('runBridgeOperation', () => {
     expect(first).toContain(jobId);
     expect(first).toMatch(/Still running/);
 
-    const waiting = jobControl('wait', jobId, 60, { userId: USER, context: {} });
+    const waiting = jobControl('wait', jobId, 60, ctx());
     deliverBridgeEvent(DEVICE, { jobId, type: 'final', result: { ok: true, text: 'exported' } });
 
     expect(await waiting).toBe('exported');
@@ -565,7 +557,7 @@ describe('not-started settlement (the latch)', () => {
     const pending = runBridgeOperation(SET_TRANSFORM, 'label', ctx());
     const jobId = await waitQueued();
 
-    expect(await jobControl('cancel', jobId, 0, { userId: USER, context: {} })).toBe(
+    expect(await jobControl('cancel', jobId, 0, ctx())).toBe(
       `Job ${jobId} was cancelled before it started. Nothing ran.`,
     );
     await vi.advanceTimersByTimeAsync(BRIDGE_PICKUP_TIMEOUT_MS + 1);
@@ -622,11 +614,9 @@ describe('jobControl', () => {
     const { jobId } = await runToFinal(SET_TRANSFORM, { ok: true, text: 'moved' });
     await until(async () => (await store.getJob(jobId))?.status === 'succeeded');
 
-    expect(await jobControl('status', jobId, 0, { userId: USER, context: {} })).toBe(
-      `Job ${jobId} (label): succeeded.\nmoved`,
-    );
-    expect(await jobControl('status', jobId, 0, { userId: 'someone_else', context: {} })).toMatch(
-      /No Unity Bridge job/,
+    expect(await jobControl('status', jobId, 0, ctx())).toBe(`Job ${jobId} (label): succeeded.\nmoved`);
+    expect(await jobControl('status', jobId, 0, ctx({ userId: 'someone_else' }))).toMatch(
+      /No Desktop Client Bridge job/,
     );
   });
 });

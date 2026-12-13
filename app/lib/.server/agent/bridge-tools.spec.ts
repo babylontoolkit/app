@@ -39,10 +39,13 @@ beforeEach(() => {
 });
 
 describe('createBridgeTools', () => {
-  it('offers the ten bridge tools', () => {
+  it('offers the nineteen bridge tools (thirteen Unity/Blender, six Unreal — unreal-engine-control D-P2, validate-desktop-client-bridge T4)', () => {
     expect(Object.keys(tools).sort()).toEqual(
       [
         'blender_run_script',
+        'blender_setup',
+        'blender_project',
+        'blender_serve',
         'bridge_job',
         'unity_capture',
         'unity_cli',
@@ -52,6 +55,12 @@ describe('createBridgeTools', () => {
         'unity_list_commands',
         'unity_project',
         'unity_run_script',
+        'unreal_project',
+        'unreal_editor',
+        'unreal_tools',
+        'unreal_call',
+        'unreal_package',
+        'unreal_serve',
       ].sort(),
     );
   });
@@ -61,7 +70,7 @@ describe('createBridgeTools', () => {
       const description = (tools[name] as unknown as { description: string }).description;
 
       expect(description).toContain('Refused when scripts are off for this computer');
-      expect(description).toContain('turn on Allow scripts in the Unity Bridge dialog');
+      expect(description).toContain('turn on Allow scripts in the Desktop Client Bridge dialog');
       expect(description).toContain('never ask them to type a command');
     }
   });
@@ -194,15 +203,15 @@ describe('createBridgeTools', () => {
     expect(runBridgeOperation).not.toHaveBeenCalled();
   });
 
-  it.each(['../x', '/Users/me/Game', 'a/b/c', 'A/../Kart', '.hidden'])(
-    'unity_project open "%s" (not a plain folder name) → a sentence, and no call',
+  it.each(['../x', '/Users/me/Game', 'A/../Kart', 'C:\\Games'])(
+    'unity_project open "%s" (a path, not a name) → a sentence, and no call',
     async (name) => {
       expect(await call('unity_project', { action: 'open', name })).toMatch(/is not allowed/);
       expect(runBridgeOperation).not.toHaveBeenCalled();
     },
   );
 
-  it('unity_project open "<folder>/<name>" picks the projects folder (D55) — open only', async () => {
+  it('unity_project open "<folder>/<name>" picks between two projects that share a name — open only', async () => {
     expect(await call('unity_project', { action: 'open', name: 'Archive/Kart' })).toBe('ran');
     expect(runBridgeOperation.mock.calls[0][0]).toEqual({
       kind: 'unity.project',
@@ -212,6 +221,50 @@ describe('createBridgeTools', () => {
 
     expect(await call('unity_project', { action: 'create', name: 'Archive/Kart' })).toMatch(/is not allowed/);
     expect(runBridgeOperation).toHaveBeenCalledTimes(1);
+  });
+
+  it('open-anywhere: unity_project open and create forward a trimmed path', async () => {
+    expect(await call('unity_project', { action: 'open', path: '  /Volumes/Games/Racer ' })).toBe('ran');
+    expect(runBridgeOperation.mock.calls[0]).toEqual([
+      { kind: 'unity.project', action: 'open', path: '/Volumes/Games/Racer' },
+      'unity_project open /Volumes/Games/Racer',
+      expect.anything(),
+      {},
+    ]);
+
+    expect(await call('unity_project', { action: 'create', name: 'Racer', path: '/Volumes/Games' })).toBe('ran');
+    expect(runBridgeOperation.mock.calls[1][0]).toEqual({
+      kind: 'unity.project',
+      action: 'create',
+      name: 'Racer',
+      path: '/Volumes/Games',
+    });
+  });
+
+  it('open-anywhere: blender_project select by path, and create in a folder', async () => {
+    expect(await call('blender_project', { action: 'select', path: '/Volumes/Art/Ship' })).toBe('ran');
+    expect(runBridgeOperation.mock.calls[0][0]).toEqual({
+      kind: 'blender.project',
+      action: 'select',
+      path: '/Volumes/Art/Ship',
+    });
+
+    expect(await call('blender_project', { action: 'create', name: 'Ship', path: '/Volumes/Art' })).toBe('ran');
+    expect(runBridgeOperation.mock.calls[1][0]).toEqual({
+      kind: 'blender.project',
+      action: 'create',
+      name: 'Ship',
+      path: '/Volumes/Art',
+    });
+  });
+
+  it('open-anywhere: unreal_project open by path', async () => {
+    expect(await call('unreal_project', { action: 'open', path: '/Volumes/Games/Arena/Arena.uproject' })).toBe('ran');
+    expect(runBridgeOperation.mock.calls[0][0]).toEqual({
+      kind: 'unreal.project',
+      action: 'open',
+      path: '/Volumes/Games/Arena/Arena.uproject',
+    });
   });
 
   it('unity_project action "delete" → a sentence naming the choices, and no call', async () => {

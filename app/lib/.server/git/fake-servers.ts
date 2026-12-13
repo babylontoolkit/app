@@ -26,6 +26,7 @@
  * quietly included `.env` but returned success would pass a response-only assertion.
  */
 import { createHash } from 'node:crypto';
+import JSZip from 'jszip';
 
 /** Content-addressed like the real thing, so identical content collapses to one sha. */
 function sha(input: string): string {
@@ -224,9 +225,25 @@ class FakeHttpError extends Error {
  * multi-thousand-line exercise that tests nothing; the provider's real type-safety against Octokit is
  * checked by `tsc` at the call site, not here.
  */
-export function createFakeGitHub(options: { login?: string; store?: FakeRepoStore } = {}) {
+export function createFakeGitHub(
+  options: {
+    login?: string;
+    store?: FakeRepoStore;
+
+    /** Repositories nobody can open without a credential. */
+    privateRepos?: Set<string>;
+
+    /** A key that can read EVERY private repository, as the platform's own can read our starters. */
+    platformKey?: string;
+  } = {},
+) {
   const store = options.store ?? new FakeRepoStore();
   const login = options.login ?? 'testuser';
+  const privateRepos = options.privateRepos ?? new Set<string>();
+
+  /** Old full name → the name the repository has now. */
+  const renames = new Map<string, string>();
+  const archive: { override: Uint8Array | null; leaveOut: string[] } = { override: null, leaveOut: [] };
   const requests: RecordedRequest[] = [];
   const failures: FailureRule[] = [];
 
@@ -541,9 +558,134 @@ export function createFakeGitHub(options: { login?: string; store?: FakeRepoStor
 
   const truncateNext = { value: false };
 
+  /** The zip GitHub builds of a branch, in its one `<owner>-<repo>-<sha>/` folder. */
+  const zipOf = async (fullName: string, commit: string): Promise<Uint8Array> => {
+    const zip = new JSZip();
+    const tree = store.trees.get(store.commits.get(commit)!.treeSha)!;
+
+    for (const [path, blobSha] of tree) {
+      if (!archive.leaveOut.includes(path)) {
+        const folder = `${fullName.replace('/', '-')}-${commit}`;
+        zip.file(`${folder}/${path}`, Buffer.from(store.blobs.get(blobSha)!, 'base64'));
+      }
+    }
+
+    return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+  };
+
+  /**
+   * GitHub over plain `fetch`: the three questions and the one download behind a public repository.
+   *
+   * Reproduced on purpose: a private repository is a 404 to a stranger and a plain 200 to the platform
+   * key, a renamed one is a 301 that names its id, and the download host is a DIFFERENT origin that a
+   * credential must never reach.
+   */
+  const answer = async (url: URL, headers: Headers): Promise<Response> => {
+    const authorization = headers.get('authorization');
+
+    if (url.origin === 'https://codeload.github.com') {
+      const [, owner, repo, , commit] = url.pathname.split('/');
+      const fullName = `${owner}/${repo}`;
+
+      if (authorization) {
+        throw new Error('A credential was sent to the download host.');
+      }
+
+      if (!store.repos.has(fullName) || privateRepos.has(fullName)) {
+        return new Response('404: Not Found', { status: 404 });
+      }
+
+      return new Response((archive.override ?? (await zipOf(fullName, commit))) as BodyInit);
+    }
+
+    const byId = /^\/repositories\/(\d+)$/.exec(url.pathname);
+    const [, owner, repo, rest = ''] = /^\/repos\/([^/]+)\/([^/]+)(\/.*)?$/.exec(url.pathname) ?? [];
+    const fullName = byId ? [...store.repos][Number(byId[1])] : `${owner}/${repo}`;
+    const isPrivate = privateRepos.has(fullName);
+    const isHidden = isPrivate && (!options.platformKey || authorization !== `Bearer ${options.platformKey}`);
+
+    if (renames.has(fullName)) {
+      const id = [...store.repos].indexOf(renames.get(fullName)!);
+      return new Response(null, {
+        status: 301,
+        headers: { location: `https://api.github.com/repositories/${id}${rest}` },
+      });
+    }
+
+    if (url.origin !== 'https://api.github.com' || !store.repos.has(fullName) || isHidden) {
+      throw new FakeHttpError(404, 'Not Found', { headers: {} });
+    }
+
+    if (rest === '') {
+      return Response.json({
+        full_name: fullName,
+        private: isPrivate,
+        visibility: isPrivate ? 'private' : 'public',
+        default_branch: store.defaultBranchOf(fullName),
+      });
+    }
+
+    if (store.commits.size === 0) {
+      throw new FakeHttpError(409, 'Git Repository is empty.', { headers: {} });
+    }
+
+    if (rest.startsWith('/commits/')) {
+      const head = store.branches.get(decodeURIComponent(rest.slice('/commits/'.length)).replace(/^heads\//, ''));
+
+      if (!head) {
+        throw new FakeHttpError(422, 'No commit found for SHA', { headers: {} });
+      }
+
+      return new Response(head);
+    }
+
+    const tree = store.trees.get(store.commits.get(rest.slice('/git/trees/'.length))!.treeSha)!;
+
+    return Response.json({
+      truncated: truncateNext.value,
+      tree: [...tree].map(([path, sha]) => ({
+        path,
+        sha,
+        type: 'blob',
+        size: Buffer.from(store.blobs.get(sha)!, 'base64').byteLength,
+      })),
+    });
+  };
+
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+
+    try {
+      record('GET', url.origin === 'https://api.github.com' ? url.pathname : url.href);
+
+      return await answer(url, new Headers(init?.headers));
+    } catch (error) {
+      if (error instanceof FakeHttpError) {
+        return Response.json({ message: error.message }, { status: error.status, headers: error.response.headers });
+      }
+
+      throw error;
+    }
+  };
+
   return {
     store,
     requests,
+
+    /** GitHub's REST API and its download host as a `fetch`, for the code that does not use Octokit. */
+    fetchImpl,
+
+    /** Serve these bytes as every archive, instead of one built from the branch. */
+    setArchive: (bytes: Uint8Array) => (archive.override = bytes),
+
+    /** Leave these files out of every archive, as `export-ignore` in a `.gitattributes` does. */
+    leaveOutOfArchive: (...paths: string[]) => archive.leaveOut.push(...paths),
+
+    /** Give a repository a new name; the old one redirects. */
+    rename: (from: string, to: string) => {
+      store.repos.add(to);
+      renames.set(from, to);
+    },
     octokit: octokit as unknown as import('@octokit/rest').Octokit,
 
     /** Inject a provider failure (rate limit, auth, 5xx) on the next matching request. */
@@ -609,7 +751,11 @@ export function createFakeGitLab(options: { login?: string; store?: FakeRepoStor
         const fullName = decodeURIComponent(projectMatch[1]);
 
         return store.repos.has(fullName)
-          ? json({ path_with_namespace: fullName, default_branch: store.defaultBranchOf(fullName) })
+          ? json({
+              path_with_namespace: fullName,
+              default_branch: store.defaultBranchOf(fullName),
+              visibility: 'public',
+            })
           : json({ message: '404 Project Not Found' }, 404);
       }
 

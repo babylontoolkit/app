@@ -19,7 +19,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import { bootProgress, importTailActive, type BootPhase } from '~/lib/stores/boot-progress';
-import { WorkspaceSplash } from './BootScreen';
+import { BootScreen, WorkspaceSplash } from './BootScreen';
 
 /**
  * The bar's FILL — the one element `fraction !== null` puts on the page.
@@ -109,7 +109,8 @@ describe('the boot surface draws a progress bar only where there is real progres
 
 /*
  * The disk-folder gate (§4.5.4d). The mount holds `ready` on this phase until the user clicks — so the
- * surface must offer BOTH ways forward, and must not spin: nothing is happening until they decide.
+ * surface must not spin: nothing is happening until they decide. A project never opens without its folder, so
+ * the only choices are opening the folder and leaving.
  */
 describe('the disk-permission phase is a decision, not a wait', () => {
   afterEach(() => {
@@ -117,13 +118,22 @@ describe('the disk-permission phase is a decision, not a wait', () => {
     bootProgress.set({ step: 'idle' });
   });
 
-  it('names the folder and offers the grant and the skip, with no progress bar and no spinner', () => {
+  it('names the folder and offers the folder and the dashboard, and no way to open the project without it', () => {
     const container = draw({ step: 'disk-permission', folderName: 'BabylonToolkit Projects' });
 
     expect(screen.getByText(/Reconnect BabylonToolkit Projects/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Open my projects folder/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Not now/ })).toBeInTheDocument();
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(screen.getByRole('link', { name: 'Back to the dashboard' })).toHaveAttribute('href', '/dashboard');
     expect(progressBars(container)).toHaveLength(0);
     expect(container.querySelector('.i-svg-spinners\\:90-ring-with-bg')).toBeNull();
+  });
+
+  it('a project that could not be opened can be left as well as tried again', () => {
+    bootProgress.set({ step: 'failed', message: 'Your projects folder is not open.', retryable: false });
+    render(<BootScreen />);
+
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByRole('link', { name: 'Back to the dashboard' })).toHaveAttribute('href', '/dashboard');
   });
 });

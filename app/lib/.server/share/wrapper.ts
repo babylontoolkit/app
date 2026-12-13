@@ -1,20 +1,20 @@
 /**
  * The public play-page shell (SPEC §4.8, §5).
  *
- * A full-screen page that frames the game and overlays two things §4.8 requires: the
- * "Made with Babylon Toolkit — Remix this game" badge (the growth loop) and a Report link (the
- * moderation path, §5). The game itself runs in the iframe; this shell is OUR trusted markup.
+ * A full-screen page that frames the game and overlays two things §4.8 requires: one badge and a Report
+ * link (the moderation path, §5). The badge is *Remix with …* on a game with a public repository and
+ * *Made with …* on any other, never both. The game itself runs in the iframe; this shell is OUR markup.
  *
  * **Everything user-supplied is escaped.** The title and description come from the project owner, and
  * a shared page is public — an unescaped `<script>` in a game title is stored XSS on the play origin.
  * `escapeHtml` is applied to every interpolated value without exception; there is no "this one is
  * safe" case, because the moment there is, someone adds a second one that isn't.
  *
- * **Two links, two different rules, and the difference is the session cookie.** The Remix link is
- * ABSOLUTE to `APP_URL` because it needs the visitor's signed-in session, which lives on the app
- * origin and nowhere else. The Report POST stays RELATIVE because it is anonymous — the wildcard
- * points at this same Remix app, so `/api/play/:id/report` is answered on a vanity host too, and
- * keeping it relative avoids a cross-origin preflight for a request that needs no identity.
+ * **The badge is absolute, the Report request is not.** The badge opens the app in a new window, so the game
+ * keeps running, and it names the app's own address: remixing needs the visitor's session, which lives there
+ * and not on a game's host. The Report POST stays RELATIVE because it is anonymous — the wildcard points at
+ * this same Remix app, so `/api/play/:id/report` is answered on a vanity host too, without a cross-origin
+ * preflight.
  */
 import { escapeHtml } from '~/utils/escapeHtml';
 import { brand } from '~/config/brand';
@@ -33,21 +33,23 @@ export interface PlayWrapperInput {
    */
   gameBase: string;
 
-  /**
-   * Absolute app origin (`APP_URL`), or `''` when the wrapper is served by the app itself.
-   *
-   * 🔴 **The Remix link is the one thing that MUST cross back to the app, and only an absolute URL
-   * can.** On a vanity host `/remix/<id>` would resolve to `arcade-racer-x.codewrx.app/remix/<id>` —
-   * our app answers there (the wildcard points at it), but the session cookie does not: it is
-   * host-only, set on the app origin, so the visitor would arrive logged out of an account they are
-   * signed into. Remix is the growth loop §4.8 exists for; sending it to a phantom logged-out state is
-   * the kind of failure nobody reports, they just leave.
-   */
+  /** The game has a public repository, so a visitor can make a copy of it. */
+  canRemix: boolean;
+
+  /** The app's absolute address without a slash at the end, e.g. `https://codewrx.ai`. */
   appOrigin: string;
 }
 
+/** The one badge of a shared game. */
+function renderBadge({ shareId, canRemix, appOrigin }: PlayWrapperInput): string {
+  const href = canRemix ? `${appOrigin}/remix/${encodeURIComponent(shareId)}` : `${appOrigin}/`;
+  const label = canRemix ? brand.playBadgeRemixLabel : brand.playBadgeAttribution;
+
+  return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener">${escapeHtml(label)}</a>`;
+}
+
 export function renderPlayWrapper(input: PlayWrapperInput): string {
-  const { shareId, solo, gameBase, appOrigin } = input;
+  const { shareId, solo, gameBase } = input;
   const title = escapeHtml(input.title);
   const description = input.description ? escapeHtml(input.description) : '';
 
@@ -103,7 +105,6 @@ ${description ? `<meta property="og:description" content="${description}" />` : 
   }
   #badge a { color: #9db4ff; text-decoration: none; font-weight: 600; }
   #badge a:hover { text-decoration: underline; }
-  #badge .made { opacity: 0.7; }
   #badge .sep { opacity: 0.3; }
   #report { background: none; border: 0; color: #7f8694; cursor: pointer; font-size: 13px; padding: 0; }
   #report:hover { color: #c2c7d0; }
@@ -118,9 +119,7 @@ ${description ? `<meta property="og:description" content="${description}" />` : 
   allowfullscreen
 ></iframe>
 <div id="badge">
-  <span class="made">${escapeHtml(brand.playBadgeAttribution)}</span>
-  <span class="sep">·</span>
-  <a href="${appOrigin}/remix/${encodeURIComponent(shareId)}">${escapeHtml(brand.playBadgeRemixLabel)}</a>
+  ${renderBadge(input)}
   <span class="sep">·</span>
   <button id="report" type="button">Report</button>
 </div>

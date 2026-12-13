@@ -83,7 +83,7 @@ export function findManifest(paths: string[]): string | undefined {
  * result is always used as `npm run <name>`.
  *
  * `dev` is the Vite/Toolkit-starter convention; `start` is the fallback for a mounted repo that used
- * it instead. An unparseable or script-less manifest returns undefined rather than throwing — a mount
+ * it instead, and `preview` the last one: a project that only serves its finished build. An unparseable or script-less manifest returns undefined rather than throwing — a mount
  * must never fail because someone's `package.json` is malformed.
  */
 export function devScriptFromManifest(manifest: string | undefined): string | undefined {
@@ -102,7 +102,7 @@ export function devScriptFromManifest(manifest: string | undefined): string | un
       return 'start';
     }
 
-    return undefined;
+    return typeof scripts.preview === 'string' ? 'preview' : undefined;
   } catch {
     return undefined;
   }

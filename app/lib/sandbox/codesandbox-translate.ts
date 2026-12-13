@@ -83,7 +83,7 @@ export function resolveInWorkdir(workdir: string, relativePath: string): string 
  * OBSERVED to emit absolute paths, the enrichment read (`client.fs.readFile`) passes them straight
  * through, and `FilesStore` keys its map by them. If a future SDK version emitted workspace-relative
  * paths instead, the read would fail (classifying every added file as a directory) and the map would
- * gain a second, relative key for a file it already holds — no error, two entries, and a working copy
+ * gain a second, relative key for a file it already holds — no error, two entries, and a checkpoint
  * that serializes both.
  *
  * Normalizing ONCE here, before enrichment, keeps the read and the map key the same string by
@@ -433,7 +433,7 @@ export function clearPortScript(port: number): string {
  * 🔴 This answer decides whether the mount path may restore a client-held copy over the sandbox.
  * `RESUME` (woke from a hibernation snapshot) and `RUNNING` (was never asleep) mean the disk — and
  * possibly a running dev server — are exactly as the last session left them, so a restore is DATA
- * LOSS, not recovery (MEASURED live: a stale working copy reverted a generated `Home.css` to the
+ * LOSS, not recovery (MEASURED live: a stale saved copy reverted a generated `Home.css` to the
  * starter's, two hours after the generation wrote it). `FORK` is a brand-new VM holding template
  * state, and `CLEAN` means the snapshot expired and setup re-ran — both genuinely need refilling.
  */

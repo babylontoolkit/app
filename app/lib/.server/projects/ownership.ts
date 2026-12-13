@@ -59,8 +59,7 @@ export async function requireOwnedProject(user: AuthUser, projectId: string, con
  * B's snapshot id in A's URL would have read B's files. That hole existed because an id supplied by the
  * caller decided which object got read.
  *
- * Nothing on the server is addressed that way now. The one remaining payload — a published game's remix
- * seed — lives at a key DERIVED from the project id (`share/seed-store.ts`), so `requireOwnedProject`
- * alone is sufficient: there is no second id to cross-check, and no way to name someone else's bytes.
- * If you ever reintroduce a caller-supplied storage id, this check has to come back with it.
+ * Nothing on the server is addressed that way now: the one thing kept per project is its render records, whose
+ * keys start with the project id, so `requireOwnedProject` alone is sufficient. If you ever reintroduce a
+ * caller-supplied storage id, this check has to come back with it.
  */

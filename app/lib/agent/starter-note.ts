@@ -33,7 +33,8 @@
  * happily; it sits in the tail anyway because it is small and because a note that changes when the
  * project changes has no business sitting in front of a 110k-token file-context entry.
  */
-import type { GameRegistryEntry } from '~/types/game-registry';
+import { platformOfEntry, platformOrDefault } from '~/lib/registry/platforms';
+import type { GamePlatformId, GameRegistryEntry } from '~/types/game-registry';
 
 export interface StarterGameType {
   /** The card's title — "Arcade Racing". What the user picked, in their words. */
@@ -44,6 +45,12 @@ export interface StarterGameType {
 
   /** The base scene the play contract preloads, when the row defines one. */
   sceneUrl?: string;
+
+  /**
+   * The game platform the entry belongs to (game-platform-pill T6). Absent reads as BabylonJS, whose
+   * note is unchanged; ThreeJS copies from its own class library, and Unreal Engine / Unity Engine copy no class.
+   */
+  platform?: GamePlatformId;
 }
 
 /** Narrow a registry row to the three facts a build needs. */
@@ -52,11 +59,71 @@ export function starterGameTypeFrom(entry: GameRegistryEntry | null | undefined)
     return null;
   }
 
+  const platform = platformOfEntry(entry);
+
   return {
     title: entry.title,
     sourceClass: entry.source_class,
     ...(entry.scene_url ? { sceneUrl: entry.scene_url } : {}),
+    ...(platform === 'babylonjs' ? {} : { platform }),
   };
+}
+
+/**
+ * The note for an Unreal Engine or Unity Engine starter, which copies no game class: the game is the engine
+ * build the frame loads, so there is no class name to read or navigate to.
+ * @param starter - The starter game type.
+ * @param label - The platform's display name.
+ * @returns The note.
+ */
+function frameStarterNote(starter: StarterGameType, label: string): string {
+  return [
+    `# This project's starter game type: ${starter.title}`,
+    '',
+    `This is a ${label} project: no game class was copied at creation, and there is none to write. The game ` +
+      'is the engine build the /play frame loads through VITE_SCENE_BASE_URL (.env), with its scenes listed ' +
+      'in `src/config/scenes.ts` (VITE_SCENE_LIST). Play a listed scene through the play contract — no ' +
+      '`gameMode` is needed:',
+    '',
+    '```ts',
+    "navigate('/play', { sceneUrl: sceneUrlOf(scene) });",
+    '```',
+  ].join('\n');
+}
+
+/**
+ * The sentence that says where the project's game mode came from — the library file it was copied from,
+ * and where it is registered, in the platform's own folders. A starter with no source class says so
+ * instead of citing an empty file name.
+ * @param starter - The starter game type.
+ * @returns The sentence.
+ */
+function scaffoldSentence(starter: StarterGameType): string {
+  if (!starter.sourceClass) {
+    return (
+      'No GameMode was copied at creation. Write the game mode in `src/scripts/` and register it the way ' +
+      "the project's game platform document describes."
+    );
+  }
+
+  if (starter.platform === 'threejs') {
+    return (
+      `Its game mode was scaffolded for you at creation from \`src/three/classes/${starter.sourceClass}\` — ` +
+      'copied into `src/scripts/`, renamed, and registered by an import in `src/three/system/three.tsx` ' +
+      '(its `SceneManager.RegisterClass` call runs on import). It is already on disk and already registered. ' +
+      'It is a `SceneController` from `@threejs-toolkit/next`: put set-up in `createScene`, per-frame work in ' +
+      '`update`. Read that file for its REAL registered name and navigate to that name; never invent one, ' +
+      'and never point the ' +
+      'play contract at the library class it was copied from (`src/three/classes/**` is read-only).'
+    );
+  }
+
+  return (
+    `Its GameMode was scaffolded for you at creation from \`${starter.sourceClass}\` — copied into ` +
+    '`src/scripts/`, renamed, and registered in `globals.ts`. It is already on disk and already ' +
+    'registered. Read that file for its REAL class name and navigate to that name; never invent one, ' +
+    'and never point the play contract at the library class it was copied from.'
+  );
 }
 
 /**
@@ -73,15 +140,11 @@ export function starterGameTypeNote(starter: StarterGameType | null | undefined)
     return null;
   }
 
-  const lines = [
-    `# This project's starter game type: ${starter.title}`,
-    '',
-    `Its GameMode was scaffolded for you at creation from \`${starter.sourceClass}\` — copied into ` +
-      '`src/scripts/`, renamed, and registered in `globals.ts`. It is already on disk and already ' +
-      'registered. Read that file for its REAL class name and navigate to that name; never invent one, ' +
-      'and never point the play contract at the library class it was copied from.',
-    '',
-  ];
+  if (starter.platform === 'unreal' || starter.platform === 'unity') {
+    return frameStarterNote(starter, platformOrDefault(starter.platform).label);
+  }
+
+  const lines = [`# This project's starter game type: ${starter.title}`, '', scaffoldSentence(starter), ''];
 
   if (starter.sceneUrl) {
     lines.push(

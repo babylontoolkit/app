@@ -137,7 +137,7 @@ could not offer at any price, and it is why this is not simply trading one depen
 ## We run a FORK, and why (2026-08-01, `_specs/nodepod-util-parity_plan.md`)
 
 The adoption decision above said "fork and vendor at a pinned version". That is now literal: we run
-**`@babylonjs-toolkit/nodepod`**, forked from `R1ck404/Nodepod` at **1.9.18**, not `@scelar/nodepod`.
+**`@codewrx/nodepod-workspace`**, forked from `R1ck404/Nodepod` at **1.9.18**, not `@scelar/nodepod`.
 Provenance is readable from the version string — `<upstream base>-btk.<n>`.
 
 | version | what it is |
@@ -147,7 +147,11 @@ Provenance is readable from the version string — `<upstream base>-btk.<n>`.
 | `1.9.18-btk.2/3/4` | the service-worker host opt-out below. Three versions because the first two each fixed a real hole and left another; that shape is the lesson, not an accident. |
 | `1.9.18-btk.5` | watermark defaults OFF in the SW — closes §"That verification was true when taken" above. |
 | `1.9.18-btk.6/7` | npm installer honours `package-lock.json` (stops destroying it; the lockfile feeds the resolver, not only the cache key). |
-| `1.9.18-btk.8` | SW host-passthrough fetch failures degrade to `Response.error()` instead of escaping `respondWith()` as uncaught rejections — see §"Console noise" below. ⚠️ **Committed in the fork, NOT yet published**; the app pin stays at `btk.7` until the owner publishes. |
+| `1.9.18-btk.8` | SW host-passthrough fetch failures degrade to `Response.error()` instead of escaping `respondWith()` as uncaught rejections — see §"Console noise" below. Published with `btk.11`. |
+| `1.9.18-btk.11` | first release under the new name `@codewrx/nodepod-workspace` (was `@babylonjs-toolkit/nodepod`); carries `btk.8` and the SW localhost-port rule below. |
+| `1.9.18-btk.21` | a closed socket reports its close, so Vite's own restart finishes — see §"A changed `.env` stopped the preview" below. |
+
+The version the app uses is the pin in `package.json`.
 
 **Two `node:` polyfill defects, both of which made shipping a game impossible.** Neither is a
 regression we introduced — both were latent from the day Nodepod was adopted:
@@ -265,22 +269,57 @@ real network, like any other cross-origin request, and a missing file there surf
 is unknown until the page re-tells it, and forwarding is what keeps previews working in that window.
 `SW_VERSION` 14 → 15 so open tabs take the new worker.
 
-**How it ships:** the fix is in the fork's `static/__sw__.js` (with a test), and the app carries it as a
-**pnpm patch of the installed `1.9.18-btk.7`** (`patches/@babylonjs-toolkit__nodepod@1.9.18-btk.7.patch`,
-`package.json#pnpm.patchedDependencies`). The patch also carries `btk.8`'s host-passthrough
-`Response.error()` change, so the patched `dist/__sw__.js` is byte-identical to the fork's. A hand-edited
-`public/__sw__.js` is not an option — `nodepod-assets.spec.ts` compares it to the installed package.
+**How it ships:** the fix is in the fork's `static/__sw__.js` (with a test) and is published in
+`@codewrx/nodepod-workspace@1.9.18-btk.11`, the app's pin (2026-12). Until then the app carried it as a pnpm patch of
+`btk.7`; that patch and its `pnpm.patchedDependencies` entry are gone, and `btk.11`'s `dist/__sw__.js` is
+byte-identical to what the patch produced. A hand-edited `public/__sw__.js` is not an option —
+`nodepod-assets.spec.ts` compares it to the installed package.
 
-**Owner step:** publish the fork (with this `static/__sw__.js`), bump `@babylonjs-toolkit/nodepod` to that
-release, delete the patch file and the `pnpm.patchedDependencies` entry, then run `pnpm sync:nodepod`.
-Bump the pin the way §"We run a FORK" describes, never with a bare `pnpm install`.
-`pnpm.patchedDependencies` in `package.json` is honoured by the pinned pnpm 9.14.4, but pnpm ≥ 10 ignores it
-(with only a warning), so the SW fix would silently disappear on install — move it to `pnpm-workspace.yaml` when
-pnpm is upgraded, or publish the fork first.
+Bump the pin the way §"We run a FORK" describes, never with a bare `pnpm install`, and run `pnpm sync:nodepod` after.
 
 The preview iframes also need the browser's permission to reach the loopback network: the three builder
 preview surfaces carry `allow="… loopback-network; local-network-access"`; the share wrapper does not
 (a published game has no business reaching the viewer's machine).
+
+### A changed `.env` stopped the preview (2026-12-13)
+
+Vite restarts its server when a root `.env` file changes. On Nodepod the restart never finished: the old server released
+port 5173, the new one never listened, and the preview said "No server on …/5173" until the project was reopened. The
+terminal showed `npm run dev` still running.
+
+**Cause.** When a connection is upgraded to a web socket, the runtime replaced the socket's `_readableState` and
+`_writableState` with stand-ins holding one field each. Vite's restart closes its hot-reload socket and waits for that
+close. The `ws` package then reads `_readableState.length` to collect unread input, got `undefined`, read `null` from the
+socket and threw, so the close was never reported and Vite waited for good.
+
+**Fix, in `1.9.18-btk.21`.** The socket keeps the state a Node stream gives it (`polyfills/http.ts`, on
+the server's side and the client's). With it, a changed `.env` restarts Vite in well under a second and the preview
+reloads once.
+
+**What the app does on any version.** A dev server can stop answering for other reasons, so the app also recovers by
+itself (`app/lib/persistence/dev-server-recovery.ts`):
+
+- `onPort` reports `close`. Nodepod announces only servers that start, so while a port is open the adapter asks
+  `client.port(port)` once a second and reports `close` the first time it answers `null`. It stops asking when no port is
+  open, when the listener unsubscribes, and when the pod is torn down.
+- If the port stays closed for 10 seconds while the command that opened it is still running, the app installs and starts
+  the dev server again and shows one short message. A server that stopped because its command ended, because the user
+  pressed Ctrl-C, or because another command took the terminal stays stopped.
+- After two restarts in five minutes it stops trying and tells the user to run `npm run dev`.
+- `check_game` starts the recovery at once and waits up to 45 seconds for the preview before it gives up.
+- The AI writing a root `.env` file with the content it already has writes nothing, so Vite does not restart.
+
+### A missing `.wasm` is not downloaded into a place its package is not in (2026-12-12)
+
+The runtime repairs a package whose large `.wasm` was not unpacked: the first `stat` or read of a missing
+`…/node_modules/….wasm` downloads the file from jsDelivr and saves it at that path, without checking that the package is
+there. A Vite build asks whether each asset is also a public file, so it created
+`public/home/project/node_modules/@babylonjs/havok/lib/esm/HavokPhysics.wasm`, copied it to `dist/` under that path, and the
+starter's lowercase check failed the build: no BabylonJS starter game could be published.
+
+`app/lib/sandbox/nodepod-missing-wasm.ts` answers those downloads with 404. They are recognised by `@latest`, the
+runtime's fallback version when no `package.json` is there; a real repair asks for the installed version. **Owed in the
+fork:** `helpers/wasm-cdn.ts` must return nothing when the package is not installed at that path; then the module goes.
 
 ## Gaps to close in the adapter — each of these fails silently if skipped
 
@@ -446,8 +485,9 @@ the URL they already had, which is what *Open in new tab* has always done.
 
 ### 5. The 17.1 s cold first paint
 
-`nodepod-vite-cache.ts` persists `node_modules/.vite` to IndexedDB, keyed by the project's dependency
-set, and restores it before the dev server starts. Nodepod's own snapshot cache cannot close this: it
+`vite-cache.ts` persists `node_modules/.vite` to IndexedDB, keyed by the project's dependency
+set, and restores it before the dev server starts. WebContainer uses the same module with its own
+database (`spec/sandbox-webcontainer.md`); Nodepod's database name is unchanged. Nodepod's own snapshot cache cannot close this: it
 snapshots `node_modules` at the end of `npm install`, and `.vite/deps` does not exist yet at that
 moment — and on a warm boot the install is a no-op, so it never re-snapshots either. The optimized
 deps were recomputed from scratch on every page load, forever.
@@ -722,3 +762,19 @@ read-back, `$( )`, `grep`, `wc`, `cd` persisting across commands with the prompt
 Terminal" tab is the dev-server process**, so keystrokes there go to Vite's stdin and appear to do
 nothing — a user terminal (the `+` tab) is the one to drive. That cost a detour and briefly looked
 like a broken shell.
+
+## The lockfile stays usable outside Nodepod (2026-12-11, `app/lib/sandbox/honest-lockfile.ts`)
+
+Nodepod's npm writes each package it installs into `package-lock.json` as `{ version, resolved, dependencies }` only
+(`writeNpmPackageLock` in @codewrx/nodepod-workspace), dropping `integrity`, `bin`, `optionalDependencies`, `os` and
+`cpu`. Real npm trusts a lockfile completely, so a project opened from the projects folder, a ZIP or a GitHub clone
+installed without `node_modules/.bin` (`vite: command not found`) and without its platform's native packages
+(measured on an App Builder Unreal project: 1 of 483 entries kept `bin`, none kept `integrity`).
+
+The provider therefore wraps every package-manager command, through `spawn` and through the interactive shell, with
+a lockfile guard. After the command, a lockfile that turned lossy is put back to the honest bytes it had before, or
+removed when it had none. Every path out of the sandbox (the disk mirror, Export ZIP, GitHub push) then carries either
+the starter's complete lockfile or none, and real npm installs either one correctly. An honest lockfile that lacks a
+dependency the agent just added is still correct for `npm install`, which adds the entry; only `npm ci` would refuse
+it. The real fix belongs in the fork's lockfile writer; the guard stays harmless once the fork writes complete entries,
+because it acts only on a lockfile with a registry entry missing its `integrity`.

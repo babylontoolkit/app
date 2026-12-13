@@ -84,10 +84,14 @@ const LOUDNESS = /reason:\s*'refund'|refundGeneration|refundMediaTask|ALERT_SIGN
  * `spec/spend-holes.md` shipped. A reason under 40 characters is refused below.
  */
 /*
- * Empty since 2026-10-03: web search (its only entry) now debits BEFORE the vendor call, refunds a definite
- * vendor failure and raises LEDGER_INTEGRITY on a failed debit — so no debiting path is exempt.
+ * Web search left this list on 2026-10-03: it debits BEFORE the vendor call, refunds a definite vendor
+ * failure and raises LEDGER_INTEGRITY on a failed debit.
  */
-const NO_LOUDNESS_BY_DESIGN: Record<string, string> = {};
+const NO_LOUDNESS_BY_DESIGN: Record<string, string> = {
+  'lib/.server/billing/project-create-service.ts':
+    'The creation fee is never refunded (owner, 2026-12-12). A failed debit is not swallowed: it THROWS, and ' +
+    '`api.projects.ts` deletes the project row and answers a 402 (driven in project-create-route.spec.ts).',
+};
 
 interface Writer {
   file: string;
@@ -122,7 +126,7 @@ const debiters = writers.filter((w) => w.reasons.some((r) => DEBIT_REASONS.has(r
 describe('every ledger-debiting call site can make its own failure loud', () => {
   /*
    * THE CONTROL. A scan that silently stops matching anything reports "all clear" forever — which is
-   * exactly how a structural test decays into decoration (`no-server-storage.spec.ts` shipped without
+   * exactly how a structural test decays into decoration (`no-project-content.spec.ts` shipped without
    * one and its clean bill of health meant nothing). If this fails, the scanner is broken and every
    * assertion below is meaningless whatever colour it prints.
    */

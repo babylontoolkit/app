@@ -86,17 +86,15 @@ let tmp: string;
 let project: Project;
 
 beforeEach(async () => {
+  // Not a billing test: the balance check every project door has (project-doors.spec.ts) is switched off.
+  vi.stubEnv('BILLING_ENFORCED', 'false');
   providerTokens.length = 0;
   tmp = await fs.mkdtemp(path.join(process.env.TMPDIR ?? '/tmp', 'git-token-pin-'));
 
   const projects = new FsProjectStore(tmp);
   project = await projects.create({
     userId: USER.id,
-    name: 'My game',
     templateId: 'racing',
-    provider: 'github',
-    linkedRepo: 'octocat/my-game',
-    linkedBranch: 'main',
   });
 
   setProjectStore(projects);
@@ -104,10 +102,14 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   setProjectStore(undefined);
   setGitTokenStore(null);
   await fs.rm(tmp, { recursive: true, force: true });
 });
+
+/** What the project's folder holds, sent with every request as the client does. It names a place, never a credential. */
+const LINK = { provider: 'github', repository: 'octocat/my-game', branch: 'main' };
 
 async function post(body: Record<string, unknown>) {
   const { action } = await import('~/routes/api.projects.$projectId.github');
@@ -116,7 +118,7 @@ async function post(body: Record<string, unknown>) {
     request: new Request('https://app.example.com/api/projects/p/github', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: 'git:github.com={"token":"gho_from_a_cookie"}' },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ link: LINK, ...body }),
     }),
     params: { projectId: project.id },
     context: {},

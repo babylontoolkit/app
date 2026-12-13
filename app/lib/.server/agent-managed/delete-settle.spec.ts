@@ -22,7 +22,6 @@ import { FsLedger, setLedger } from '~/lib/.server/billing/ledger';
 import { createUsageCheckpointer, openRunningGeneration } from '~/lib/.server/billing/running-generation';
 import { runBillingSweep } from '~/lib/.server/billing/sweep';
 import { FsChatIndex, getChatIndex, setChatIndex } from '~/lib/.server/projects/chat-index';
-import { deleteChat, putChat } from '~/lib/.server/projects/message-store';
 import { EMPTY_COST_CURSOR, parseCostCursor, serializeCostCursor } from './session-cost';
 import { FsProjectStore, setProjectStore } from '~/lib/.server/projects/store';
 import { setObjectStore, type ObjectStore } from '~/lib/.server/storage';
@@ -39,9 +38,6 @@ let ledger: FsLedger;
 let store: FsGenerationStore;
 let fake: FakeClient;
 let projectId: string;
-let otherProjectId: string;
-
-const OTHER_USER = '55555555-5555-4555-8555-555555555555';
 
 function memoryStore(): ObjectStore {
   const objects = new Map<string, Uint8Array>();
@@ -86,8 +82,7 @@ beforeEach(async () => {
 
   const projects = new FsProjectStore(path.join(tmp, 'projects'));
   setProjectStore(projects);
-  projectId = (await projects.create({ userId: USER, name: 'Game', templateId: 'blank' } as never)).id;
-  otherProjectId = (await projects.create({ userId: OTHER_USER, name: 'Other', templateId: 'blank' } as never)).id;
+  projectId = (await projects.create({ userId: USER, templateId: 'blank' })).id;
 
   await ledger.append({ userId: USER, delta: 10_000, reason: 'grant' });
 
@@ -148,7 +143,7 @@ describe('a delete during a live managed turn', () => {
     expect(charged[0].generationId).toMatch(new RegExp(`^${chatId}_delete_`));
     expect(await getManagedOrphanStore().listOpen()).toEqual([]);
 
-    await deleteChat(projectId, chatId);
+    await getChatIndex().remove(chatId);
     expect(await getChatIndex().get(chatId)).toBeNull();
 
     await runBillingSweep(undefined, { now: Date.now() + 60_000 });
@@ -182,7 +177,7 @@ describe('a settlement that fails during a delete', () => {
     const open = await getManagedOrphanStore().listOpen();
     expect(open).toEqual([expect.objectContaining({ sessionId, chatId, userId: USER, projectId })]);
 
-    await deleteChat(projectId, chatId);
+    await getChatIndex().remove(chatId);
     sessions.retrieve = retrieve;
 
     await runBillingSweep(undefined, { now: Date.now() + 60_000 });
@@ -252,12 +247,12 @@ describe('every delete path settles first (source scan, with controls)', () => {
       .filter((line) => !line.trim().startsWith('//') && !line.trim().startsWith('*'))
       .join('\n');
 
-  it('project purge (and so account delete) settles before deleting the conversation', () => {
+  it('project purge (and so account delete) settles before removing its chats', () => {
     const source = read('app/lib/.server/projects/purge.ts');
     const settle = source.indexOf('settleBeforeDelete(');
 
     expect(settle).toBeGreaterThan(-1);
-    expect(settle).toBeLessThan(source.indexOf('deleteMessages('));
+    expect(settle).toBeLessThan(source.indexOf('removeByProject('));
     expect(settle).toBeLessThan(source.indexOf('getProjectStore(context).delete('));
   });
 
@@ -266,16 +261,16 @@ describe('every delete path settles first (source scan, with controls)', () => {
   });
 
   it('chat delete settles before deleting the chat', () => {
-    const source = read('app/routes/api.projects.$projectId.messages.$chatId.ts');
+    const source = read('app/routes/api.projects.$projectId.chats.$chatId.ts');
     const settle = source.indexOf('settleBeforeDelete(');
 
     expect(settle).toBeGreaterThan(-1);
-    expect(settle).toBeLessThan(source.indexOf('deleteChat('));
+    expect(settle).toBeLessThan(source.indexOf('getChatIndex(context).remove('));
   });
 
   it('CONTROL — the scanner reads the real files', () => {
     expect(read('app/lib/.server/projects/purge.ts')).toContain('export async function purgeProject(');
-    expect(read('app/routes/api.projects.$projectId.messages.$chatId.ts')).toContain('deleteChat(');
+    expect(read('app/routes/api.projects.$projectId.chats.$chatId.ts')).toContain('getChatIndex(context).remove(');
   });
 });
 
@@ -314,7 +309,7 @@ describe('a session that keeps running past the delete wait', () => {
       params.events.some((e) => e.type === 'user.interrupt') ? { data: [] } : send(id, params);
 
     await settleBeforeDelete({ userId: USER, projectId, chatIds: [chatId], pollMs: 5 });
-    await deleteChat(projectId, chatId);
+    await getChatIndex().remove(chatId);
 
     const atDelete = await debits();
     expect(atDelete).toHaveLength(1);
@@ -349,23 +344,10 @@ describe('a session that keeps running past the delete wait', () => {
 });
 
 /**
- * 🔴 no-unbilled-usage residual R1 — a RE-HOME settles first.
- *
- * Migration 0026's trigger (and `FsChatIndex.upsert`) clears a chat's session AND its cost cursor when the
- * row is upserted under another project. The cursor carries the session's PENDING DEBITS (D6) and the marker
- * of what was already billed — so a re-home lost both, silently, and the platform ate the usage. A save that
- * would move the row now settles the session (as a delete does) first, billed to the OLD project's owner.
+ * 🔴 no-unbilled-usage residual R1-b. The cursor carries the session's PENDING DEBITS (D6) and the marker of
+ * what was already billed, so a delete that cannot prove the usage survives it is refused.
  */
-describe('a chat moved to another project settles its session first (R1)', () => {
-  const save = (target: string, chatId: string) =>
-    putChat(target, {
-      serverChatId: chatId,
-      title: 'moved',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      messages: [],
-    });
-
+describe('a delete whose usage could not be secured is refused (R1-b)', () => {
   async function chatWithIntent() {
     const { chatId, sessionId } = await liveChat('idle');
     const intent = {
@@ -389,10 +371,10 @@ describe('a chat moved to another project settles its session first (R1)', () =>
     return { chatId, sessionId };
   }
 
-  it('debits the pending intent and settles the unsettled usage BEFORE the cursor is cleared', async () => {
+  it('debits the pending intent and settles the unsettled usage before the row goes', async () => {
     const { chatId, sessionId } = await chatWithIntent();
 
-    await save(otherProjectId, chatId);
+    await settleBeforeDelete({ userId: USER, projectId, chatIds: [chatId], pollMs: 5 });
 
     const billed = await debits();
 
@@ -401,12 +383,6 @@ describe('a chat moved to another project settles its session first (R1)', () =>
       billed.some((e) => e.generationId?.startsWith(`${chatId}_delete_`) && -e.delta > 0),
       'the session usage above the cursor was settled',
     ).toBe(true);
-    expect(await ledger.list(OTHER_USER), "never billed to the new project's owner").toEqual([]);
-
-    const moved = await getChatIndex().get(chatId);
-
-    expect(moved?.projectId).toBe(otherProjectId);
-    expect(moved?.managedSessionId, 'the trigger still forgets the session — the safety net stays').toBeUndefined();
     expect(fake.archived).toContain(sessionId);
   });
 
@@ -416,7 +392,7 @@ describe('a chat moved to another project settles its session first (R1)', () =>
     setManagedClientForTests(undefined);
     vi.stubEnv('ANTHROPIC_API_KEY', '');
 
-    await save(otherProjectId, chatId);
+    await settleBeforeDelete({ userId: USER, projectId, chatIds: [chatId], pollMs: 5 });
 
     const open = await getManagedOrphanStore().listOpen();
 
@@ -425,33 +401,10 @@ describe('a chat moved to another project settles its session first (R1)', () =>
   });
 
   /*
-   * Verifier R1 slip: when the OLD project's owner cannot be resolved, nothing can be billed or orphaned (an
-   * orphan needs its account) — so the MOVE is refused: the row stays bound to the old project, the session and
-   * its cursor (pending intent included) survive, and the transcript is still saved.
-   */
-  it('an old project with no owner on record refuses the move instead of losing the usage', async () => {
-    const { chatId, sessionId } = await chatWithIntent();
-    const real = new FsProjectStore(path.join(tmp, 'projects'));
-
-    setProjectStore({
-      get: async (id: string) => (id === projectId ? null : real.get(id)),
-    } as never);
-
-    await save(otherProjectId, chatId);
-
-    const row = await getChatIndex().get(chatId);
-
-    expect(row?.projectId, 'not moved').toBe(projectId);
-    expect(row?.managedSessionId).toBe(sessionId);
-    expect(parseCostCursor(row?.managedSettledAt)?.pending?.map((p) => p.generationId)).toEqual(['gen_r1_intent']);
-    expect(await debits()).toEqual([]);
-  });
-
-  /*
    * R1-b: a TRANSIENT index read failure used to drop the row silently (`.catch(() => null)`): nothing was
    * settled, nothing alerted, and the erase went ahead. Now the handling is unconfirmed → refused, retryably.
    */
-  it('a transient index read failure refuses the delete and the move — binding intact', async () => {
+  it('a transient index read failure refuses the delete — binding intact', async () => {
     const { chatId, sessionId } = await chatWithIntent();
     const index = getChatIndex() as unknown as { get: (id: string) => Promise<unknown> };
     const realGet = index.get.bind(index);
@@ -470,19 +423,17 @@ describe('a chat moved to another project settles its session first (R1)', () =>
     expect(report.unconfirmed).toBeGreaterThan(0);
     expect(() => assertDeleteSettled(report, 'Deleting this chat')).toThrow(/try again/);
 
-    await save(otherProjectId, chatId);
     failing = false;
 
     const row = await getChatIndex().get(chatId);
 
-    expect(row?.projectId, 'not moved').toBe(projectId);
     expect(row?.managedSessionId).toBe(sessionId);
     expect(await debits()).toEqual([]);
   });
 
   /* R1-b: settlement impossible AND the orphan write failed → nothing proves the usage survives → refused. */
-  it('a failed orphan write refuses the delete and the move', async () => {
-    const { chatId, sessionId } = await chatWithIntent();
+  it('a failed orphan write refuses the delete', async () => {
+    const { chatId } = await chatWithIntent();
 
     setManagedClientForTests(undefined);
     vi.stubEnv('ANTHROPIC_API_KEY', '');
@@ -501,13 +452,6 @@ describe('a chat moved to another project settles its session first (R1)', () =>
 
     expect(report.unconfirmed).toBe(1);
     expect(() => assertDeleteSettled(report, 'Deleting this chat')).toThrow(/Nothing was deleted/);
-
-    await save(otherProjectId, chatId);
-
-    const row = await getChatIndex().get(chatId);
-
-    expect(row?.projectId, 'not moved').toBe(projectId);
-    expect(row?.managedSessionId).toBe(sessionId);
   });
 
   /* CONTROL — a delete whose orphan write SUCCEEDS still proceeds (the D4 decision: Anthropic down never blocks a delete). */
@@ -521,16 +465,5 @@ describe('a chat moved to another project settles its session first (R1)', () =>
 
     expect(report.unconfirmed).toBe(0);
     expect(() => assertDeleteSettled(report, 'x')).not.toThrow();
-  });
-
-  /* CONTROL — an ordinary save in the SAME project touches no money and keeps the session bound. */
-  it('CONTROL: a save in the same project settles nothing', async () => {
-    const { chatId, sessionId } = await chatWithIntent();
-
-    await save(projectId, chatId);
-
-    expect(await debits()).toEqual([]);
-    expect((await getChatIndex().get(chatId))?.managedSessionId).toBe(sessionId);
-    expect(fake.archived).not.toContain(sessionId);
   });
 });

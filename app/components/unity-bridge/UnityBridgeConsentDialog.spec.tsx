@@ -46,7 +46,7 @@ describe('UnityBridgeConsentDialog', () => {
     raise();
     render(<UnityBridgeConsentDialog />);
 
-    expect(screen.getByText('Allow this Unity operation?')).toBeTruthy();
+    expect(screen.getByText('Allow this Desktop Client Bridge operation?')).toBeTruthy();
     expect(screen.getByText('unity.cli uninstall 6000.0.0f1')).toBeTruthy();
     expect(screen.queryByText(/remember/i)).toBeNull();
 
@@ -73,11 +73,11 @@ describe('UnityBridgeConsentDialog', () => {
   it('closes when the server ends the wait (closed part for the same call)', async () => {
     raise();
     render(<UnityBridgeConsentDialog />);
-    expect(screen.getByText('Allow this Unity operation?')).toBeTruthy();
+    expect(screen.getByText('Allow this Desktop Client Bridge operation?')).toBeTruthy();
 
     updateBridgeFromPart({ type: 'bridge-consent', toolCallId: 'call_9', closed: true, generationId: 'gen_9' });
 
-    await waitFor(() => expect(screen.queryByText('Allow this Unity operation?')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('Allow this Desktop Client Bridge operation?')).toBeNull());
     expect(posted()).toEqual([]);
   });
 

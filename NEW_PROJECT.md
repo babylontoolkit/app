@@ -164,13 +164,10 @@ steps 6–7 belongs to the build turn the user sends afterwards, not to creation
    **Creation is done here.** The user is in New Project mode: the handoff card says the project is
    ready, shows their brief, and offers **Build my game** / **Edit my brief** / **X**. The chat box is
    empty; the workbench and the running preview stay visible behind the card.
-6. **Checkpoint the fresh project — nothing else will** (found live 2026-07-29). The server copy of a
-   conversation is written by `checkpointProject` at the END of a generation, and creation no longer
-   runs one, so a created-but-not-yet-built project uploaded NOTHING: `/api/chats` returned `[]`, the
-   sidebar read "No previous conversations" beside the open chat, and a project made on a laptop did
-   not exist on the desktop until its first build landed. The old flow hid this — creation used to end
-   by firing a generation, whose checkpoint uploaded the transcript as a side effect. Fire-and-forget:
-   a safety net must never take down the thing it protects.
+6. **Checkpoint the fresh project — nothing else will** (found live 2026-07-29). Creation runs no
+   generation, so it saves its own *Project created* checkpoint for undo, and its chat in the
+   project's folder, so the sidebar lists a project that is not built yet. Fire-and-forget: a safety
+   net must never take down the thing it protects.
 
 ### Then the FIRST BUILD TURN — what the user sends (§4.4c)
 

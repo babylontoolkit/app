@@ -15,6 +15,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 
 const registry = vi.hoisted(() => ({
   openImportWorkspace: vi.fn(),
+  recordImportPlatform: vi.fn(),
   rollback: vi.fn(),
 }));
 
@@ -42,7 +43,14 @@ vi.mock('~/utils/logger', async (importOriginal) => ({
 const toasts = vi.hoisted(() => ({ warn: vi.fn(), error: vi.fn(), success: vi.fn(), info: vi.fn() }));
 vi.mock('react-toastify', () => ({ toast: toasts }));
 
-vi.mock('~/lib/registry/import-project', () => ({ openImportWorkspace: registry.openImportWorkspace }));
+/*
+ * `recordImportPlatform` is the platform's own subject (`project-platform.spec.ts` in the game-platform-pill
+ * feature tests); stubbed here so a missing export cannot turn into a swallowed TypeError and a rollback.
+ */
+vi.mock('~/lib/registry/import-project', () => ({
+  openImportWorkspace: registry.openImportWorkspace,
+  recordImportPlatform: registry.recordImportPlatform,
+}));
 vi.mock('~/lib/persistence/projects', () => ({
   cloneRepoIntoProject: projects.cloneRepoIntoProject,
   linkProjectToRepo: projects.linkProjectToRepo,
@@ -71,7 +79,7 @@ vi.mock('~/lib/registry/settle', async (importOriginal) => ({
   settleAfterCreation: settle.settleAfterCreation,
 }));
 
-import { importRepositoryIntoWorkspace, projectNameFromRepo } from './import-repository';
+import { importRepositoryIntoWorkspace, projectNameFromRepo, withoutCredentials } from './import-repository';
 import { bootProgress, coversWorkspace, type BootPhase } from '~/lib/stores/boot-progress';
 import { IMPORT_SETTLE_OPTIONS, MOUNT_SETTLE_OPTIONS } from '~/lib/registry/settle';
 
@@ -393,11 +401,8 @@ describe('the checkpoint that survives the hand-off’s page load', () => {
   /**
    * 🔴 …AND IT IS LOUD (`spec/fail-loud.md`).
    *
-   * The only ENABLED sandbox provider is session-scoped (`SANDBOX_PROVIDER_TRAITS.nodepod` —
-   * `outlivesSession: false`), so the runtime holding these bytes does not survive the full page load
-   * `importChat` ends in: this checkpoint is what the reload MOUNTS FROM. A failure here therefore means
-   * the import may simply not come back, and the user is the only party who can do anything about it —
-   * a `logger.error` on that path is a silent data loss with a receipt nobody reads.
+   * The files are safe in the project's folder, but this version of them cannot be gone back to, and the user
+   * is the only party who can do anything about it. A `logger.error` alone is a receipt nobody reads.
    *
    * `logger.error` is asserted alongside, so "made it loud" cannot mean "moved the record from the log
    * to a toast that auto-dismisses".
@@ -414,9 +419,9 @@ describe('the checkpoint that survives the hand-off’s page load', () => {
     // The cause, in the failure's own words — never a fixed "something went wrong".
     expect(message).toContain('IndexedDB is full');
 
-    // The consequence, and the one action that fixes it.
-    expect(message).toMatch(/reload/i);
-    expect(message).toMatch(/repositor/i);
+    // The consequence. The files themselves are in the project's folder.
+    expect(message).toContain('Your files are imported');
+    expect(message).toMatch(/not be able to go back/i);
 
     expect(log.error).toHaveBeenCalledWith(expect.stringContaining('checkpoint'), expect.any(Error));
   });
@@ -569,6 +574,34 @@ describe('an imported project is born linked', () => {
     expect(order).toEqual(['checkpoint', 'link', 'handoff']);
   });
 
+  /* A tab closed before the link gets it when the project is opened again, because it still counts as unfinished. */
+  it("fills a new project's folder first, and calls it complete only after the link", async () => {
+    const order: string[] = [];
+    const step = (name: string) => async () => void order.push(name);
+    registry.openImportWorkspace.mockResolvedValue({
+      sandbox: {},
+      projectId: 'prj_1',
+      rollback: registry.rollback,
+      folder: { update: step('platform'), write: step('files'), markComplete: step('complete') },
+    });
+    workbench.restoreFiles.mockImplementation(step('workspace'));
+    projects.linkProjectToRepo.mockImplementation(async () => {
+      order.push('link');
+      return { ok: true };
+    });
+
+    await run();
+
+    expect(order).toEqual(['platform', 'files', 'workspace', 'link', 'complete']);
+  });
+
+  it('keeps the address for a second try without the password someone typed into it', () => {
+    expect(withoutCredentials('https://me:secret@github.com/octocat/kart.git')).toBe(
+      'https://github.com/octocat/kart.git',
+    );
+    expect(withoutCredentials('git@github.com:octocat/kart.git')).toBe('git@github.com:octocat/kart.git');
+  });
+
   /** A clone that could not name where it read from has no complete tuple to write — and never a partial one. */
   it.each([
     ['no provider', { repo: 'octocat/Hello-World', branch: 'main' }],
@@ -613,7 +646,8 @@ describe('an imported project is born linked', () => {
     expect(importChat).toHaveBeenCalledTimes(1);
     expect(registry.rollback).not.toHaveBeenCalled();
     expect(bootProgress.get()).toEqual({ step: 'idle' });
-    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('could not record the link'), expect.any(Error));
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('could not record the link: boom'));
+    expect(toasts.warn).toHaveBeenCalledWith(expect.stringContaining('not linked to octocat/Hello-World: boom'));
   });
 
   /** No files, no link: a refused clone must not record a repository this project never received. */

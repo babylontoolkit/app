@@ -12,7 +12,7 @@
  * `requireOwnedProject`), but it can come back through the DOOR: someone re-adds a small helper that
  * keys a sandbox by user id "just for the boot path", and the identity check has nowhere to happen
  * again. So this is a default-deny source scan for the module and its four exports, in the shape of
- * `no-server-storage.spec.ts` — the deleted system is pinned as deleted, not merely unused.
+ * `no-project-content.spec.ts` — the deleted system is pinned as deleted, not merely unused.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';

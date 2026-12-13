@@ -28,6 +28,7 @@
 
 import { useStore } from '@nanostores/react';
 import { useEffect, useState } from 'react';
+import { resolveSandboxProviderId, SANDBOX_PROVIDER_TRAITS } from '~/lib/common/sandbox-runtime';
 import { describeUnrenderable, mediaKindForPath } from '~/lib/preview/media-kind';
 import { previewUrlForProjectFile, selectPreviewBaseUrl } from '~/lib/preview/project-file-url';
 import { workbenchStore } from '~/lib/stores/workbench';
@@ -47,6 +48,19 @@ const SHELL =
   'bg-bolt-elements-background-depth-2 text-bolt-elements-textPrimary';
 
 const MESSAGE = 'text-sm text-center text-bolt-elements-textSecondary';
+
+/**
+ * Whether this build's runtime lets the App Builder page embed a preview file as an element.
+ *
+ * False on WebContainer (`previewServesSubresources`): its preview files exist only behind StackBlitz's
+ * service worker, which answers a FRAME on the preview host and never an element in this page, so the
+ * file is shown in a frame — the browser's own image or media viewer — instead.
+ */
+const EMBEDS_PREVIEW_FILES: boolean =
+  SANDBOX_PROVIDER_TRAITS[resolveSandboxProviderId(import.meta.env.VITE_SANDBOX_PROVIDER)].previewServesSubresources;
+
+/** The frame a file is shown in when the runtime cannot embed it: the media fills it, on the checkerboard. */
+const MEDIA_FRAME = 'w-full h-full rounded-md border-0';
 
 /**
  * The Source/Preview toggle, positioned over the editor's top-right.
@@ -259,6 +273,15 @@ export function BinaryPreview({ filePath, sourceAvailable = false }: Props) {
    * failure is the truth.
    */
   const onError = () => setFailed(true);
+
+  /*
+   * A runtime that cannot embed preview files (WebContainer) frames the file. A frame has no load
+   * failure to report — a missing file shows the dev server's own answer in it — so `onError` and the
+   * size caption belong to the element branch only.
+   */
+  if (!EMBEDS_PREVIEW_FILES) {
+    return shell(<iframe className={MEDIA_FRAME} src={src} title={name} style={CHECKERBOARD} />);
+  }
 
   /*
    * No `crossOrigin` attribute — decided by observation, not reasoning (T1, 2026-08-14). Bare no-cors

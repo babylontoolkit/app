@@ -38,6 +38,12 @@ function batchNames(params: Record<string, unknown> | undefined): string[] {
     .filter((name): name is string => typeof name === 'string');
 }
 
+/** The `unreal.project` actions that run an engine process or a build (the helper's list). */
+const LONG_UNREAL_PROJECT_ACTIONS: ReadonlySet<string> = new Set(['create', 'adopt', 'build_level', 'run_script']);
+
+/** The `unreal.editor` actions that open, restart or wait for an editor (the helper's list). */
+const LONG_UNREAL_EDITOR_ACTIONS: ReadonlySet<string> = new Set(['start', 'switch', 'takeover']);
+
 export function isLongOperation(op: BridgeOperation): boolean {
   switch (op.kind) {
     case 'unity.command':
@@ -50,9 +56,23 @@ export function isLongOperation(op: BridgeOperation): boolean {
       return Array.isArray(op.args) && typeof op.args[0] === 'string' && LONG_CLI.has(op.args[0]);
     case 'blender.script':
       return op.timeoutSeconds > 120;
+    case 'blender.setup':
+      // install and update download and unpack a whole Blender release — minutes.
+      return op.action === 'install' || op.action === 'update';
     case 'unity.project':
       // open/create launch or build a Unity project and wait for the editor — minutes, not seconds.
       return op.action === 'open' || op.action === 'create';
+    case 'unreal.project':
+      /*
+       * create builds the editor and runs the UnrealToolkit tests; adopt checks the project the same way; build_level
+       * and run_script load the whole project in a windowless engine.
+       */
+      return LONG_UNREAL_PROJECT_ACTIONS.has(op.action);
+    case 'unreal.package':
+      return true;
+    case 'unreal.editor':
+      // A cold editor start compiles shaders and loads the project — minutes; switch restarts it, takeover waits.
+      return LONG_UNREAL_EDITOR_ACTIONS.has(op.action);
     default:
       return false;
   }

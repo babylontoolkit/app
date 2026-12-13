@@ -8,7 +8,7 @@ export const LOCAL_SCENE_EXPLAINER_COPY: Record<ExplainerCause, { title: string;
   'not-running': {
     title: "Your local scene server isn't running",
     body: (origin) =>
-      `The game tried to load from ${origin}, but nothing answered. Start the Unity dev server (Babylon Toolkit ▸ Scene Exporter ▸ start the development server), or connect the Unity Bridge and ask the agent to start it.`,
+      `The game tried to load from ${origin}, but nothing answered. Start the Unity dev server (Babylon Toolkit ▸ Scene Exporter ▸ start the development server), or connect the Desktop Client Bridge and ask the agent to start it.`,
   },
   blocked: {
     title: "This site isn't allowed to reach apps on your computer",

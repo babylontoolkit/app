@@ -27,7 +27,6 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { atom } from 'nanostores';
 
 const seams = vi.hoisted(() => ({
-  getProject: vi.fn(),
   linkProjectToRepo: vi.fn(),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
@@ -46,10 +45,10 @@ vi.mock('~/lib/persistence', () => ({
   startGitConnect: vi.fn(),
 }));
 
-vi.mock('~/lib/persistence/projects', () => ({
-  getProject: seams.getProject,
-  linkProjectToRepo: seams.linkProjectToRepo,
-}));
+vi.mock('~/lib/persistence/projects', () => ({ linkProjectToRepo: seams.linkProjectToRepo }));
+
+/* The open project's details, read from its folder. Set per test. */
+vi.mock('~/lib/local-project', () => ({ projectFacts: atom<unknown>(undefined) }));
 
 vi.mock('~/lib/persistence/useChatHistory', () => ({ db: undefined }));
 vi.mock('~/lib/persistence/local-snapshots', () => ({ createLocalSnapshot: vi.fn() }));
@@ -60,6 +59,15 @@ vi.mock('react-toastify', () => ({
 }));
 
 import { GitHubSyncDialog } from './GitHubSyncButton';
+import { projectFacts } from '~/lib/local-project';
+
+const UNLINKED_PROJECT = {
+  version: 1 as const,
+  projectId: 'prj_1',
+  name: 'My Game',
+  templateId: 'blank-canvas',
+  createdAt: '2026-12-12T10:00:00.000Z',
+};
 
 /** The dialog always takes an `onClose`; nothing here drives it. */
 const onClose = vi.fn();
@@ -91,7 +99,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   connections = { configured: ['github', 'gitlab'], connections: [{ provider: 'github' }, { provider: 'gitlab' }] };
 
-  seams.getProject.mockResolvedValue({ id: 'prj_1', linkedRepo: undefined, linkedBranch: undefined });
+  projectFacts.set(UNLINKED_PROJECT);
   seams.linkProjectToRepo.mockResolvedValue({ ok: true });
 
   vi.stubGlobal(
@@ -240,6 +248,30 @@ describe('the connection check reads the CHOSEN provider', () => {
     render(<GitHubSyncDialog projectId="prj_1" provider="gitlab" onClose={onClose} />);
 
     await waitFor(() => screen.getByText(/not set up on this server/i));
+  });
+});
+
+describe('where the project is saved comes from its folder', () => {
+  it('shows the repository the folder names', async () => {
+    projectFacts.set({
+      ...UNLINKED_PROJECT,
+      gitLink: { provider: 'github', repository: 'octocat/my-game', branch: 'trunk' },
+    });
+
+    render(<GitHubSyncDialog projectId="prj_1" onClose={onClose} />);
+
+    await waitFor(() => expect(document.body.textContent).toContain('octocat/my-game'));
+    expect(screen.queryByText('Link repository')).toBeNull();
+  });
+
+  /* An unreadable link must never look like an unlinked project: linking again would replace it. */
+  it('offers no link form while the folder is not open', async () => {
+    projectFacts.set(undefined);
+
+    render(<GitHubSyncDialog projectId="prj_1" onClose={onClose} />);
+
+    await waitFor(() => screen.getByText(/project folder is not open/i));
+    expect(screen.queryByText('Link repository')).toBeNull();
   });
 });
 

@@ -4,10 +4,8 @@
  * `FsChatIndex` mirrors these rules in TypeScript; this proves the DATABASE enforces them, with the
  * same statements `SupabaseChatIndex` issues:
  *
- *   - the transcript save (`upsert … on conflict (id) do update`, never naming the managed columns)
- *     PRESERVES the session pointer;
- *   - a save that re-homes a chat id into another project CLEARS it (the trigger) — a session never
- *     follows a chat id across projects;
+ *   - a row that moves to another project LOSES its session (the trigger) — a session never follows a chat id
+ *     across projects;
  *   - the claim is a compare-and-set: insert-if-absent, then update-where-null; the first writer wins.
  */
 import fs from 'node:fs/promises';
@@ -42,42 +40,25 @@ let projectB: string;
 
 async function newProject(userId: string): Promise<string> {
   const { rows } = await db.query<{ id: string }>(
-    `insert into public.projects (user_id, name, template_id) values ($1, 'Game', 'racing') returning id`,
+    `insert into public.projects (user_id, template_id) values ($1, 'racing') returning id`,
     [userId],
   );
 
   return rows[0].id;
 }
 
-/** Exactly what `SupabaseChatIndex.upsert` sends: the summary columns, never the managed ones. */
-async function saveTranscript(id: string, projectId: string, messageCount: number): Promise<void> {
-  const now = new Date().toISOString();
-  await db.query(
-    `insert into public.chats (id, project_id, title, message_count, created_at, updated_at)
-       values ($1, $2, 'Kart', $3, $4, $4)
-     on conflict (id) do update set
-       project_id = excluded.project_id,
-       title = excluded.title,
-       message_count = excluded.message_count,
-       created_at = excluded.created_at,
-       updated_at = excluded.updated_at`,
-    [id, projectId, messageCount, now],
-  );
-}
-
 /** Exactly what `SupabaseChatIndex.claimManagedSession` sends. */
-async function claim(id: string, projectId: string, sessionId: string) {
-  const now = new Date().toISOString();
+async function claim(id: string, projectId: string, sessionId: string, now = new Date().toISOString()) {
   await db.query(
-    `insert into public.chats (id, project_id, title, message_count, created_at, updated_at, managed_session_id)
-       values ($1, $2, null, 0, $3, $3, $4)
+    `insert into public.chats (id, project_id, created_at, updated_at, managed_session_id)
+       values ($1, $2, $3, $3, $4)
      on conflict (id) do nothing`,
     [id, projectId, now, sessionId],
   );
   await db.query(
-    `update public.chats set managed_session_id = $3
+    `update public.chats set managed_session_id = $3, updated_at = $4
       where id = $1 and project_id = $2 and managed_session_id is null`,
-    [id, projectId, sessionId],
+    [id, projectId, sessionId, now],
   );
 
   return row(id);
@@ -137,25 +118,35 @@ describe('migration 0026 — managed sessions on the chat row', () => {
     expect(await claim(id, projectA, 'sesn_1')).toMatchObject({ project_id: projectA, managed_session_id: 'sesn_1' });
   });
 
-  it('the transcript save preserves the session and the cursor', async () => {
-    const id = randomUUID();
-    await claim(id, projectA, 'sesn_1');
-    await db.query(`update public.chats set managed_settled_at = '2026-10-01T12:00:00Z' where id = $1`, [id]);
-
-    await saveTranscript(id, projectA, 4);
-
-    expect(await row(id)).toEqual({
-      project_id: projectA,
-      managed_session_id: 'sesn_1',
-      managed_settled_at: '2026-10-01T12:00:00Z',
-    });
-  });
-
   it('the first claim wins; a second claim changes nothing', async () => {
     const id = randomUUID();
     await claim(id, projectA, 'sesn_1');
 
     expect((await claim(id, projectA, 'sesn_2')).managed_session_id).toBe('sesn_1');
+  });
+
+  it('the first claim on an old chat brings it into the billing sweep; a claim that loses moves nothing', async () => {
+    const id = randomUUID();
+    await db.query(
+      `insert into public.chats (id, project_id, created_at, updated_at) values ($1, $2, '2026-01-01Z', '2026-01-01Z')`,
+      [id, projectA],
+    );
+
+    /** The sweep's own filter: a session, and activity since the window began. */
+    const swept = async (since: string) => {
+      const { rows } = await db.query<{ id: string }>(
+        `select id from public.chats where managed_session_id is not null and updated_at >= $1`,
+        [since],
+      );
+
+      return rows.map((found) => found.id);
+    };
+
+    await claim(id, projectA, 'sesn_1', '2026-10-20T12:00:00Z');
+    expect(await swept('2026-10-13T12:00:00Z')).toEqual([id]);
+
+    await claim(id, projectA, 'sesn_2', '2026-11-20T12:00:00Z');
+    expect(await swept('2026-11-13T12:00:00Z')).toEqual([]);
   });
 
   it("a claim naming another project's chat id neither re-homes the row nor overwrites its session", async () => {
@@ -168,12 +159,12 @@ describe('migration 0026 — managed sessions on the chat row', () => {
     });
   });
 
-  it('🔴 a save that re-homes the chat id into another project CLEARS the session (the trigger)', async () => {
+  it('🔴 moving the row to another project CLEARS the session (the trigger)', async () => {
     const id = randomUUID();
     await claim(id, projectA, 'sesn_victim');
     await db.query(`update public.chats set managed_settled_at = '2026-10-01T12:00:00Z' where id = $1`, [id]);
 
-    await saveTranscript(id, projectB, 1);
+    await db.query(`update public.chats set project_id = $2 where id = $1`, [id, projectB]);
 
     expect(await row(id)).toEqual({ project_id: projectB, managed_session_id: null, managed_settled_at: null });
   });
@@ -182,7 +173,7 @@ describe('migration 0026 — managed sessions on the chat row', () => {
     const id = randomUUID();
     await claim(id, projectA, 'sesn_1');
 
-    await db.query(`update public.chats set title = 'Renamed' where id = $1`, [id]);
+    await db.query(`update public.chats set updated_at = now() where id = $1`, [id]);
 
     expect((await row(id)).managed_session_id).toBe('sesn_1');
   });

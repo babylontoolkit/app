@@ -18,7 +18,7 @@
  *    differ (a determinism test over two identical inputs proves nothing).
  *
  * 2. 🔴 **A FINGERPRINT THAT CARRIES BODIES IS SERVER-SIDE PROJECT STORAGE UNDER A NEW NAME.** That is
- *    what §4.5.4b, migration 0007 and `no-server-storage.spec.ts` exist to prevent, and it would arrive
+ *    what §4.5.4b, migration 0007 and `no-project-content.spec.ts` exist to prevent, and it would arrive
  *    here as one field somebody added to make a diff readable. The no-bodies test plants a canary in a
  *    manifest path, a user message and a system block, then asserts the serialized fingerprint does not
  *    contain it. ⚠️ It was MUTATION-VERIFIED: adding a `debugText` field carrying a system block's raw

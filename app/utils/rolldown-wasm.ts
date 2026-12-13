@@ -295,7 +295,7 @@ export function decideRolldownWasm(files: TextFile[], options: { nativeAddons: b
      * lockfile — turning a 220,682-byte / 365-package `package-lock.json` into a 2,127-byte file
      * describing only this package. The versions then re-resolved off the caret ranges, a duplicate
      * `@babylonjs/core` appeared, and `tsc` failed with 33 errors on a project that builds fine.
-     * Fixed properly in the fork (@babylonjs-toolkit/nodepod 1.9.18-btk.6); this keeps the platform
+     * Fixed properly in the fork (@codewrx/nodepod-workspace 1.9.18-btk.6); this keeps the platform
      * from writing to a file it has no business writing to, whatever the package manager does.
      */
     install: `npm install ${WASM_BINDING}@${version} --no-save --no-audit --no-fund`,

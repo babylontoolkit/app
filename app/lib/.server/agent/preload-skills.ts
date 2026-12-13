@@ -269,7 +269,7 @@ export interface PreloadedSkill {
  *   - The `description` — which `buildSkillsIndex` documents as THE trigger ("a skill that never
  *     auto-fires almost always has a weak description; fix it in the repo and resync") — was never
  *     read by the thing doing the selecting. Rewriting a description changed nothing.
- *   - Skills are authored EXTERNALLY (`babylontoolkit/skills`). A new skill synced, indexed, and shown
+ *   - Skills are authored EXTERNALLY (`codewrxai/skills`). A new skill synced, indexed, and shown
  *     to the model still could not load until someone edited a TypeScript constant in this repo, which
  *     breaks the standing "this codebase consumes the skills repo, never edits it" rule.
  *   - The router's input included the INVOKED SKILL'S OWN BODY, so `/bt-spec` inlined `bt-landing`

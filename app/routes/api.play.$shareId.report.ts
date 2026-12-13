@@ -14,7 +14,7 @@
  */
 import { json, type ActionFunctionArgs } from '@remix-run/cloudflare';
 import { getUser } from '~/lib/.server/supabase/auth';
-import { getProjectStore } from '~/lib/.server/projects/store';
+import { getPublishedGameStore } from '~/lib/.server/share/published-games';
 import { fileReport } from '~/lib/.server/share/reports';
 import { errorResponse } from '~/lib/.server/http';
 
@@ -33,11 +33,11 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
     // Attach the reporter's id when they happen to be signed in — never required.
     const user = await getUser(request, context).catch(() => null);
 
-    const project = await getProjectStore(context).getByShareId(shareId);
+    const game = await getPublishedGameStore(context).get(shareId);
 
     // Always answer 202, whether or not the share is real (see header — no existence oracle).
-    if (project && project.sharedAt) {
-      await fileReport({ projectId: project.id, shareId, reason, reporterId: user?.id }, context);
+    if (game && !game.removedAt) {
+      await fileReport({ shareId, reason, reporterId: user?.id }, context);
     }
 
     return json({ received: true }, { status: 202 });

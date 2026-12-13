@@ -15,9 +15,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RootAbsoluteAssetError, buildPrefix, publishBuild, rootAbsoluteEntryRefs } from './publish';
 import { errorResponse } from '~/lib/.server/http';
 import { setObjectStore } from '~/lib/.server/storage';
-import { setProjectStore } from '~/lib/.server/projects/store';
+import { setPublishedGameStore, type NewPublishedGame, type PublishedGameStore } from './published-games';
 import type { ObjectStore, StoredObject } from '~/lib/.server/storage';
-import type { Project, ProjectStore } from '~/lib/.server/projects/types';
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
 
 const file = (content: string, isBinary = false): SerializedFileMap[string] => ({ type: 'file', content, isBinary });
@@ -73,7 +72,7 @@ describe('rootAbsoluteEntryRefs — what breaks a boot and what does not', () =>
 /**
  * publishBuild refuses BEFORE writing — a half-published broken game is the worst outcome.
  *
- * Store doubles via the standing test seams (`setObjectStore`/`setProjectStore`, the
+ * Store doubles via the standing test seams (`setObjectStore`/`setPublishedGameStore`, the
  * `template-pin.spec.ts` pattern). The fakes RECORD; the assertions are on what was (not) written.
  */
 describe('publishBuild — the refusal is pre-write, and the control publishes', () => {
@@ -92,18 +91,18 @@ describe('publishBuild — the refusal is pre-write, and the control publishes',
       list: async (): Promise<StoredObject[]> => [],
     };
 
-    const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
-    const projects = {
-      update: async (id: string, patch: Record<string, unknown>) => {
-        updates.push({ id, patch });
-        return { id } as Project;
+    const created: NewPublishedGame[] = [];
+    const games = {
+      create: async (game: NewPublishedGame) => {
+        created.push(game);
+        return { ...game, publishedAt: 'now', updatedAt: 'now' };
       },
-    } as unknown as ProjectStore;
+    } as unknown as PublishedGameStore;
 
-    return { objects, projects, puts, deletes, updates };
+    return { objects, games, puts, deletes, created };
   }
 
-  const project = { id: 'prj_1', userId: 'user_1', name: 'Kart Racer' } as Project;
+  const card = { userId: 'user_1', title: 'Kart Racer' };
 
   const brokenDist: SerializedFileMap = {
     'dist/index.html': file('<html><script type="module" crossorigin src="/index.js"></script></html>'),
@@ -121,14 +120,14 @@ describe('publishBuild — the refusal is pre-write, and the control publishes',
 
   afterEach(() => {
     setObjectStore(undefined);
-    setProjectStore(undefined);
+    setPublishedGameStore(undefined);
     vi.unstubAllEnvs();
   });
 
   function install() {
     const stores = makeStores();
     setObjectStore(stores.objects);
-    setProjectStore(stores.projects);
+    setPublishedGameStore(stores.games);
 
     /*
      * ⚠️ `env()` falls back to `process.env` and vitest loads `.env.local` — a developer's local cap
@@ -143,29 +142,29 @@ describe('publishBuild — the refusal is pre-write, and the control publishes',
   it('throws RootAbsoluteAssetError on a root-absolute index.html and WRITES NOTHING', async () => {
     const stores = install();
 
-    await expect(publishBuild({ project, dist: brokenDist })).rejects.toThrow(RootAbsoluteAssetError);
+    await expect(publishBuild({ ...card, dist: brokenDist })).rejects.toThrow(RootAbsoluteAssetError);
 
     expect(stores.puts).toEqual([]);
     expect(stores.deletes).toEqual([]);
-    expect(stores.updates).toEqual([]);
+    expect(stores.created).toEqual([]);
   });
 
   it('names the offending ref in the error message — the user has to be able to act on it', async () => {
     install();
 
-    await expect(publishBuild({ project, dist: brokenDist })).rejects.toThrow('/index.js');
+    await expect(publishBuild({ ...card, dist: brokenDist })).rejects.toThrow('/index.js');
   });
 
   it('CONTROL: a relative-base build publishes normally', async () => {
     const stores = install();
 
-    const result = await publishBuild({ project, dist: healthyDist });
+    const result = await publishBuild({ ...card, dist: healthyDist });
 
     expect(result.fileCount).toBe(3);
-    expect(stores.puts).toContain(`${buildPrefix(result.shareId)}/index.html`);
-    expect(stores.puts).toContain(`${buildPrefix(result.shareId)}/assets/index.js`);
-    expect(stores.updates).toHaveLength(1);
-    expect(stores.updates[0].patch.shareId).toBe(result.shareId);
+    expect(stores.puts).toContain(`${buildPrefix(result.game.shareId)}/index.html`);
+    expect(stores.puts).toContain(`${buildPrefix(result.game.shareId)}/assets/index.js`);
+    expect(stores.created).toHaveLength(1);
+    expect(stores.created[0].shareId).toBe(result.game.shareId);
   });
 
   it('does not refuse over a root-absolute ref in some OTHER html file — only the entry html gates', async () => {
@@ -175,10 +174,10 @@ describe('publishBuild — the refusal is pre-write, and the control publishes',
       'dist/help.html': file('<script src="/not-the-entry.js"></script>'),
     };
 
-    const result = await publishBuild({ project, dist });
+    const result = await publishBuild({ ...card, dist });
 
     expect(result.fileCount).toBe(4);
-    expect(stores.puts).toContain(`${buildPrefix(result.shareId)}/help.html`);
+    expect(stores.puts).toContain(`${buildPrefix(result.game.shareId)}/help.html`);
   });
 });
 

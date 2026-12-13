@@ -1,19 +1,21 @@
 /**
  * Unity Bridge install-code claim (SPEC §4.17, D55).
  *
- *   POST /api/bridge/pair {action:'claim', code, deviceName, os} → {deviceId, token}
+ *   POST /api/bridge/pair {action:'claim', code, deviceName, os} → {deviceId, token, sandboxProvider}
  *                                                                 | 410 (unknown / used / expired code)
  *                                                                 | 409 (device cap)
  *
  * PUBLIC BY DESIGN: the Desktop Agent is a CLI with no session. The single-use code was minted by a
  * signed-in user in the Unity Bridge dialog (`POST /api/bridge/devices {action:'invite'}`), and claiming is
  * rate-limited per caller fingerprint. The token appears in THIS response and nowhere else, ever — never
- * logged.
+ * logged. `sandboxProvider` names this build's workspace runtime, so the helper knows from the start whether to honour
+ * the WebContainer preview origin pattern (D2).
  */
 import { json, type ActionFunctionArgs } from '@remix-run/cloudflare';
 import { BRIDGE_DISABLED_BODY, isBridgeEnabled } from '~/lib/.server/bridge/auth';
 import { CLAIM_RATE_LIMIT, claimInstallCode } from '~/lib/.server/bridge/pairing';
 import { errorResponse } from '~/lib/.server/http';
+import { resolveSandboxProviderId } from '~/lib/common/sandbox-runtime';
 import { callerFingerprint } from '~/lib/.server/licensing/unity-api-key';
 import { enforceUserRateLimit } from '~/lib/.server/security/user-rate-limit';
 
@@ -68,7 +70,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
 
     const claimed = await claimInstallCode({ code, deviceName: deviceName.trim(), os, context });
 
-    return json({ deviceId: claimed.deviceId, token: claimed.token }, { headers: NO_STORE });
+    const sandboxProvider = resolveSandboxProviderId(import.meta.env.VITE_SANDBOX_PROVIDER);
+
+    return json({ deviceId: claimed.deviceId, token: claimed.token, sandboxProvider }, { headers: NO_STORE });
   } catch (error) {
     return errorResponse(error);
   }

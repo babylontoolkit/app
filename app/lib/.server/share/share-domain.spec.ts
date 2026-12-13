@@ -15,6 +15,7 @@
  *     squatting, and links that break on rename) that keeping it decorative removes.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { DEFAULT_APP_URL, DEFAULT_SHARE_DOMAIN } from '~/config/brand';
 import { resolveShareDomain, shareHostLabel, shareIdFromHost, shareUrl, isPlayServableInProduction } from './serve';
 import { MAX_DNS_LABEL, MAX_SHARE_SLUG_LENGTH, SHARE_ID_LENGTH, slugifyForHost } from './publish';
 import { shareHostRewrite } from '~/lib/share-host';
@@ -31,6 +32,7 @@ import { shareHostRewrite } from '~/lib/share-host';
  */
 beforeEach(() => {
   vi.stubEnv('SHARE_DOMAIN', '');
+  vi.stubEnv('APP_URL', '');
   vi.stubEnv('PLAY_URL', '');
 });
 
@@ -246,10 +248,45 @@ describe('the id length is one fact, shared', () => {
 });
 
 describe('production still fails closed', () => {
-  it('refuses to serve without a share domain, and serves once there is one', () => {
-    expect(isPlayServableInProduction(ctx({ NODE_ENV: 'production' }))).toBe(false);
+  it('serves on a separate share domain, including the default one', () => {
+    expect(isPlayServableInProduction(ctx({ NODE_ENV: 'production' }))).toBe(true);
     expect(isPlayServableInProduction(ctx({ NODE_ENV: 'production', SHARE_DOMAIN: 'codewrx.app' }))).toBe(true);
     expect(isPlayServableInProduction(ctx({ NODE_ENV: 'development' }))).toBe(true);
+  });
+
+  it.each([
+    ['the app on a subdomain of the share domain', 'https://bolt.codewrx.games', 'codewrx.games'],
+    ['the app on the share domain itself', 'https://codewrx.games', 'codewrx.games'],
+    ['the share domain under the app', 'https://codewrx.ai', 'play.codewrx.ai'],
+    ['an app address that cannot be read', 'not a url', 'codewrx.games'],
+  ])('refuses: %s', (_case, appUrl, shareDomain) => {
+    const context = ctx({ NODE_ENV: 'production', APP_URL: appUrl, SHARE_DOMAIN: shareDomain });
+    expect(isPlayServableInProduction(context)).toBe(false);
+  });
+
+  it('a look-alike domain is separate', () => {
+    const context = ctx({ NODE_ENV: 'production', APP_URL: 'https://mycodewrx.games', SHARE_DOMAIN: 'codewrx.games' });
+    expect(isPlayServableInProduction(context)).toBe(true);
+  });
+});
+
+describe('production defaults', () => {
+  it('mints share links on the default domain in production, and never in development', () => {
+    const target = { shareId: 'k7m2p9qx4nrt', shareSlug: 'arcade-racer' };
+
+    expect(shareUrl(target, ctx({ NODE_ENV: 'production' }))).toBe('https://arcade-racer-k7m2p9qx4nrt.codewrx.games');
+    expect(shareUrl(target, ctx({ NODE_ENV: 'development' }))).toBe('/app/k7m2p9qx4nrt');
+  });
+
+  it('a configured domain wins over the default', () => {
+    expect(resolveShareDomain(ctx({ NODE_ENV: 'production', SHARE_DOMAIN: 'staging.example' }))).toBe(
+      'staging.example',
+    );
+  });
+
+  it('the default app and share domains are separate, and the app is never read as a game', () => {
+    expect(shareIdFromHost(new URL(DEFAULT_APP_URL).hostname, DEFAULT_SHARE_DOMAIN)).toBeUndefined();
+    expect(shareIdFromHost(`www.${DEFAULT_SHARE_DOMAIN}`, DEFAULT_SHARE_DOMAIN)).toBeUndefined();
   });
 });
 

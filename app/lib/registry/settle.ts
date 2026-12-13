@@ -132,8 +132,8 @@ export async function settleAfterCreation(options: SettleOptions): Promise<Settl
  *
  * 🔴 Why the mount needs its own settle at all, when it has just awaited all of its own file work:
  * because on several branches it does NOT do the file work. `refreshFiles` fills the map itself and a
- * restore writes through synchronously, but the branch where a project has no local checkpoint, no
- * working copy and no seed writes NOTHING — leaving the map to be filled entirely by the watcher, one
+ * restore writes through synchronously, but the branch where a project has no folder and no local
+ * checkpoint writes NOTHING — leaving the map to be filled entirely by the watcher, one
  * buffered batch at a time (an RTT per file on a server provider). The boot surface came down the
  * instant the mount resolved and the user watched ~88 files assemble themselves in the file tree,
  * which is precisely what the splash exists to hide (owner report 2026-07-31).

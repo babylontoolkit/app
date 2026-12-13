@@ -10,9 +10,9 @@
  *
  * **Client-safe by construction.** This module is imported by client components, so it holds only
  * static strings — never `process.env`. The two absolute URLs that genuinely vary per environment,
- * the app origin (`APP_URL`) and the play origin (`PLAY_URL`), are resolved SERVER-SIDE via
- * `env(context, 'APP_URL' | 'PLAY_URL')` (see `api.auth.ts`, `api.checkout.ts`, `share/serve.ts`) and
- * are deliberately NOT fields here — putting them in a client module would inline a build-time value
+ * the app origin (`APP_URL`) and the share domain (`SHARE_DOMAIN`), are resolved SERVER-SIDE (see
+ * `.server/platform-urls.ts` and `share/serve.ts`; only their production defaults are written here) and
+ * are deliberately NOT brand fields — putting them in a client module would inline a build-time value
  * and break per-environment deploys. Everything else (marketing site, docs, legal, support) is a
  * stable public URL and lives here.
  *
@@ -66,8 +66,25 @@ export interface Brand {
   urls: {
     marketing: string;
     docs: string;
+
+    /** In-app pages, so staging and local development open their own copy. */
     terms: string;
     privacy: string;
+  };
+
+  /**
+   * What only the owner can decide about the legal pages. An empty value is left out of the text, and an
+   * empty `effectiveDate` marks both pages as a draft.
+   */
+  legal: {
+    /** The registered company name. Empty → `company` is used. */
+    entityName: string;
+
+    /** The place whose law applies, e.g. "the State of Hawaii, USA". */
+    governingLaw: string;
+
+    /** The day the terms take effect, e.g. "January 1, 2027". Set it only once the text is approved. */
+    effectiveDate: string;
   };
 
   /** Support surface. */
@@ -92,27 +109,28 @@ export interface Brand {
     ogImage: string;
   };
 
-  /** The attribution shown on public shared games (§4.8 badge). The Toolkit, not the app-builder. */
+  /** The badge on a shared game that cannot be remixed (§4.8). It opens the app. */
   playBadgeAttribution: string;
 
-  /** Call to action on the play badge — drives the remix growth loop. */
+  /** The badge on a shared game that can be remixed, shown instead of the other one. */
   playBadgeRemixLabel: string;
 }
 
 export const brand: Brand = {
-  productName: 'Game Builder',
+  productName: 'Project Manager',
   productTitle: '3D GAME BUILDER',
-  productFullName: 'Babylon Toolkit Game Builder',
-  productSlug: 'babylon-toolkit-game-builder',
+  productFullName: 'Web Game Development Studio',
+  productSlug: 'codewrx-web-game-builder',
   tagline: 'Create 3D Games With AI',
-  metaDescription: 'Create Babylon Toolkit 3D Apps with AI — describe your app and watch it come to life.',
+  metaDescription:
+    'Create 3D web games with AI using ThreeJS, BabylonJS, Unity Engine or Unreal Engine — describe your game and watch it come to life.',
   intro: {
     heading: 'Build A 3D Web Game',
     subheading: 'Describe your game and watch it come to life — ready in minutes, exportable as real projects.',
   },
   poweredBy: {
-    name: 'Babylon Toolkit',
-    url: 'https://www.babylontoolkit.com',
+    name: 'codewrx.ai',
+    url: 'https://codewrx.ai',
   },
 
   /*
@@ -125,27 +143,48 @@ export const brand: Brand = {
    */
   company: 'codewrx.ai',
   urls: {
-    marketing: 'https://www.babylontoolkit.com',
-    docs: 'https://doc.babylontoolkit.com',
-    terms: 'https://www.babylontoolkit.com/terms',
-    privacy: 'https://www.babylontoolkit.com/privacy',
+    marketing: 'https://www.codewrx.games',
+    docs: 'https://docs.codewrx.ai',
+    terms: '/terms',
+    privacy: '/privacy',
+  },
+  legal: {
+    entityName: '',
+    governingLaw: '',
+    effectiveDate: '',
   },
   support: {
-    email: 'support@babylontoolkit.com',
+    email: 'support@codewrx.ai',
   },
   social: {
     x: '',
-    github: 'https://github.com/babylontoolkit',
+    github: 'https://github.com/codewrxai',
     discord: '',
   },
   assets: {
     logo: '/logo.svg',
     logoLight: '/logo-light.png',
     logoDark: '/logo-dark.png',
-    mark: '/logo-babylontoolkit.svg',
-    favicon: '/favicon.ico',
+    mark: '/logo-codewrx.svg',
+
+    /*
+     * `?v=` busts the browser's favicon cache, which survives ordinary reloads: bump it whenever
+     * `public/favicon.ico` changes (v8 = the lightning bolt from icons/logo.svg on the title bar's #6a44b8 purple, 2026-12-11).
+     */
+    favicon: '/favicon.ico?v=8',
     ogImage: '/logo-light-styled.png',
   },
-  playBadgeAttribution: 'Made with Babylon Toolkit',
-  playBadgeRemixLabel: 'Remix this game',
+  playBadgeAttribution: 'Made with codewrx.ai',
+  playBadgeRemixLabel: 'Remix with codewrx.ai',
 };
+
+/**
+ * The public addresses a PRODUCTION server uses when `APP_URL` / `SHARE_DOMAIN` are not set. Read them
+ * through `configuredAppUrl` and `resolveShareDomain` on the server, never from a component: staging and
+ * local development use other addresses.
+ *
+ * The two must stay separate registrable domains. Published games are other people's code, and on the
+ * app's own domain they could reach its cookies (SPEC §5).
+ */
+export const DEFAULT_APP_URL = 'https://codewrx.ai';
+export const DEFAULT_SHARE_DOMAIN = 'codewrx.games';

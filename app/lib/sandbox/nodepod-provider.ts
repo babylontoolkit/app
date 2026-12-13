@@ -30,17 +30,10 @@ import {
   toRelPath,
   toTerminalNewlines,
 } from './nodepod-translate';
-import {
-  VITE_CACHE_MAX_BYTES,
-  VITE_CACHE_SENTINEL,
-  captureViteCache,
-  openViteCacheStore,
-  pathExists,
-  restoreViteCache,
-  totalBytes,
-  viteCacheKey,
-} from './nodepod-vite-cache';
-import type { ViteCacheFs, ViteCacheStore } from './nodepod-vite-cache';
+import { VITE_CACHE_DATABASES, createViteCacheCarrier, openViteCacheStore, viteCacheFsFromStat } from './vite-cache';
+import type { ViteCacheStore } from './vite-cache';
+import { NPM_LOCKFILE, createLockfileGuard } from './honest-lockfile';
+import type { LockfileGuard } from './honest-lockfile';
 import type {
   SandboxCapabilities,
   SandboxDirent,
@@ -316,6 +309,7 @@ function createShellProcess(
   workdir: string,
   size?: { cols: number; rows: number },
   beforeCommand?: () => Promise<void>,
+  lockfileGuard?: LockfileGuard,
 ) {
   const out = createOutputStream();
   let resolveExit: (code: number) => void = () => {};
@@ -504,6 +498,7 @@ function createShellProcess(
     write(oscBegin());
 
     let code = 0;
+    let finishLockfileCheck: (() => Promise<unknown>) | undefined;
     running = true;
 
     try {
@@ -513,11 +508,16 @@ function createShellProcess(
        */
       await beforeCommand?.();
 
+      // A package-manager command may rewrite package-lock.json lossily; see `honest-lockfile.ts`.
+      finishLockfileCheck = await lockfileGuard?.beforeCommand(command);
+
       code = client.processManager ? await runPersistent(command) : await runOneShot(command);
     } catch (error) {
       write(toTerminalNewlines(`${String((error as Error)?.message ?? error)}\n`));
       code = 1;
     } finally {
+      // Before the exit marker, so whoever waits on this command sees the lockfile already put right.
+      await finishLockfileCheck?.();
       running = false;
       write(oscExit(code));
       writePrompt();
@@ -636,7 +636,7 @@ export interface NodepodProviderOptions {
   onServerReady(listener: (port: number, url: string) => void): () => void;
 
   /**
-   * Where Vite's optimized dependencies are kept between pods — see `nodepod-vite-cache.ts`.
+   * Where Vite's optimized dependencies are kept between pods — see `vite-cache.ts`.
    *
    * Injectable so the behaviour can be driven by tests without IndexedDB. The default opens the real
    * browser store, which itself answers `undefined` outside a browser, so this is inert in Node.
@@ -650,133 +650,96 @@ export interface NodepodProviderOptions {
   viteCapturePollMs?: number;
 }
 
-/** Defaults for the dep-cache capture watch. Optimization of the real starter took ~17 s. */
-export const VITE_CAPTURE_TIMEOUT_MS = 180_000;
-export const VITE_CAPTURE_POLL_MS = 1_000;
+/** How often an open port is checked for having closed. */
+export const PORT_POLL_MS = 1_000;
+
+/**
+ * Reports ports opening and closing.
+ *
+ * Nodepod announces a server that starts and says nothing when one stops, so while a port is open the
+ * runtime is asked about it once a second. Nothing is asked while no port is open.
+ * @param client - The pod to ask.
+ * @param onServerReady - Subscribes to servers that start listening, and returns the unsubscribe function.
+ * @param listener - Told about each port that opens or closes.
+ * @returns A function that ends the subscription and the questions.
+ */
+function watchPorts(
+  client: Pick<NodepodClient, 'port'>,
+  onServerReady: NodepodProviderOptions['onServerReady'],
+  listener: Parameters<SandboxProvider['onPort']>[0],
+): () => void {
+  const openPorts = new Map<number, string>();
+  let timer: ReturnType<typeof setInterval> | undefined;
+
+  const stopAsking = () => {
+    clearInterval(timer);
+    timer = undefined;
+  };
+
+  const reportClosedPorts = () => {
+    for (const [port, url] of [...openPorts]) {
+      if (client.port(port) === null) {
+        openPorts.delete(port);
+        listener(port, 'close', url);
+      }
+    }
+
+    if (openPorts.size === 0) {
+      stopAsking();
+    }
+  };
+
+  const unsubscribe = onServerReady((port, url) => {
+    openPorts.set(port, url);
+    timer ??= setInterval(reportClosedPorts, PORT_POLL_MS);
+    listener(port, 'open', url);
+  });
+
+  return () => {
+    unsubscribe();
+    stopAsking();
+  };
+}
 
 export function createNodepodProvider(client: NodepodClient, options: NodepodProviderOptions): SandboxProvider {
   const { workdir } = options;
   const abs = (relPath: string) => toPodPath(workdir, relPath);
+
+  /** Keeps package-lock.json usable by real npm outside the pod (`honest-lockfile.ts`). */
+  const lockfileGuard = createLockfileGuard(
+    {
+      readFile: (path, encoding) => client.fs.readFile(path, encoding),
+      writeFile: (path, data) => client.fs.writeFile(path, data),
+      rm: (path, rmOptions) => client.fs.rm(path, rmOptions),
+    },
+    abs(NPM_LOCKFILE),
+    (error) => console.warn('[nodepod] could not check package-lock.json after a package-manager command', error),
+  );
 
   /*
    * ---------------------------------------------------------------------------------------------
    * Vite's optimized dependencies, carried across pods — the 17.1 s cold first paint.
    * ---------------------------------------------------------------------------------------------
    */
-  const openViteCache = options.openViteCache ?? openViteCacheStore;
-  const captureTimeoutMs = options.viteCaptureTimeoutMs ?? VITE_CAPTURE_TIMEOUT_MS;
-  const capturePollMs = options.viteCapturePollMs ?? VITE_CAPTURE_POLL_MS;
+  const viteCache = createViteCacheCarrier({
+    fs: viteCacheFsFromStat({
+      readFile: (path) => client.fs.readFile(path),
+      writeFile: (path, data) => client.fs.writeFile(path, data),
+      mkdir: (path, mkdirOptions) => client.fs.mkdir(path, mkdirOptions),
+      readdir: (path) => client.fs.readdir(path),
+      stat: (path) => client.fs.stat(path),
+    }),
+    workdir,
+    openStore: options.openViteCache ?? (() => openViteCacheStore(VITE_CACHE_DATABASES.nodepod)),
+    captureTimeoutMs: options.viteCaptureTimeoutMs,
+    capturePollMs: options.viteCapturePollMs,
+  });
+  const ensureViteCacheRestored = viteCache.ensureRestored;
 
-  /** The pod's fs, in the shape the cache module declares. */
-  const cacheFs: ViteCacheFs = {
-    readFile: (path) => client.fs.readFile(path),
-    writeFile: (path, data) => client.fs.writeFile(path, data),
-    mkdir: (path, opts) => client.fs.mkdir(path, opts),
-    readdir: (path) => client.fs.readdir(path),
-    stat: (path) => client.fs.stat(path),
-  };
+  options.onServerReady(() => viteCache.captureWhenReady());
 
-  const cacheKey = async (): Promise<string | undefined> => {
-    try {
-      return viteCacheKey(await client.fs.readFile(abs('package.json'), 'utf8'));
-    } catch {
-      // No package.json yet — the mount has not happened. Nothing to key on, and nothing to restore.
-      return undefined;
-    }
-  };
-
-  /**
-   * Put a previously optimized dep cache back, at most once per pod.
-   *
-   * 🔴 **The timing is the whole trick, and it is why this is not simply done at boot.** The cache
-   * only helps if it is in place BEFORE Vite starts, and `node_modules` only exists AFTER
-   * `npm install` has run — so there is no single moment at boot when both are true. Instead this is
-   * checked before each command until it fires: the install spawn finds no `node_modules` and does
-   * nothing, and the `npm run dev` that follows finds one and restores. No command sniffing, no
-   * guessing at what the agent is about to run.
-   *
-   * It is skipped when the pod ALREADY has optimized deps — that is a warm pod whose own cache is
-   * newer than ours, and overwriting it would be the `bootRestoredFilesystem` mistake in miniature.
-   */
-  let restoreAttempted = false;
-
-  const ensureViteCacheRestored = async (): Promise<void> => {
-    if (restoreAttempted) {
-      return;
-    }
-
-    try {
-      if (!(await pathExists(cacheFs, abs('node_modules')))) {
-        return;
-      }
-
-      restoreAttempted = true;
-
-      if (await pathExists(cacheFs, abs(VITE_CACHE_SENTINEL))) {
-        return;
-      }
-
-      const key = await cacheKey();
-      const store = key ? await openViteCache() : undefined;
-      const files = key && store ? await store.get(key) : undefined;
-
-      if (files) {
-        await restoreViteCache(cacheFs, workdir, files);
-      }
-    } catch {
-      /*
-       * A cache must never be able to stop a project from starting. Every branch above is an
-       * optimization whose worst case is the behaviour we already had.
-       */
-    }
-  };
-
-  /**
-   * Capture the dep cache once Vite has finished optimizing.
-   *
-   * Watches for the sentinel rather than firing on server-ready: the dev server is up long before
-   * the first request triggers optimization, so capturing then would store a half-written directory.
-   */
-  let captureStarted = false;
-
-  const captureViteCacheWhenReady = () => {
-    if (captureStarted) {
-      return;
-    }
-
-    captureStarted = true;
-
-    void (async () => {
-      const deadline = Date.now() + captureTimeoutMs;
-
-      try {
-        while (Date.now() < deadline) {
-          if (await pathExists(cacheFs, abs(VITE_CACHE_SENTINEL))) {
-            const key = await cacheKey();
-            const store = key ? await openViteCache() : undefined;
-
-            if (!store || !key) {
-              return;
-            }
-
-            const files = await captureViteCache(cacheFs, workdir);
-
-            if (files && totalBytes(files) <= VITE_CACHE_MAX_BYTES) {
-              await store.put(key, files);
-            }
-
-            return;
-          }
-
-          await new Promise((resolve) => setTimeout(resolve, capturePollMs));
-        }
-      } catch {
-        // As above: no speed-up next time is the whole cost.
-      }
-    })();
-  };
-
-  options.onServerReady(() => captureViteCacheWhenReady());
+  /** Ends each live `onPort` subscription, so none outlives the pod. */
+  const portWatches = new Set<() => void>();
 
   const fs: SandboxFileSystem = {
     readFile: ((path: string, encoding?: BufferEncoding | null) =>
@@ -826,8 +789,8 @@ export function createNodepodProvider(client: NodepodClient, options: NodepodPro
 
     /*
      * Always false. Nodepod's VFS starts empty on every page load — the snapshot cache restores
-     * `node_modules`, never the user's source — so the client-held working copy IS the project and
-     * restoring it is the only way to have one. Answering true here would make a mount skip the
+     * `node_modules`, never the user's source — so the project is whatever the mount writes in from
+     * its folder (§4.5.4d), and that write is the only way to have one. Answering true here would make a mount skip the
      * restore and silently lose the user's work.
      */
     bootRestoredFilesystem: false,
@@ -865,7 +828,7 @@ export function createNodepodProvider(client: NodepodClient, options: NodepodPro
 
     async spawn(command: string, args: string[] = [], spawnOptions: SandboxSpawnOptions = {}) {
       if (command === NODEPOD_SHELL_COMMAND) {
-        return createShellProcess(client, workdir, spawnOptions.terminal, ensureViteCacheRestored);
+        return createShellProcess(client, workdir, spawnOptions.terminal, ensureViteCacheRestored, lockfileGuard);
       }
 
       await ensureViteCacheRestored();
@@ -874,9 +837,18 @@ export function createNodepodProvider(client: NodepodClient, options: NodepodPro
         ? Object.fromEntries(Object.entries(spawnOptions.env).map(([k, v]) => [k, String(v)]))
         : undefined;
 
-      return adaptProcess(
+      const finishLockfileCheck = await lockfileGuard.beforeCommand([command, ...args].join(' '));
+      const sandboxProcess = adaptProcess(
         await client.spawn(command, args, { cwd: spawnOptions.cwd ? abs(spawnOptions.cwd) : workdir, env }),
       );
+
+      return {
+        ...sandboxProcess,
+        exit: sandboxProcess.exit.then(async (exitCode) => {
+          await finishLockfileCheck();
+          return exitCode;
+        }),
+      };
     },
 
     /**
@@ -1075,10 +1047,19 @@ export function createNodepodProvider(client: NodepodClient, options: NodepodPro
     onServerReady: options.onServerReady,
 
     onPort(listener) {
-      // Nodepod reports readiness only; a close event has no source, so never invent one.
-      return options.onServerReady((port, url) => listener(port, 'open', url));
+      const stopWatching = watchPorts(client, options.onServerReady, listener);
+      portWatches.add(stopWatching);
+
+      return () => {
+        portWatches.delete(stopWatching);
+        stopWatching();
+      };
     },
 
-    teardown: () => client.teardown(),
+    teardown() {
+      portWatches.forEach((stopWatching) => stopWatching());
+      portWatches.clear();
+      client.teardown();
+    },
   };
 }

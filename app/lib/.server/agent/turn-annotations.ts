@@ -1,12 +1,9 @@
 /**
  * The message annotations a finished generation carries — `usage`, `agentMeta`, `agentWorkspace`,
- * `credits` — built ONCE, for both writers (`_specs/managed-agents-engine_plan.md` T10).
+ * `credits` — built in one place for both engines (`_specs/managed-agents-engine_plan.md` T10).
  *
- * The route (`api.agent.ts`) writes them onto the stream, and the client persists them with the
- * message. The managed engine ALSO writes the turn's transcript server-side (a managed turn can finish
- * with no browser listening), and that record must carry the same annotations or a reopened chat would
- * render a turn with no outcome, no activity list and no charge. Two hand-built copies would drift — so
- * both build them here. Pure.
+ * The route (`api.agent.ts`) writes them onto the stream and the client saves them with the message, in the
+ * project's folder. A reopened chat reads its outcome, its activity list and its charge from them. Pure.
  */
 import type { CreationPhaseId } from '~/lib/agent/creation-plan';
 import { describeTurnOutcome, type TurnOutcomeFacts } from '~/lib/agent/turn-outcome';

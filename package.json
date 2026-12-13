@@ -64,7 +64,6 @@
     "@ai-sdk/ui-utils": "^1.2.11",
     "@anthropic-ai/sdk": "0.131.0",
     "@aws-sdk/client-s3": "^3.1085.0",
-    "@babylonjs-toolkit/nodepod": "1.9.18-btk.7",
     "@codemirror/autocomplete": "^6.18.3",
     "@codemirror/commands": "^6.7.1",
     "@codemirror/lang-cpp": "^6.0.2",
@@ -82,6 +81,7 @@
     "@codemirror/state": "^6.4.1",
     "@codemirror/view": "^6.35.0",
     "@codesandbox/sdk": "^2.4.2",
+    "@codewrx/nodepod-workspace": "1.9.18-btk.21",
     "@headlessui/react": "^2.2.0",
     "@heroicons/react": "^2.2.0",
     "@iconify-json/svg-spinners": "^1.2.1",
@@ -225,10 +225,5 @@
   "resolutions": {
     "@typescript-eslint/utils": "^8.0.0-alpha.30"
   },
-  "packageManager": "pnpm@9.14.4",
-  "pnpm": {
-    "patchedDependencies": {
-      "@babylonjs-toolkit/nodepod@1.9.18-btk.7": "patches/@babylonjs-toolkit__nodepod@1.9.18-btk.7.patch"
-    }
-  }
+  "packageManager": "pnpm@9.14.4"
 }

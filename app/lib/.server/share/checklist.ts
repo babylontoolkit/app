@@ -23,10 +23,11 @@
  * blocked, per §4.8).
  *
  * Pure and exhaustively tested, because it is the last thing standing between a user's API key and a
- * public URL, and because it must run identically on the pre-share preview and on the publish itself.
+ * public URL, and it reads the finished build: the project's source never comes to the server.
  */
 import { toProjectRelativePath } from '~/lib/common/sandbox-paths';
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
+import { isSecretPath } from '~/lib/git/paths';
 import type { ChecklistFinding } from '~/types/share';
 
 /*
@@ -42,15 +43,6 @@ export interface ChecklistResult {
   /** Network-capable game → the share launches with `?solo=true` (§4.8). Not a finding; a fix. */
   soloLaunchRequired: boolean;
 }
-
-/**
- * Files that must NEVER reach a public build, whatever else is true.
- *
- * Matched on the path, not the contents, because the contents are exactly what we must not have to
- * reason about. `.env.example` is deliberately allowed through — it is the template's documentation
- * of which keys exist, carries placeholders rather than values, and is committed upstream.
- */
-const SECRET_FILES = [/(^|\/)\.env$/, /(^|\/)\.env\.local$/, /(^|\/)\.env\.[^/]*local$/, /(^|\/)\.npmrc$/];
 
 /** A `.mcp.json` may legitimately carry keys inline instead of via `.env` (§4.14). */
 const MCP_CONFIG = /(^|\/)\.mcp\.json$/;
@@ -68,8 +60,9 @@ const SECRET_VALUE = /\b(sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9]{32,}|ghp_[A-Za
 /** The service-role key is the one Supabase key that must never ship — it bypasses RLS entirely. */
 const SERVICE_ROLE = /"?role"?\s*:\s*"?service_role|SUPABASE_SERVICE_ROLE/;
 
-const DEBUG_KEYS_ON = /enableDebugKeys\s*[:=]\s*true/;
-const DEBUG_OVERLAY_ON = /(showDebugLayer|showRenderStats|showPhysicsViewer|showCollisionViewer)\s*[:=]\s*true/;
+/** A finished build is minified, which writes `true` as `!0`. */
+const DEBUG_KEYS_ON = /enableDebugKeys\s*[:=]\s*(?:true|!0)/;
+const DEBUG_OVERLAY_ON = /(showDebugLayer|showRenderStats|showPhysicsViewer|showCollisionViewer)\s*[:=]\s*(?:true|!0)/;
 
 /** Network-capable games must launch solo when shared, or they hang waiting for a peer (§4.8). */
 const NETWORK_CAPABLE = /\b(Colyseus|NetworkManager|createRoom|joinOrCreate|multiplayer\s*[:=]\s*true)\b/;
@@ -81,8 +74,12 @@ const NETWORK_CAPABLE = /\b(Colyseus|NetworkManager|createRoom|joinOrCreate|mult
 export const LOCALHOST_URL_WARNING =
   "Your game loads a scene from a local development server (http://localhost…), which a published game cannot reach. Upload the exported scene folder to your own hosting (for example an S3 bucket, a CDN or FTP) and point the game's sceneUrl at that address before publishing.";
 
-/** A published game runs on strangers' machines — a local dev-server URL points at THEIR computer, not the author's (§4.8). */
-const LOCALHOST_URL = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?\//i;
+/**
+ * A published game runs on strangers' machines — a local dev-server URL points at THEIR computer, not the author's (§4.8).
+ * It has a port or a path. The engine's own `http://localhost/`, a base for resolving addresses, has neither, and it is
+ * in every build.
+ */
+const LOCALHOST_URL = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+\/|\/[\w.%~-])/i;
 
 function textFiles(files: SerializedFileMap): Array<[string, string]> {
   const out: Array<[string, string]> = [];
@@ -110,13 +107,10 @@ function relative(path: string): string {
 }
 
 /**
- * Run the checklist over a project's source.
+ * Run the checklist over the finished build, the only thing a publish sends (SPEC §4.8).
  *
- * Note this scans the SOURCE, not the built `dist/`. That is deliberate: a bundler inlines
- * `import.meta.env.VITE_*` values into the output, so by the time you are looking at `dist/` a leaked
- * key is a base64-ish string in a minified chunk and is genuinely hard to find. The source is where
- * secrets are still recognisable. (`publishBuild` independently refuses to upload a secret-shaped
- * path, so the two checks are belt and braces — see `share/publish.ts`.)
+ * `publishBuild` independently refuses to upload a secret-shaped path, so a secret file is stopped twice
+ * (see `share/publish.ts`).
  */
 export function runPublishingChecklist(files: SerializedFileMap): ChecklistResult {
   const findings: ChecklistFinding[] = [];
@@ -125,7 +119,7 @@ export function runPublishingChecklist(files: SerializedFileMap): ChecklistResul
   for (const [rawPath, content] of textFiles(files)) {
     const path = relative(rawPath);
 
-    if (SECRET_FILES.some((rule) => rule.test(path))) {
+    if (isSecretPath(path)) {
       findings.push({
         level: 'blocking',
         code: 'secret-file',

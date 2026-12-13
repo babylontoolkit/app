@@ -7,11 +7,6 @@ settings:
 overrides:
   '@typescript-eslint/utils': ^8.0.0-alpha.30
 
-patchedDependencies:
-  '@babylonjs-toolkit/nodepod@1.9.18-btk.7':
-    hash: ohptq4xkmohfra7trexnvptscy
-    path: patches/@babylonjs-toolkit__nodepod@1.9.18-btk.7.patch
-
 importers:
 
   .:
@@ -55,9 +50,6 @@ importers:
       '@aws-sdk/client-s3':
         specifier: ^3.1085.0
         version: 3.1085.0
-      '@babylonjs-toolkit/nodepod':
-        specifier: 1.9.18-btk.7
-        version: 1.9.18-btk.7(patch_hash=ohptq4xkmohfra7trexnvptscy)(@xterm/addon-fit@0.10.0(@xterm/xterm@5.5.0))(@xterm/xterm@5.5.0)(vite@5.4.19(@types/node@24.1.0)(sass-embedded@1.89.2))
       '@codemirror/autocomplete':
         specifier: ^6.18.3
         version: 6.18.6
@@ -109,6 +101,9 @@ importers:
       '@codesandbox/sdk':
         specifier: ^2.4.2
         version: 2.4.2(@hey-api/openapi-ts@0.99.0(typescript@5.8.3))(@xterm/xterm@5.5.0)(ink@7.1.1(@types/react@18.3.23)(bufferutil@4.1.0)(react@18.3.1))
+      '@codewrx/nodepod-workspace':
+        specifier: 1.9.18-btk.21
+        version: 1.9.18-btk.21(@xterm/addon-fit@0.10.0(@xterm/xterm@5.5.0))(@xterm/xterm@5.5.0)(vite@5.4.19(@types/node@24.1.0)(sass-embedded@1.89.2))
       '@headlessui/react':
         specifier: ^2.2.0
         version: 2.2.4(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -1080,30 +1075,6 @@ packages:
     resolution: {integrity: sha512-x0LvFTekgSX+83TI28Y9wYPUfzrnl2aT5+5QLnO6v7mSJYtEEevuDRN0F0uSHRk1G1IWZC43o00Y0xDDrpBGPQ==}
     engines: {node: '>=6.9.0'}
 
-  '@babylonjs-toolkit/nodepod@1.9.18-btk.7':
-    resolution: {integrity: sha512-DOJHMQDxqH6OCJ0uNpJ8GbqNlaTx5hqpW5oKoII74giPQGgTc0Jcdb7t3BgU34aIwxgvmsPjseNtV1BVZTJ9eg==}
-    engines: {node: '>=20.0.0', pnpm: '>=9.0.0'}
-    peerDependencies:
-      '@xterm/addon-fit': ^0.11.0
-      '@xterm/addon-serialize': ^0.14.0
-      '@xterm/addon-webgl': ^0.19.0
-      '@xterm/xterm': ^6.0.0
-      next: ^13.0.0 || ^14.0.0 || ^15.0.0 || ^16.0.0
-      vite: ^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0
-    peerDependenciesMeta:
-      '@xterm/addon-fit':
-        optional: true
-      '@xterm/addon-serialize':
-        optional: true
-      '@xterm/addon-webgl':
-        optional: true
-      '@xterm/xterm':
-        optional: true
-      next:
-        optional: true
-      vite:
-        optional: true
-
   '@blitz/eslint-plugin@0.1.0':
     resolution: {integrity: sha512-mGEAFWCI5AQ4nrePhjp2WzvRen+UWR+SF4MvH70icIBClR08Gm3dT9MRa2jszOpfY00NyIYfm7/1CFZ37GvW4g==}
     engines: {node: ^18.0.0 || ^20.0.0}
@@ -1214,6 +1185,30 @@ packages:
   '@codesandbox/sdk@2.4.2':
     resolution: {integrity: sha512-pwz/+xNPLiCEvIYLxk2VJwiAFuy28V3J6FuO+xIB5U3AV/EylHlm77Lsi/WNYeXoSljIlaLLU7IemAjw3ojNfg==}
     hasBin: true
+
+  '@codewrx/nodepod-workspace@1.9.18-btk.21':
+    resolution: {integrity: sha512-rjHj9j3mxa5fH1Mb83nUSYPq8yAzHFzHB6uyad9L3CqUa3rIH94mKGtQIrwJ2WfIoiw46j+KI14/2BJi4iGmLw==}
+    engines: {node: '>=20.0.0', pnpm: '>=9.0.0'}
+    peerDependencies:
+      '@xterm/addon-fit': ^0.11.0
+      '@xterm/addon-serialize': ^0.14.0
+      '@xterm/addon-webgl': ^0.19.0
+      '@xterm/xterm': ^6.0.0
+      next: ^13.0.0 || ^14.0.0 || ^15.0.0 || ^16.0.0
+      vite: ^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0
+    peerDependenciesMeta:
+      '@xterm/addon-fit':
+        optional: true
+      '@xterm/addon-serialize':
+        optional: true
+      '@xterm/addon-webgl':
+        optional: true
+      '@xterm/xterm':
+        optional: true
+      next:
+        optional: true
+      vite:
+        optional: true
 
   '@colors/colors@1.5.0':
     resolution: {integrity: sha512-ooWCrlZP11i8GImSjTHYHLkvFDP48nS4+204nGb1RiX/WXYHmJA2III9/e2DWVabCESdW7hBAEzHRqUn9OUVvQ==}
@@ -10419,22 +10414,6 @@ snapshots:
       '@babel/helper-string-parser': 7.27.1
       '@babel/helper-validator-identifier': 7.27.1
 
-  '@babylonjs-toolkit/nodepod@1.9.18-btk.7(patch_hash=ohptq4xkmohfra7trexnvptscy)(@xterm/addon-fit@0.10.0(@xterm/xterm@5.5.0))(@xterm/xterm@5.5.0)(vite@5.4.19(@types/node@24.1.0)(sass-embedded@1.89.2))':
-    dependencies:
-      '@noble/hashes': 1.8.0
-      acorn: 8.15.0
-      acorn-jsx: 5.3.2(acorn@8.15.0)
-      brotli: 1.3.3
-      brotli-wasm: 3.0.1
-      comlink: 4.4.2
-      pako: 2.2.0
-      resolve.exports: 2.0.3
-      set-cookie-parser: 3.1.2
-    optionalDependencies:
-      '@xterm/addon-fit': 0.10.0(@xterm/xterm@5.5.0)
-      '@xterm/xterm': 5.5.0
-      vite: 5.4.19(@types/node@24.1.0)(sass-embedded@1.89.2)
-
   '@blitz/eslint-plugin@0.1.0(jiti@2.7.0)(prettier@3.6.2)(typescript@5.8.3)':
     dependencies:
       '@stylistic/eslint-plugin-ts': 2.13.0(eslint@9.31.0(jiti@2.7.0))(typescript@5.8.3)
@@ -10645,6 +10624,22 @@ snapshots:
       - '@xterm/xterm'
       - ink
       - supports-color
+
+  '@codewrx/nodepod-workspace@1.9.18-btk.21(@xterm/addon-fit@0.10.0(@xterm/xterm@5.5.0))(@xterm/xterm@5.5.0)(vite@5.4.19(@types/node@24.1.0)(sass-embedded@1.89.2))':
+    dependencies:
+      '@noble/hashes': 1.8.0
+      acorn: 8.15.0
+      acorn-jsx: 5.3.2(acorn@8.15.0)
+      brotli: 1.3.3
+      brotli-wasm: 3.0.1
+      comlink: 4.4.2
+      pako: 2.2.0
+      resolve.exports: 2.0.3
+      set-cookie-parser: 3.1.2
+    optionalDependencies:
+      '@xterm/addon-fit': 0.10.0(@xterm/xterm@5.5.0)
+      '@xterm/xterm': 5.5.0
+      vite: 5.4.19(@types/node@24.1.0)(sass-embedded@1.89.2)
 
   '@colors/colors@1.5.0':
     optional: true

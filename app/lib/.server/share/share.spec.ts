@@ -2,14 +2,12 @@
  * Share / publish / remix (SPEC §4.8, §5).
  *
  * These test the parts that are pure and load-bearing, because publishing is the one irreversible
- * action a user can take and the one place a private key becomes a public URL. The three failure modes
+ * action a user can take and the one place a private key becomes a public URL. The two failure modes
  * under test all fail SILENTLY in the wrong direction:
  *
  * - the checklist waving a SECRET through → a key on a public CDN forever;
  * - a build path escaping its prefix → one game's publish overwriting another's, or reading a private
- *   snapshot back out of storage;
- * - a remix carrying ownership / a repo link / a share id → a project that belongs to, or can push to,
- *   or claims the public URL of, the wrong person.
+ *   snapshot back out of storage.
  */
 import { describe, expect, it } from 'vitest';
 import { runPublishingChecklist } from './checklist';
@@ -22,10 +20,8 @@ import {
   resolvePlayRequest,
 } from './serve';
 import { renderPlayWrapper } from './wrapper';
-import { deriveRemix } from './remix';
 import { SANDBOX_ROOTS } from '~/lib/common/sandbox-paths';
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
-import type { Project } from '~/lib/.server/projects/types';
 
 const file = (content: string, isBinary = false): SerializedFileMap[string] => ({ type: 'file', content, isBinary });
 
@@ -36,6 +32,14 @@ describe('the publishing checklist', () => {
     expect(result.ok).toBe(false);
     expect(result.findings[0].level).toBe('blocking');
     expect(result.findings[0].code).toBe('secret-file');
+  });
+
+  it.each(['.env.production', 'config/.env.staging', '.env.local', '.npmrc'])('BLOCKS the secret file %s', (path) => {
+    const result = runPublishingChecklist({ [path]: file('KIE_API_KEY=sk-live-abcdef') });
+
+    expect(result.ok).toBe(false);
+    expect(result.findings[0].code).toBe('secret-file');
+    expect(() => buildObjectKey('abc123', path)).toThrow(UnsafeBuildPathError);
   });
 
   it('BLOCKS an Anthropic-shaped key pasted into source', () => {
@@ -81,6 +85,14 @@ describe('the publishing checklist', () => {
     expect(result.ok).toBe(true);
     expect(result.findings[0].level).toBe('warning');
     expect(result.findings[0].code).toBe('debug-keys');
+  });
+
+  it('finds debug tools in a minified build, where `true` is written as `!0`', () => {
+    const result = runPublishingChecklist({
+      'assets/index.js': file('a.enableDebugKeys=!0;b={showRenderStats:!0}'),
+    });
+
+    expect(result.findings.map(({ code }) => code)).toEqual(['debug-keys', 'debug-overlay']);
   });
 
   it('flags a network-capable game for solo launch rather than blocking it', () => {
@@ -136,6 +148,15 @@ describe('localhost-url warning', () => {
     });
 
     expect(result.findings.filter((f) => f.code === 'localhost-url')).toHaveLength(1);
+  });
+
+  it("the engine's own `http://localhost/` is not a scene, a port or a path is", () => {
+    const codesOf = (content: string) =>
+      runPublishingChecklist({ 'assets/babylon.js': file(content) }).findings.map(({ code }) => code);
+
+    expect(codesOf('new URL(String(e),t?.href??"http://localhost/").href')).toEqual([]);
+    expect(codesOf('sceneUrl="http://localhost:8888/"')).toEqual(['localhost-url']);
+    expect(codesOf('sceneUrl="http://localhost/scenes/"')).toEqual(['localhost-url']);
   });
 
   it('result.ok stays true with only the warning', () => {
@@ -238,6 +259,8 @@ describe('build object keys — the path-traversal wall', () => {
     ['a//b', 'empty segment'],
     ['', 'empty path'],
     ['.env', 'never-publish secret'],
+    ['.env.production', 'never-publish secret, production values'],
+    ['dist/.env.production', 'never-publish secret inside the build'],
     ['sub/.git/config', 'git internals'],
   ])('REJECTS %s (%s)', (badPath) => {
     /*
@@ -278,8 +301,9 @@ describe('share origin isolation (§5)', () => {
     expect(isPlayServableInProduction({ cloudflare: { env: { NODE_ENV: 'development' } } })).toBe(true);
   });
 
-  it('REFUSES to serve in production when SHARE_DOMAIN is unset (fail closed)', () => {
-    expect(isPlayServableInProduction({ cloudflare: { env: { NODE_ENV: 'production' } } })).toBe(false);
+  it('REFUSES to serve in production when the app sits on the share domain (fail closed)', () => {
+    const env = { NODE_ENV: 'production', APP_URL: 'https://play.codewrx.app', SHARE_DOMAIN: 'codewrx.app' };
+    expect(isPlayServableInProduction({ cloudflare: { env } })).toBe(false);
   });
 
   it('serves in production once SHARE_DOMAIN names a separate domain', () => {
@@ -340,11 +364,12 @@ describe('the play wrapper iframe src (T17b)', () => {
     title: 'Kart Racer',
     solo: false,
     gameBase: '/app/abc123def456',
-    appOrigin: '',
+    canRemix: true,
+    appOrigin: 'http://localhost:5173',
   };
 
   /** Deployed: the project owns its whole vanity origin, so the game is at that origin's ROOT. */
-  const onVanityHost = { ...input, gameBase: '', appOrigin: 'https://app.codewrx.ai' };
+  const onVanityHost = { ...input, gameBase: '', appOrigin: 'https://codewrx.ai' };
 
   it('loads the DIRECTORY URL with ?embed=1 — same-origin (local dev)', () => {
     expect(renderPlayWrapper(input)).toContain('src="/app/abc123def456/?embed=1&__nodepod=host"');
@@ -365,19 +390,24 @@ describe('the play wrapper iframe src (T17b)', () => {
   });
 
   /*
-   * 🔴 The Remix link must be ABSOLUTE to the app, and only on a vanity host does that matter.
-   * `/remix/<id>` there resolves to the PROJECT's origin — our app answers (the wildcard points at
-   * it) but the session cookie does not, because it is host-only and set on the app origin. The
-   * visitor would arrive logged out of an account they are signed into, on the one link §4.8's growth
-   * loop depends on.
+   * 🔴 The badge must be ABSOLUTE to the app. On a vanity host `/remix/<id>` resolves to the GAME's origin:
+   * our app answers there (the wildcard points at it) but the session cookie does not, because it is set on
+   * the app origin only. The visitor would arrive logged out of an account they are signed into.
    */
-  it('sends Remix back to the app origin from a vanity host', () => {
-    expect(renderPlayWrapper(onVanityHost)).toContain('href="https://app.codewrx.ai/remix/abc123def456"');
+  it('sends the Remix badge to the app origin, in a new window', () => {
+    for (const variant of [input, onVanityHost]) {
+      expect(renderPlayWrapper(variant)).toContain(
+        `<a href="${variant.appOrigin}/remix/abc123def456" target="_blank" rel="noopener">Remix with codewrx.ai</a>`,
+      );
+    }
   });
 
-  /* CONTROL: served by the app itself, the relative link is already correct and must stay relative. */
-  it('keeps the Remix link relative when the app serves the wrapper', () => {
-    expect(renderPlayWrapper(input)).toContain('href="/remix/abc123def456"');
+  it('shows the Made with badge, and only that, on a game without a repository', () => {
+    const html = renderPlayWrapper({ ...onVanityHost, canRemix: false });
+
+    expect(html).toContain('<a href="https://codewrx.ai/" target="_blank" rel="noopener">Made with codewrx.ai</a>');
+    expect(html).not.toContain('/remix/');
+    expect(renderPlayWrapper(onVanityHost)).not.toContain('Made with');
   });
 
   /*
@@ -398,7 +428,7 @@ describe('the play wrapper iframe src (T17b)', () => {
    * iframes from a pod preview, so its recovery rule adopts any unattributed frame into whatever pod
    * is live — serving the BUILDER's dev server in place of the game. Every asset still returns 200, so
    * it reads as a working publish and shows a blank page (found live 2026-08-01; fixed in our Nodepod
-   * fork as rule 1b, `@babylonjs-toolkit/nodepod@1.9.18-btk.2`).
+   * fork as rule 1b, `@codewrx/nodepod-workspace@1.9.18-btk.2`).
    *
    * Asserted on EVERY variant above rather than once: the bug is in the URL the browser actually
    * requests, so a marker that survives the plain case and is dropped when `solo` is set (a string
@@ -453,95 +483,5 @@ describe('content types', () => {
 
   it('falls back to a byte stream for the unknown', () => {
     expect(contentTypeFor('weird.xyz')).toBe('application/octet-stream');
-  });
-});
-
-describe('remix — what travels and what must not', () => {
-  const source: Project = {
-    id: 'prj_source',
-    userId: 'owner_A',
-    name: 'Kart Racer',
-    templateId: 'gm_racing_v1',
-    shareId: 'sharedaaaaaa',
-    shareTitle: 'My Kart Racer',
-    sharedAt: '2026-07-14T00:00:00.000Z',
-    galleryStatus: 'approved',
-    remixSeedAt: '2026-07-14T00:00:00.000Z',
-
-    /*
-     * A COMPLETE link (§4.5.4b): provider + repo + branch always travel together, and the database
-     * refuses a half-set one. The fixture used to omit `provider`, which made it an impossible project
-     * — and quietly made any assertion about `remix.provider` pass for the wrong reason.
-     */
-    provider: 'github',
-    linkedRepo: 'ownerA/kart',
-    linkedBranch: 'main',
-    autoPush: true,
-    lastSyncedCommitSha: 'deadbeef',
-    githubInstallationRef: 'inst_1',
-    gameBackendRef: 'backend_1',
-    createdAt: '2026-07-01T00:00:00.000Z',
-    updatedAt: '2026-07-10T00:00:00.000Z',
-  };
-
-  it('copies the files by giving the new project the source template and remix provenance', () => {
-    const remix = deriveRemix(source, { newOwnerId: 'visitor_B' });
-
-    expect(remix.userId).toBe('visitor_B');
-    expect(remix.templateId).toBe('gm_racing_v1');
-    expect(remix.remixedFrom).toBe('prj_source');
-  });
-
-  it('does NOT carry ownership, the share id, gallery state, or the GitHub link', () => {
-    const remix = deriveRemix(source, { newOwnerId: 'visitor_B' });
-
-    expect(remix.userId).not.toBe('owner_A');
-    expect(remix.shareId).toBeUndefined();
-    expect(remix.sharedAt).toBeUndefined();
-    expect(remix.galleryStatus).toBe('none');
-    expect(remix.provider).toBeUndefined();
-    expect(remix.linkedRepo).toBeUndefined();
-    expect(remix.linkedBranch).toBeUndefined();
-    expect(remix.lastSyncedCommitSha).toBeUndefined();
-    expect(remix.githubInstallationRef).toBeUndefined();
-    expect(remix.gameBackendRef).toBeUndefined();
-
-    /*
-     * The clone must not be handed the SOURCE's seed pointer. `api.remix` deposits the clone its own
-     * copy under its own project id immediately after this — a shared pointer would mean unpublishing
-     * the original (which deletes its seed) silently empties every remix of it.
-     */
-    expect(remix.remixSeedAt).toBeUndefined();
-  });
-
-  /**
-   * 🔴 A remix is born UNLINKED (§4.5.4b), and the link is a TUPLE — `provider`, `linkedRepo`,
-   * `linkedBranch` are all-or-nothing (migration 0006 enforces it).
-   *
-   * Asserting the fields one at a time is how two thirds of an invariant ships: the test above names
-   * the fields that existed when it was written, and `provider` was added later. This asserts the
-   * PROPERTY instead, so a field added to the link tomorrow has to be reset or explained.
-   *
-   * What is at stake is not tidiness. A remix that inherited the link points at the ORIGINAL author's
-   * repository — so the remixer's first auto-push would commit a stranger's edits into the only
-   * permanent copy of someone else's game.
-   */
-  it('is born UNLINKED — no part of the source’s link survives, and the link is all-or-nothing', () => {
-    const remix = deriveRemix(source, { newOwnerId: 'visitor_B' });
-    const linkFields = [remix.provider, remix.linkedRepo, remix.linkedBranch];
-
-    expect(linkFields.every((field) => field === undefined)).toBe(true);
-
-    // And the fixture really was linked — otherwise the assertion above proves nothing.
-    expect([source.provider, source.linkedRepo, source.linkedBranch].every((field) => field !== undefined)).toBe(true);
-  });
-
-  it('names a stranger remix "(remix)" and a self-remix "(copy)"', () => {
-    expect(deriveRemix(source, { newOwnerId: 'B' }).name).toBe('Kart Racer (remix)');
-    expect(deriveRemix(source, { newOwnerId: 'owner_A', isSelfRemix: true }).name).toBe('Kart Racer (copy)');
-  });
-
-  it('honours an explicit name override', () => {
-    expect(deriveRemix(source, { newOwnerId: 'B', name: 'My Version' }).name).toBe('My Version');
   });
 });

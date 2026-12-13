@@ -36,12 +36,12 @@ sleep, wake, read it back.
 Wake is a **re-materialisation**, not a resume:
 
 1. container boots from our image (1–3s cold start, `node_modules` already inside)
-2. we write the project's source from the working copy / repo
+2. the browser writes the project's source from its folder on the user's disk (SPEC §4.5.4d)
 3. we start the dev server
 
 This is almost exactly what the WebContainer path does today — with the crucial difference that
-`npm install` is replaced by "already in the image". It also means §4.5.4c's working copy stops being a
-crash-recovery nicety and becomes **load-bearing infrastructure**: it is the thing a wake restores from.
+`npm install` is replaced by "already in the image". The folder on the user's computer is
+what a wake restores from, so a wake needs the user's browser to be open. The server has no copy.
 
 Snapshots are "coming soon" per the docs. If they land, this section gets simpler.
 
@@ -179,9 +179,8 @@ Also billed: Workers requests, Durable Objects (one per sandbox), optional Worke
   and is baked into prompts and opaque-file rules. **Check every `/home/project` literal before assuming.**
 - **A wake hook is required.** Something must notice "fresh container" and re-materialise. `exists()` on a
   sentinel is the cheap check — the same shape as `waitForMountVisible`'s sentinels (§4.4b).
-- The working copy becomes load-bearing. Its size gate (`DEFAULT_CLIENT_WORKING_COPY_MAX_MB`) currently
-  decides whether we hold a *recovery* copy; it would then decide whether a project can be **woken at all**.
-  That is a much bigger promise and the number needs re-deriving.
+- A wake uploads the whole project from the user's browser. A large project makes that the slow step, and
+  it needs measuring.
 - Binary bytes: base64 over the wire in both directions. `spec/binary-files.md`'s byte-identity contract
   must be re-proven end to end — a `havok.wasm` round trip is the test.
 - Egress: every preview asset load is billed egress. A Babylon project serves big textures and `.wasm`.

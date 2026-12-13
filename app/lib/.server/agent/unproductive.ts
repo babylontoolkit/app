@@ -265,7 +265,7 @@ export function rescuePromptFor(input: Pick<UnproductiveTurnInput, 'textChars' |
  *
  * ⚠️ The false-positive direction here is REFUNDING A GENERATION THAT DID BUILD — the opposite of the
  * rescue's, whose worst case is one cheap extra pass. Hence `emittedAction` is tracked as a sticky flag
- * over the raw stream rather than sniffed from the length-capped recovery buffer.
+ * over the raw stream rather than sniffed from the length-capped text buffer.
  *
  * ## 🔴 `attemptedBuild` — why "this turn owed files" is not enough on its own
  *

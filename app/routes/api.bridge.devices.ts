@@ -1,7 +1,8 @@
 /**
  * The signed-in user's paired Unity Bridge devices (SPEC §4.17, D7, D55).
  *
- *   GET  /api/bridge/devices                              → {devices:[{id,name,os,online,lastSeenAt,hello,allowScripts}]}
+ *   GET  /api/bridge/devices                              → {devices:[{id,name,os,online,lastSeenAt,hello,allowScripts}],
+ *                                                            state, deviceId?, productionOrigin}
  *   POST /api/bridge/devices {action:'invite'}            → {code:'XXXX-XXXX', expiresAt}
  *   POST /api/bridge/devices {action:'revoke', deviceId}  → {ok:true}
  *   POST /api/bridge/devices {action:'allowScripts', deviceId, value:boolean} → {device:{id,allowScripts}}
@@ -13,14 +14,19 @@
  * it, and every dispatch to that device carries it. A non-boolean `value` is a 400 — never coerced, since
  * `"false"` is truthy.
  *
+ * The GET also carries the device rule's pick (`pickBridgeDevice`, the rule the agent turn and the project
+ * status route use): `state` is `unpaired` | `offline` | `online` and `deviceId` names the picked device, so
+ * the App Builder's creation gate (validate-desktop-client-bridge T5) reads presence without re-deriving it,
+ * and `productionOrigin` lets the bridge dialog build its install command before any project exists.
+ *
  * Behind a verified session. Revoked devices are omitted. A device that is not the caller's is a 404,
  * never a 403 (a 403 confirms the id exists).
  */
 import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from '@remix-run/cloudflare';
-import { BRIDGE_DISABLED_BODY, isBridgeEnabled } from '~/lib/.server/bridge/auth';
+import { BRIDGE_DISABLED_BODY, bridgeProductionOrigin, isBridgeEnabled } from '~/lib/.server/bridge/auth';
 import { createInstallCode } from '~/lib/.server/bridge/pairing';
 import { deviceHello, dropDevice, isDevicePresent } from '~/lib/.server/bridge/relay';
-import { settleDropped } from '~/lib/.server/bridge/service';
+import { pickBridgeDevice, settleDropped } from '~/lib/.server/bridge/service';
 import { getBridgeStore, isScriptsAllowed } from '~/lib/.server/bridge/store';
 import { errorResponse } from '~/lib/.server/http';
 import { NotFoundError } from '~/lib/.server/projects/ownership';
@@ -49,7 +55,17 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
         allowScripts: isScriptsAllowed(row),
       }));
 
-    return json({ devices }, { headers: NO_STORE });
+    const picked = pickBridgeDevice(rows, user.id);
+
+    return json(
+      {
+        devices,
+        state: picked.state === 'none' ? 'unpaired' : picked.state,
+        deviceId: picked.state === 'none' ? undefined : picked.device.id,
+        productionOrigin: bridgeProductionOrigin(context),
+      },
+      { headers: NO_STORE },
+    );
   } catch (error) {
     return errorResponse(error);
   }

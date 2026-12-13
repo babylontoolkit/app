@@ -9,47 +9,78 @@
  * per-user registry handed back whichever VM the user happened to have — i.e. they wrote the imported
  * repo straight into another project's filesystem (the cross-project adoption defect T2 removed). So
  * the fix is not to restore that behaviour; it is to give an import the same shape a creation now has:
- * **register the project FIRST, boot the sandbox for it, and only then write bytes.**
+ * **register the project FIRST, give it its folder, boot the sandbox for it, and only then write bytes.**
  *
- * 🔴 **EVERY IMPORT REGISTERS A PROJECT, ON BOTH RUNTIMES — because every import provisions a
- * workspace, and the platform pays for that either way (owner, 2026-07-31, §4.4a/§4.6).**
+ * 🔴 **EVERY IMPORT REGISTERS A PROJECT, ON EVERY RUNTIME, AND NONE IS CHARGED (owner, 2026-12-12).**
  *
- * This module used to skip registration entirely when `!SANDBOX_REQUIRES_PROJECT`, and its header said
- * so deliberately: *"WebContainer is deliberately untouched… adding a server round trip to the
- * incumbent's import path would be a behaviour change nobody asked for."* That reasoning was about
- * RUNTIME NEED — a tab-local WebContainer boots without a project id, so it does not require the row —
- * and it silently answered a different question with the same expression: **whether the user is
- * charged.** `PROJECT_CREATE_CREDITS` is taken at registration (`POST /api/projects`), so a door that
- * does not register is a door that provisions a workspace for free. New Project always registered on
- * both providers; import did not, so the identical work was billed on CodeSandbox and free on
- * WebContainer — the DEFAULT provider — with nothing anywhere reporting the difference.
+ * `PROJECT_CREATE_CREDITS` prices only a new project made from a platform template; an import brings an
+ * existing project. Registration (`POST /api/projects`) is still where the server checks the account: signed
+ * in, verified, with a credit balance above zero. So a failed registration stops the import on every runtime —
+ * carrying on locally would import for an account nobody checked.
  *
- * `SANDBOX_REQUIRES_PROJECT` now decides only what it is named for: whether a boot NEEDS the id, and
- * therefore whether a failed registration is fatal (server sandbox: nowhere to put the files) or
- * degrades to a local-only project (WebContainer: §1.3 principle 0 — an unreachable server must not
- * stop someone building). It no longer decides whether money is taken.
- *
- * The one exemption is `alreadyBooted`: an import INTO a project the user already has open writes to a
- * workspace that has already been paid for, and charging again would bill twice for one VM.
- *
- * ⚠️ A 402 is not an outage. It is the platform deliberately declining, so it refuses the import on
- * EVERY runtime — degrading past it would hand a user with no credits a working project for free and
- * tell them the server was unreachable, which is false. Both halves wrong, neither throws. Same rule,
- * same reason, as the creation path in `Chat.client.tsx`.
+ * An import INTO a project the user already has open registers nothing: that project exists already.
  */
-import { bootForProject, bootedProjectId, requireBootedSandbox, SANDBOX_REQUIRES_PROJECT } from '~/lib/sandbox';
+import { bootForProject, bootedProjectId, requireBootedSandbox } from '~/lib/sandbox';
 import type { SandboxProvider } from '~/lib/sandbox';
-import { ApiError, createProject, deleteProject } from '~/lib/persistence/projects';
+import {
+  createFolderForNewProject,
+  detachFolder,
+  ProjectsFolderDeclinedError,
+  requireProjectsFolderForWorkspace,
+  type NewProjectFolder,
+} from '~/lib/local-project';
+import type { FilesSource } from '~/lib/local-project/project-format';
+import { createProject, deleteProject, setProjectPlatform } from '~/lib/persistence/projects';
 import { rollbackRegisteredProject } from './creation-rollback';
 import { createScopedLogger } from '~/utils/logger';
+import type { GamePlatformId } from '~/types/game-registry';
+import { detectPlatformFromFiles } from './platforms';
+import { IMPORT_ORIGIN, IMPORT_TEMPLATE_ID } from './import-origin';
 
 const logger = createScopedLogger('ImportProject');
 
 /**
- * Imports have no registry entry — they bring their own files rather than a starter — so they are
- * recorded against the same neutral template the server already defaults to for a bodyless create.
+ * Detect an imported project's game platform from the framework folder its files sit in.
+ *
+ * Paths may be repo-relative (`src/three/globals.ts`) or carry the picked folder's own name in front
+ * (`MyGame/src/three/globals.ts`, as a folder picker reports them), with either separator. The folder is
+ * the fact: there is no content sniffing and no name guessing. The rule itself lives in the platform table
+ * (`detectPlatformFromFiles`), so imports and every other caller agree.
+ *
+ * @param filePaths - The imported files' paths.
+ * @returns The platform whose framework folder holds a file, else `babylonjs`.
  */
-const IMPORT_TEMPLATE_ID = 'blank-canvas';
+export function detectImportPlatform(filePaths: readonly string[]): GamePlatformId {
+  return detectPlatformFromFiles(filePaths);
+}
+
+/**
+ * Set an imported project's game platform from the files that actually landed in it — the git doors,
+ * which register the project before the clone has fetched anything.
+ *
+ * Best-effort by contract: the files are already correct on disk, so a failed update is a wrong label,
+ * not lost work. It is logged, the project keeps the platform it was registered with (`babylonjs`), and
+ * this never rejects — an import must never fail, or roll back, over its platform.
+ *
+ * @param projectId - The imported project.
+ * @param filePaths - The paths the import wrote.
+ * @returns The detected platform, whether or not the update reached the server.
+ */
+export async function recordImportPlatform(projectId: string, filePaths: readonly string[]): Promise<GamePlatformId> {
+  const platform = detectImportPlatform(filePaths);
+
+  try {
+    await setProjectPlatform(projectId, platform);
+  } catch (error) {
+    logger.warn(
+      `Could not record game platform "${platform}" on imported project ${projectId} — it stays as registered: ${
+        (error as Error)?.message
+      }`,
+    );
+  }
+
+  return platform;
+}
 
 export interface ImportWorkspace {
   /** The runtime the import may write into. Always usable — a failure throws rather than resolving. */
@@ -58,11 +89,16 @@ export interface ImportWorkspace {
   /**
    * The project this import belongs to, when one exists.
    *
-   * `undefined` on WebContainer, where an import is a browser-local chat and always has been. When
-   * set, the caller MUST carry it into the imported chat's metadata — the page reloads into
+   * The caller MUST carry it into the imported chat's metadata — the page reloads into
    * `/chat/<id>` and that pointer is the only thing that will boot this same sandbox again.
    */
   projectId?: string;
+
+  /**
+   * The new project's folder, marked as unfinished: the caller writes the imported files into it and then calls
+   * `markComplete`. Absent when the import went into a project that was already open: that one has its own.
+   */
+  folder?: NewProjectFolder;
 
   /**
    * Undo the registration if the import itself then fails — the caller MUST call it from its catch.
@@ -84,71 +120,47 @@ export const NO_ROLLBACK = async (): Promise<void> => {
 };
 
 /**
- * Register the project this import belongs to — the call that also takes `PROJECT_CREATE_CREDITS`.
- *
- * Returns `null` only when registration failed on a runtime that can proceed without it. Three
- * outcomes, and the middle one is the one that costs money if it is got wrong:
- *
- *   - **success** — the project exists and the charge has been taken.
- *   - **402** — the platform declining, not an outage. Rethrown on EVERY runtime, so a user with no
- *     credits cannot import a project for free on WebContainer while being told the server was
- *     unreachable. This is the whole reason the failure is inspected rather than blanket-degraded.
- *   - **anything else** (500, dropped connection, local-mode hiccup) — fatal on a runtime that needs
- *     the id to boot at all, degraded to a browser-local import where the runtime does not (§1.3
- *     principle 0: an unreachable server must not stop someone building).
- */
-async function registerImportProject(name: string) {
-  try {
-    return await createProject({ name, templateId: IMPORT_TEMPLATE_ID });
-  } catch (error) {
-    if (error instanceof ApiError && error.statusCode === 402) {
-      throw error;
-    }
-
-    if (SANDBOX_REQUIRES_PROJECT) {
-      throw error;
-    }
-
-    logger.warn(
-      `Could not register the imported project "${name}" — continuing as a browser-local import: ${
-        (error as Error).message
-      }`,
-    );
-
-    return null;
-  }
-}
-
-/**
  * Get a sandbox an import can write into, registering the project it belongs to.
  *
- * @param name What to call the project — the repo or folder being imported. Truncated server-side.
+ * @param options.name - What to call the project — the repo or folder being imported. Kept in its folder only.
+ * @param options.filePaths - The paths being imported, when the caller already knows them (a picked
+ *   folder does; a clone does not until it has run). They decide the project's game platform; absent or
+ *   with no framework folder, the project is recorded as `babylonjs`.
+ * @param options.source - Where the files come from, kept in the folder until they are all there.
+ * @returns The workspace to write into, its project id, its folder, and its rollback.
  */
-export async function openImportWorkspace(options: { name: string }): Promise<ImportWorkspace> {
+export async function openImportWorkspace(options: {
+  name: string;
+  filePaths?: readonly string[];
+  source: FilesSource;
+}): Promise<ImportWorkspace> {
   const alreadyBooted = bootedProjectId();
 
   /*
-   * The ONE exemption: this tab is already bound to a project, so the import writes into the project
-   * the user is looking at — a workspace that already exists and has already been charged for.
-   * Registering again would put a duplicate card on the dashboard AND bill twice for one VM.
-   * `requireBootedSandbox` refuses with a sentence rather than hanging if the boot is impossible.
+   * This tab is already bound to a project, so the import writes into the project the user is looking at.
+   * Registering again would put a duplicate card on the dashboard. `requireBootedSandbox` refuses with a
+   * sentence rather than hanging if the boot is impossible.
    */
   if (alreadyBooted) {
     return { sandbox: await requireBootedSandbox(), projectId: alreadyBooted, rollback: NO_ROLLBACK };
   }
 
-  const project = await registerImportProject(options.name);
-
-  /*
-   * Registration was refused or unreachable on a runtime that can carry on without it (WebContainer).
-   * The import proceeds as a browser-local chat, exactly as it always did on that provider.
-   */
-  if (!project) {
-    return { sandbox: await requireBootedSandbox(), projectId: undefined, rollback: NO_ROLLBACK };
+  // No folder, no import: a browser that cannot have one, or a user who declines, registers nothing.
+  if ((await requireProjectsFolderForWorkspace('import')) === 'cancelled') {
+    throw new ProjectsFolderDeclinedError();
   }
 
+  // A refusal or an outage rejects here, before anything is written, with the server's own sentence.
+  const platform = detectImportPlatform(options.filePaths ?? []);
+  const project = await createProject({ templateId: IMPORT_TEMPLATE_ID, platform, origin: IMPORT_ORIGIN });
+
+  // The workspace is the new project's from here, so nothing may reach the folder of one opened before it.
+  detachFolder();
+
+  let folder: NewProjectFolder | undefined;
+
   /*
-   * 🔴 One rollback, used twice: here if the boot fails, and by the CALLER if the import that follows
+   * 🔴 One rollback, used twice: here if the folder or the boot fails, and by the CALLER if the import that follows
    * fails. A project registered a moment ago that never received files holds nothing, but it lists on
    * the dashboard as an empty card — which reads as data loss — it counts against the per-user create
    * budget on the retry, and on a server runtime it is a VM billing by the second.
@@ -157,6 +169,7 @@ export async function openImportWorkspace(options: { name: string }): Promise<Im
    * not clean up" would report the wrong problem to the one person who cannot act on it.
    */
   const rollback = async () => {
+    await folder?.discard();
     await rollbackRegisteredProject({
       projectId: project.id,
       remove: deleteProject,
@@ -165,10 +178,18 @@ export async function openImportWorkspace(options: { name: string }): Promise<Im
   };
 
   try {
+    folder = await createFolderForNewProject(project.id, {
+      name: options.name,
+      platform,
+      templateId: IMPORT_TEMPLATE_ID,
+      createdAt: project.createdAt,
+      unfinishedFiles: options.source,
+    });
+
     const sandbox = await bootForProject(project.id);
     logger.info(`Import "${options.name}" registered as project ${project.id}`);
 
-    return { sandbox, projectId: project.id, rollback };
+    return { sandbox, projectId: project.id, folder, rollback };
   } catch (error) {
     await rollback();
 

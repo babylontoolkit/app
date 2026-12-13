@@ -239,7 +239,7 @@ The rate of failed-turn refunds is recorded per turn and shown on the platform's
 |---|---:|---|
 | A server or VM per user while they build | **$0** | Games run in the user's own browser (Nodepod) |
 | Commercial in-browser runtime licence | **$0** | We turned down a quote of about $10,000 per 8,000 API calls and use Nodepod (our own fork) instead |
-| Storing every user's source code | **$0** | Code lives in the user's own GitHub or GitLab repo, or on their own disk. We keep one crash-recovery copy per project and nothing more |
+| Storing every user's source code | **$0** | Every project, with its conversations, is a folder on the user's own computer. We store only the finished games they publish |
 | Background cache-warming traffic | **$0** | Not needed on Anthropic's hosted agent service |
 
 ### 10. Fixed costs

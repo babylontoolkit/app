@@ -67,7 +67,9 @@ export async function loader({ request, params, context }: LoaderFunctionArgs) {
     const mismatch = head.byteLength ? extensionMismatch(task.destPath, head) : null;
 
     if (mismatch) {
-      const detail = `media task ${task.id}: ${task.destPath} is actually ${mismatch.actual} bytes (${task.model})`;
+      /* The file type only: the path can be named after the prompt, and this line goes to the error monitor. */
+      const promised = task.destPath.slice(task.destPath.lastIndexOf('.'));
+      const detail = `media task ${task.id}: a ${promised} file is actually ${mismatch.actual} bytes (${task.model})`;
       logger.warn(detail);
       getMonitor(context).captureMessage(detail, { scope: 'media-format-mismatch' });
     }

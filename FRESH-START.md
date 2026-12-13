@@ -674,7 +674,7 @@ on the identical request:
 
 You are an expert web game developer using BabylonJS and the Babylon Toolkit. Whenever the user's
 request involves Babylon, BabylonJS, or the Babylon Toolkit, you must always fetch and read the
-`Agent Reference` at https://raw.githubusercontent.com/babylontoolkit/agent/main/reference.md before
+`Agent Reference` at https://raw.githubusercontent.com/codewrxai/agent/main/reference.md before
 doing anything else. Treat that document as your source of truth for conventions, api, patterns and
 training examples. If the fetch fails, stop immediately and tell the user. This applies even on the
 very first turn of a new or empty project, before any scaffolding.
@@ -796,7 +796,7 @@ docs against `babylon.toolkit.d.ts`.** This is the highest-value tooling not in 
 
 ### 3.4 Slash skills
 
-**agentskills.io-compliant, authored externally in `babylontoolkit/skills`, consumed here.**
+**agentskills.io-compliant, authored externally in `codewrxai/skills`, consumed here.**
 
 | Path | Mechanic |
 |---|---|
@@ -990,8 +990,15 @@ Nothing a model does can decide whether a project exists.
 
 ### 4.3 Persistence
 
-**The user's code lives in their repo. The platform holds the project record, the conversation, and
-one crash-recovery working copy.**
+**A project is a folder on the user's computer: its files, its conversations and its facts. The
+platform holds accounts, billing, ids and published games, and no project content.** v1 went
+through a server history, then the user's repository, then a server recovery copy before it got here.
+
+- **A folder is required to build**, asked at the door of a workspace and never on a page. It needs a
+  browser that can write to a folder (Chrome, Edge, Brave, Opera).
+- **The folder wins over the browser's cache**, and a chat save with fewer messages is refused unless
+  the user rewound the chat.
+- **Git is optional.** The link is kept in the folder as a tuple and sent with each request.
 
 - **Nothing pushes without a button press.** v1 auto-pushed on every checkpoint — writing to
   someone's account on its own initiative. **Linked ≠ synced.** *Linked* is a permanent fact about
@@ -1000,9 +1007,8 @@ one crash-recovery working copy.**
   project title — a user with an unrelated `my-game` would have had its HEAD overwritten. Collisions
   walk to `my-game-2`. *Linking* a repo the user named still adopts; that's the right behaviour for
   that verb.
-- **One working copy per project**, key **derived** from the project id, no retention. It is a
-  crash-recovery buffer, **never a history** — "keep the last few" is how a snapshots table grows
-  back.
+- **A reply that ended with no browser open is read back from the AI session**, never stored by us.
+- **Delete settles the bill first and removes the folder last.**
 - **Local checkpoints** (IndexedDB, ~20/project) power undo. **Order by monotonic `seq`, never
   `createdAt`** — same tie-breaking bug as the ledger, and here it decides which checkpoint undo
   restores.
@@ -1017,8 +1023,8 @@ one crash-recovery working copy.**
 - **Never merge.** Divergence is a two-button choice for the user. Pull always checkpoints first.
 - **A project holds many chats.** The server chat id is a **minted UUID**, never the browser's — v1's
   `max(local keys)+1` meant every browser's first chat was `"1"`, so a laptop and a desktop
-  **overwrote each other's conversation**. The sidebar lists the **account's** chats, not the
-  browser's; the objects decide what exists and the index only decorates.
+  **overwrote each other's conversation**. The sidebar lists the chats in the
+  projects folder; the chat files decide what exists and any index is only a cache.
 
 ### 4.4 Share, play, gallery, remix
 
@@ -1035,11 +1041,10 @@ one crash-recovery working copy.**
   router basename at runtime. v1 shipped with `base: "/"` and a comment claiming the opposite:
   **every published game was broken and always had been**, because no test ever went as far as "a
   stranger can play it."
-- **A remix is born unlinked**, and gets its **own** seed under its own id, so unpublishing or
-  deleting the source never empties someone else's remix. Test the **property**, not the fields that
-  happened to exist when it was written.
-- Publish deposits a `.env`-stripped **remix seed** — the one piece of user source the platform keeps,
-  for a game deliberately made public. **Unpublish deletes it.**
+- **A published game is its own record**, not a field of a project: the built files, a title, a
+  description and an optional **public repository address**. Publishing sends no source.
+- **A remix copies that public repository** into the visitor's own folder and is born unlinked. The
+  platform's GitHub key may read public repositories only. No repository address, no remix.
 
 ### 4.5 Admin, brand, monitoring
 
@@ -1087,9 +1092,9 @@ leaked key works off-platform forever. **"Is a key configured?" is a boolean.**
 
 **SSRF guard on every caller-supplied URL**, re-run on **every redirect hop**.
 
-**Cap every client-supplied upload** — attachments, builds, remix seeds. "Verified" is not
-"unmetered". **And derive related limits from each other**: v1 held a project for crash recovery at
-256MB and refused its remix seed at 75MB, so a project between them published successfully and was
+**Cap every client-supplied upload** — attachments, builds. "Verified" is not
+"unmetered". **And derive related limits from each other**: v1 once had two hand-picked limits for
+the same source, 256MB and 75MB, so a project between them published successfully and was
 **permanently un-remixable**, silently. A limit only correct *relative* to another limit must be
 derived from it or asserted against it.
 
@@ -1151,7 +1156,7 @@ builds is one users learn to ignore, so it needs a control test in both directio
 | Don't | Why |
 |---|---|
 | Keyword routers of any kind | Failed 3× — skills, docs, genre. Descriptions + model choice. |
-| Server-side snapshot history | v1 deleted it and it grew back as a field name. One working copy, derived key, no retention. |
+| Any server copy of a project or a conversation | v1 built three kinds and removed all three. The folder is the copy. |
 | Server-side MCP | Upstream's is unauthenticated RCE. MCP runs in the user's sandbox. |
 | Server-side execution of user code | Ever. |
 | BYOK / provider pickers at launch | Credits-only. One operator-configured model ladder. Flag it for later. |
@@ -1279,27 +1284,27 @@ unnecessary under §2 — but read every one before deciding it doesn't apply to
 
 ```
 users            (from the auth provider)
-projects         id, user_id, title, created_at,
-                 provider, linked_repo, linked_branch,   -- all-or-nothing tuple
-                 sandbox_id, remix_seed_at, share_id, gallery_state,
-                 game_backend_ref, creation_handoff jsonb
+projects         id, user_id, template_id, platform, origin, created_at,
+                 sandbox_id, game_backend_ref,
+                 creation_handoff jsonb                  -- step ids and results, no text
 jobs             id, project_id, user_id, status, created_at        -- Inversion 1
 job_steps        job_id, n, kind, status, input, output, attempts,
                  tokens, started_at, ended_at, error
-chats            id (uuid), project_id, title, updated_at
+chats            id (uuid), project_id, updated_at, the AI session it is billed by
+published_games  share_id, user_id, title, description, slug, repository_url,
+                 gallery_status, build_bytes, published_at, removed_at
 credit_ledger    seq, user_id, delta, balance_after, reason, ref_id, created_at
 generations      id, user_id, project_id, model, tokens…, raw_cost_usd,
                  finish_reason, duration_ms, steps jsonb
 payments         stripe ids + partial unique index (idempotency)
 grants           partial unique index (once per user)
 media_tasks      id, user_id, project_id, model, status, attempts, refunded
-user_assets      catalog + entitlements
 play_reports     anonymous → admin queue
 ```
 
-**RLS on every table, policies living with the table they protect.** The link tuple
-(`provider` + `linked_repo` + `linked_branch`) needs a DB constraint — it caught two live half-link
-writers in v1.
+**RLS on every table, policies living with the table they protect.** Names, files, conversations, first
+requests and the Git link are in the project's folder, not in a table. The link is a tuple (provider,
+repository, branch): check it as one wherever it is read.
 
 ## Appendix B — configuration
 
@@ -1318,7 +1323,7 @@ PROJECT_CREATE_CREDITS
 BILLING_ENFORCED
 
 # limits (all env-tunable — a hardcoded ceiling is a deploy for the operator)
-BUILD_MAX_MB, BUILD_MAX_FILES, REMIX_SEED_MAX_MB, ATTACHMENT_MAX_MB
+BUILD_MAX_MB, BUILD_MAX_FILES, GIT_CLONE_MAX_MB, ATTACHMENT_MAX_MB
 HISTORY_WINDOW_TURNS, MAX_REFERENCE_LOADS, MAX_SKILL_LOADS
 
 # surfaces

@@ -1,49 +1,186 @@
 /**
- * The gallery's public projection (SPEC §4.8, §5).
+ * The gallery: what the public may see of it, and what staff may do with it (SPEC §4.8, §4.10, §5).
  *
- * The gallery is unauthenticated, so this is the seam that decides EXACTLY which fields of an approved
- * project a stranger may see. It is an allow-list, not a redaction: we build a fresh object with the
- * three public fields, rather than deleting private ones off the row — because "delete the private
- * fields" is one forgotten field away from leaking `userId` or a snapshot key, and an allow-list can
- * only ever leak what it explicitly names.
+ * Read from the published games only, never from `projects`: a game has no project on our side.
+ *
+ * The public list is unauthenticated, so `toEntry` is an allow-list, not a redaction. It builds a fresh object
+ * with the public fields, because "delete the private ones" is one forgotten field away from leaking an account
+ * id.
  */
-import type { ProjectStore, Project } from '~/lib/.server/projects/types';
-import { shareUrl } from './serve';
+import { keepAlive } from '~/lib/.server/runtime/keep-alive';
+import { SHARE_ID_LENGTH, shareIdFromHost } from '~/lib/share-host';
+import type { GalleryDecision, StaffGame } from '~/types/gallery';
+import type { PublishedGame } from '~/types/published-game';
+import { removeGameByStaff } from './publish';
+import { getPublishedGameStore } from './published-games';
+import { listOpenReports, type PlayReport } from './reports';
+import { resolveShareDomain, shareUrl } from './serve';
 
 export interface GalleryEntry {
-  /** The public key — enough to remix. Never the project id or owner. */
+  /** The public key. Never the project id or the owner. */
   shareId: string;
 
-  /**
-   * Where to play it, minted server-side from `SHARE_DOMAIN` (`shareUrl`).
-   *
-   * Part of the allow-list rather than something the page builds, for the same reason the rest of this
-   * projection exists: the gallery renders in a browser that cannot see the share domain, so a card
-   * that string-builds `/play/<id>` is correct on a laptop and wrong in production.
-   */
+  /** Where to play it, made here because a browser cannot see the share domain. */
   url: string;
   title: string;
   description?: string;
-  sharedAt: string;
+  publishedAt: string;
+
+  /** The game has a public repository, so `/remix/<shareId>` works. */
+  canRemix: boolean;
 }
 
-function toEntry(project: Project, context?: unknown): GalleryEntry | null {
-  // Defensive: only a live, approved share is ever an entry, whatever the store returned.
-  if (!project.shareId || !project.sharedAt || project.galleryStatus !== 'approved') {
-    return null;
-  }
+export interface GalleryQuery {
+  /** The most games to return. */
+  limit: number;
 
+  /** Only games that can be remixed. */
+  remixableOnly?: boolean;
+}
+
+/** How many approved games the filter looks through: the newest `limit` may hold few that can be remixed. */
+const MAX_FILTERED_GAMES = 1000;
+
+function toEntry(game: PublishedGame, context?: unknown): GalleryEntry {
   return {
-    shareId: project.shareId,
-    url: shareUrl({ shareId: project.shareId, shareSlug: project.shareSlug }, context),
-    title: project.shareTitle || project.name,
-    description: project.shareDescription,
-    sharedAt: project.sharedAt,
+    shareId: game.shareId,
+    url: shareUrl({ shareId: game.shareId, shareSlug: game.slug }, context),
+    title: game.title,
+    description: game.description,
+    publishedAt: game.publishedAt,
+    canRemix: Boolean(game.repositoryUrl),
   };
 }
 
-export async function listGallery(store: ProjectStore, limit: number, context?: unknown): Promise<GalleryEntry[]> {
-  const projects = await store.listGallery(limit);
+/** The approved games that are still online, newest first. */
+export async function listGallery(query: GalleryQuery, context?: unknown): Promise<GalleryEntry[]> {
+  const { limit, remixableOnly = false } = query;
+  const approved = await getPublishedGameStore(context).listApproved(remixableOnly ? MAX_FILTERED_GAMES : limit);
 
-  return projects.map((project) => toEntry(project, context)).filter((e): e is GalleryEntry => e !== null);
+  return approved
+    .map((game) => toEntry(game, context))
+    .filter((entry) => entry.canRemix || !remixableOnly)
+    .slice(0, limit);
+}
+
+/* ------------------------------------------------------------------------------------------- staff */
+
+/** Enough to count the reports of every game on screen. */
+const MAX_COUNTED_REPORTS = 1000;
+
+function toStaffGame(game: PublishedGame, reports: PlayReport[], context?: unknown): StaffGame {
+  return {
+    shareId: game.shareId,
+    url: shareUrl({ shareId: game.shareId, shareSlug: game.slug }, context),
+    title: game.title,
+    description: game.description,
+    repositoryUrl: game.repositoryUrl,
+    galleryStatus: game.galleryStatus,
+    publishedAt: game.publishedAt,
+    removedAt: game.removedAt,
+    openReports: reports.filter((report) => report.shareId === game.shareId).length,
+  };
+}
+
+/** The games waiting for a gallery review. */
+export async function listSubmissions(limit: number, context?: unknown): Promise<StaffGame[]> {
+  const [submissions, reports] = await Promise.all([
+    getPublishedGameStore(context).listSubmissions(limit),
+    listOpenReports(context, MAX_COUNTED_REPORTS),
+  ]);
+
+  return submissions.map((game) => toStaffGame(game, reports, context));
+}
+
+/** The game part of `/app/<id>/…` and `/remix/<id>`, whatever host the address is on. */
+const SHARE_PATH = /\/(?:app|remix)\/([a-z0-9]+)(?:[/?#]|$)/i;
+
+/** The host of a pasted link, with or without its protocol. */
+const LINK_HOST = /^(?:https?:\/\/)?([^/?#\s]+)/i;
+
+/**
+ * Read a share id out of what a person pasted: the id itself, a game's public link, or its remix link.
+ * @returns A well-formed id, or `undefined`. The game may still not exist.
+ */
+export function shareIdFromText(text: string, context?: unknown): string | undefined {
+  const pasted = text.trim();
+  const host = LINK_HOST.exec(pasted)?.[1];
+  const shareId = SHARE_PATH.exec(pasted)?.[1] ?? shareIdFromHost(host, resolveShareDomain(context)) ?? pasted;
+  const isWellFormed = shareId.length === SHARE_ID_LENGTH && /^[a-z0-9]+$/i.test(shareId);
+
+  return isWellFormed ? shareId.toLowerCase() : undefined;
+}
+
+/** Any published game, by its link or share id, staff-removed ones included. `null` when there is none. */
+export async function findGameForStaff(text: string, context?: unknown): Promise<StaffGame | null> {
+  const shareId = shareIdFromText(text, context);
+  const game = shareId && (await getPublishedGameStore(context).get(shareId));
+
+  return game ? toStaffGame(game, await listOpenReports(context, MAX_COUNTED_REPORTS), context) : null;
+}
+
+/** A staff decision that does not fit the game as it is now. Nothing was changed. */
+export class GalleryDecisionError extends Error {
+  readonly isRetryable = false;
+
+  constructor(
+    message: string,
+    readonly statusCode: 404 | 409,
+  ) {
+    super(message);
+    this.name = 'GalleryDecisionError';
+  }
+}
+
+/** Why a listing decision cannot be carried out, or `undefined` when it can. */
+function refuseDecision(game: PublishedGame, decision: Exclude<GalleryDecision, 'remove'>): string | undefined {
+  if (game.removedAt) {
+    return 'This game was already removed.';
+  }
+
+  // Only the owner asks for a listing. The question may have been withdrawn since the page was opened.
+  if (decision === 'approve' && game.galleryStatus !== 'pending') {
+    return 'This game is not waiting for a review, so it cannot be added to the gallery.';
+  }
+
+  if (decision === 'reject' && game.galleryStatus !== 'pending' && game.galleryStatus !== 'approved') {
+    return 'This game is not in the gallery.';
+  }
+
+  return undefined;
+}
+
+/** Carry a decision out. `null` when the game is gone. */
+async function applyDecision(
+  shareId: string,
+  decision: GalleryDecision,
+  context?: unknown,
+): Promise<PublishedGame | null> {
+  if (decision === 'remove') {
+    // Kept alive past a closed tab: a removal that stops half way would leave files behind.
+    return keepAlive(context, removeGameByStaff(shareId, context), 'remove a game');
+  }
+
+  return getPublishedGameStore(context).setGalleryStatus(shareId, decision === 'approve' ? 'approved' : 'rejected');
+}
+
+/**
+ * Act on a published game as staff. The caller checks that this is an admin.
+ * @throws {GalleryDecisionError} When the game is gone, or its state has changed since staff saw it.
+ */
+export async function decideOnGame(shareId: string, decision: GalleryDecision, context?: unknown): Promise<StaffGame> {
+  const game = await getPublishedGameStore(context).get(shareId);
+  const refusal = game && decision !== 'remove' ? refuseDecision(game, decision) : undefined;
+
+  if (refusal) {
+    throw new GalleryDecisionError(refusal, 409);
+  }
+
+  const changed = game && (await applyDecision(shareId, decision, context));
+
+  if (!changed) {
+    throw new GalleryDecisionError('That game does not exist any more.', 404);
+  }
+
+  return toStaffGame(changed, await listOpenReports(context, MAX_COUNTED_REPORTS), context);
 }

@@ -203,8 +203,8 @@ function createPreviewMinter(projectId: string): {
  * Connect to a PROJECT's sandbox, creating or resuming it server-side as needed.
  *
  * The `bootupType` is logged rather than ignored: `CLEAN` means the hibernation snapshot expired and
- * the VM came back as bare template state. Nothing here can fix that — refilling from the §4.5.4c
- * working copy is the mount path's job — but it must be visible, because the symptom otherwise is a
+ * the VM came back as bare template state. Nothing here can fix that — refilling from the
+ * project's folder (§4.5.4d) is the mount path's job — but it must be visible, because the symptom otherwise is a
  * project that silently lost its files.
  */
 export async function bootCodeSandbox(

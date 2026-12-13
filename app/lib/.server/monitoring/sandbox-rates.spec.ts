@@ -176,7 +176,7 @@ describe('a CLEAN resume is a success with a cost, and gets its own signal', () 
      * Warning, not critical: some CLEAN resumes are unavoidable — a project untouched for long enough
      * loses its snapshot and that is the provider working as documented. A quarter of them is the
      * actionable shape (snapshots expiring far faster than the hibernation config implies), and every
-     * one of those users silently relied on the §4.5.4c working copy to refill a project that came up
+     * one of those users silently relied on the project's own folder to refill a project that came up
      * looking like a fresh template.
      */
     for (let i = 0; i < 20; i++) {
@@ -186,7 +186,7 @@ describe('a CLEAN resume is a success with a cost, and gets its own signal', () 
     expect(fired[0].signal).toBe(ALERT_SIGNALS.SANDBOX_CLEAN_BOOT_RATE);
     expect(fired[0].severity).toBe('warning');
     expect(fired[0].detail).toMatch(/came back CLEAN/);
-    expect(fired[0].detail).toMatch(/working copy/);
+    expect(fired[0].detail).toMatch(/its folder on the user's computer/);
   });
 
   it('an ordinary RESUME stream is silent — the window has a denominator too', () => {

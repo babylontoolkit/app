@@ -7,12 +7,17 @@
  *
  * "Change" is offered only until the first generation lands — after that the project has been built
  * on, and re-seeding would throw that away.
+ *
+ * The chip also names the project's game platform ("Started from: Blank Canvas · ThreeJS"), and its
+ * change list offers only that platform's entries: a project's platform is fixed at creation, and a
+ * re-seed is a different starter on the same platform, never a different platform.
  */
 import { useStore } from '@nanostores/react';
 import { useState } from 'react';
 import { classNames } from '~/utils/classNames';
 import { projectSeedStore } from '~/lib/stores/project';
 import { useGameRegistry } from '~/lib/hooks/useGameRegistry';
+import { entriesForPlatform, platformOfEntry, platformOrDefault } from '~/lib/registry/platforms';
 import type { GameRegistryEntry } from '~/types/game-registry';
 
 interface StartedFromChipProps {
@@ -31,7 +36,8 @@ export function StartedFromChip({ onReseed, canChange = false }: StartedFromChip
     return null;
   }
 
-  const alternatives = entries.filter((entry) => entry.id !== seed.entry.id);
+  const platform = platformOrDefault(seed.platform ?? platformOfEntry(seed.entry));
+  const alternatives = entriesForPlatform(entries, platform.id).filter((entry) => entry.id !== seed.entry.id);
 
   /*
    * 🔴 A TYPED PROMPT DID NOT "START FROM" ANYTHING THE USER CHOSE (2026-08-04, reported live).
@@ -57,10 +63,13 @@ export function StartedFromChip({ onReseed, canChange = false }: StartedFromChip
       >
         {seed.entry.icon && <span className={seed.entry.icon} />}
         {inferred ? (
-          <span className="text-bolt-elements-textPrimary">Starting from a blank scene</span>
+          <span className="text-bolt-elements-textPrimary">Starting from a blank scene · {platform.label}</span>
         ) : (
           <>
-            Started from: <span className="text-bolt-elements-textPrimary">{seed.entry.title}</span>
+            Started from:{' '}
+            <span className="text-bolt-elements-textPrimary">
+              {seed.entry.title} · {platform.label}
+            </span>
           </>
         )}
         {canChange && onReseed && (

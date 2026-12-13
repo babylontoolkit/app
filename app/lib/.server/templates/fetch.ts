@@ -9,8 +9,8 @@
  * The one addition is `ref`: every fetch now targets an explicit commit SHA rather than "whatever the
  * default branch says right now". That is what makes a snapshot reproducible, and therefore pinnable.
  */
-import JSZip from 'jszip';
-import { base64ToBytes, isBinaryPath } from '~/lib/binary/binary-files';
+import { base64ToBytes, bytesToBase64, isBinaryPath } from '~/lib/binary/binary-files';
+import { readRepositoryArchive } from '~/lib/.server/git/repository-archive';
 import { withGitHubApiVersion } from '~/lib/.server/github-api-version';
 import type { TemplateFile } from '~/types/template';
 
@@ -29,7 +29,7 @@ const SUBMODULE_FALLBACKS: Record<string, string> = {};
 /**
  * Treat an unset or placeholder token as NO token.
  *
- * Public templates (our starter included) are fetchable unauthenticated. A stock
+ * A public template is fetchable unauthenticated (our own starters are private and are not). A stock
  * `.env.example` value like `your_github_token_here` was being sent as a real Bearer,
  * turning a working anonymous fetch into a hard 401 — a missing credential must degrade
  * gracefully, never break a path that works without it (SPEC §1.3 principle 0).
@@ -89,7 +89,7 @@ export async function resolveTemplateRef(repo: string, ref?: string, githubToken
   const repoResponse = await fetch(`${GITHUB_API}/repos/${repo}`, { headers: headers(githubToken) });
 
   if (!repoResponse.ok) {
-    throw new Error(`Repository not found: ${repo} (${repoResponse.status})`);
+    throw new Error(describeRepoFailure(repo, repoResponse.status, githubToken));
   }
 
   const defaultBranch = ((await repoResponse.json()) as any).default_branch || 'main';
@@ -102,6 +102,18 @@ export async function resolveTemplateRef(repo: string, ref?: string, githubToken
   }
 
   return { sha: ((await headResponse.json()) as any).sha, ref: defaultBranch };
+}
+
+/**
+ * Why GitHub did not return a starter repository. A private repository answers 404 to a missing or
+ * under-scoped token, which otherwise reads as the repository not existing.
+ */
+function describeRepoFailure(repo: string, status: number, githubToken?: string): string {
+  const hint = githubToken
+    ? 'check that GITHUB_API_KEY may read it'
+    : 'it is private and no server GitHub token is set (GITHUB_API_KEY)';
+
+  return `Cannot read the starter repository ${repo} (${status}): ${hint}.`;
 }
 
 /** True when running on Cloudflare Pages, where the zipball path is unavailable. */
@@ -224,7 +236,7 @@ async function fetchRepoContentsZip(repo: string, sha: string, githubToken?: str
     throw new Error(`Failed to fetch template zipball: ${zipResponse.status} ${zipResponse.statusText}`);
   }
 
-  const files = await extractZipFiles(await zipResponse.arrayBuffer());
+  const files = await extractTemplateFiles(await zipResponse.arrayBuffer());
 
   /**
    * Vendor git submodule contents (SPEC §4.4).
@@ -242,47 +254,28 @@ async function fetchRepoContentsZip(repo: string, sha: string, githubToken?: str
   return [...files, ...submoduleFiles];
 }
 
-/** Extract a GitHub zipball, stripping its top-level `<owner>-<repo>-<sha>/` folder. */
-async function extractZipFiles(zipArrayBuffer: ArrayBuffer, pathPrefix = ''): Promise<TemplateFile[]> {
-  const zip = await JSZip.loadAsync(zipArrayBuffer);
+/** Keeps a byte-order mark: the starter's files must mount exactly as they are in the repository. */
+const templateTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
-  let rootFolderName = '';
-  zip.forEach((relativePath) => {
-    if (!rootFolderName && relativePath.includes('/')) {
-      rootFolderName = relativePath.split('/')[0];
-    }
-  });
+/** Unpack a GitHub zipball into template files, optionally under a folder of the project. */
+async function extractTemplateFiles(archive: ArrayBuffer, pathPrefix = ''): Promise<TemplateFile[]> {
+  const files: TemplateFile[] = [];
 
-  const promises = Object.keys(zip.files).map(async (filename) => {
-    const zipEntry = zip.files[filename];
-
-    if (zipEntry.dir || filename === rootFolderName) {
-      return null;
-    }
-
-    let normalizedPath = filename;
-
-    if (rootFolderName && filename.startsWith(rootFolderName + '/')) {
-      normalizedPath = filename.substring(rootFolderName.length + 1);
-    }
-
-    if (pathPrefix) {
-      normalizedPath = `${pathPrefix}/${normalizedPath}`;
-    }
+  for await (const file of readRepositoryArchive(new Uint8Array(archive))) {
+    const path = pathPrefix ? `${pathPrefix}/${file.path}` : file.path;
 
     /**
-     * Binary template assets (textures, models, audio, wasm) are extracted as base64 and
-     * flagged, NOT decoded as a string. `zipEntry.async('string')` UTF-8 decodes, which
-     * silently destroyed every binary in the starter template — the root cause of missing
-     * `public/babylon.png` and Vite's "Failed to resolve import" (SPEC §4.4).
+     * Binary template assets (textures, models, audio, wasm) are kept as base64 and flagged, NOT
+     * decoded as a string. A UTF-8 decode silently destroyed every binary in the starter template —
+     * the root cause of missing `public/babylon.png` and Vite's "Failed to resolve import" (SPEC §4.4).
      */
-    const isBinary = isBinaryPath(normalizedPath);
-    const content = await zipEntry.async(isBinary ? 'base64' : 'string');
+    const isBinary = isBinaryPath(path);
+    const content = isBinary ? bytesToBase64(file.bytes) : templateTextDecoder.decode(file.bytes);
 
-    return { name: normalizedPath.split('/').pop() || '', path: normalizedPath, content, isBinary };
-  });
+    files.push({ name: path.split('/').pop() || '', path, content, isBinary });
+  }
 
-  return (await Promise.all(promises)).filter(Boolean) as TemplateFile[];
+  return files;
 }
 
 /**
@@ -331,7 +324,7 @@ async function fetchSubmoduleFiles(repo: string, sha: string, githubToken?: stri
         continue;
       }
 
-      collected.push(...(await extractZipFiles(await subResponse.arrayBuffer(), link.path)));
+      collected.push(...(await extractTemplateFiles(await subResponse.arrayBuffer(), link.path)));
     }
 
     return collected;

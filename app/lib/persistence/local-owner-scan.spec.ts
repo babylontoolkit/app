@@ -60,11 +60,9 @@ const SOURCE_FILES = walk(APP_DIR).filter((abs) => abs !== SELF);
  *
  * ⚠️ **The granularity is the FILE, not the read site, and that limit is deliberate — state it rather
  * than let a reader assume more.** A file that mentions the ownership filter anywhere passes, so this
- * cannot catch a module that scopes one of its two reads. Proximity matching was tried and is worse
- * in both directions: `Menu.client.tsx` filters inside the `.then()` (a few characters away) while
- * `ProjectsDashboard.client.tsx` filters several statements later, so any window tight enough to
- * catch a real miss also fails the dashboard, and the fix for THAT is an exemption — which is how a
- * detector ends up certifying the thing it was meant to find.
+ * cannot catch a module that scopes one of its two reads. Proximity matching was tried and is worse: a
+ * filter may sit in the same expression or several statements later, so a window tight enough to catch a
+ * real miss also fails correct code, and the fix for THAT is an exemption.
  *
  * What it does guarantee is the regression that actually happened four times: a NEW surface that
  * lists the browser's chats and has never heard of ownership cannot ship silently.
@@ -95,7 +93,7 @@ const ALLOWED: Record<string, string> = {
 
   'app/lib/persistence/local-owner-sync.ts':
     'Runs the adoption pass, whose entire job is to find unowned legacy records and attribute them ' +
-    'to the account the SERVER confirms owns them. It reads nothing to the screen.',
+    'to the account whose own project folder holds the chat. It reads nothing to the screen.',
 
   /*
    * Specs are in scope on purpose — `sandbox-seam.spec.ts` records a real regression that sat inside a

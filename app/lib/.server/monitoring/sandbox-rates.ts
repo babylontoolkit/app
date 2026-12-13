@@ -13,9 +13,12 @@
  *   - **`sandbox:clean-boot`** — a resume that came back `CLEAN`. **Not a failure.** The request
  *     succeeded, the user got a working sandbox, and nothing in the failure windows will ever show it.
  *     But `CLEAN` means the hibernation snapshot had expired and setup re-ran, so the FILES are
- *     template state and the §4.5.4c working copy has to refill them. It is the closest thing this
- *     subsystem has to a data-loss signal, and it is invisible by construction — which is exactly the
- *     shape of every metric this codebase has watched die reporting zero.
+ *     template state and the project's folder on the user's computer (§4.5.4d) has to refill them. It is
+ *     the closest thing this subsystem has to a data-loss signal, and it is invisible by construction —
+ *     which is exactly the shape of every metric this codebase has watched die reporting zero.
+ *
+ * Nothing the app ships feeds these windows today: only `/api/sandbox/session` records here, only the
+ * CodeSandbox boot calls it, and `ENABLED_SANDBOX_PROVIDERS` leaves CodeSandbox out.
  *
  * ⚠️ **Record EVERY attempt, not just the failures.** A window fed only its failures reads 100% and
  * alerts on the first one, which is how a rate turns into a per-event alarm somebody switches off
@@ -55,7 +58,7 @@ const SANDBOX_RATE_CONFIG: FailureRateConfig = {
  * Some are unavoidable: a project untouched for long enough loses its snapshot, and that is the
  * provider working as documented. A QUARTER of resumes coming back CLEAN means snapshots are expiring
  * far faster than the hibernation config implies, and every one of those users is relying on the
- * working copy to refill a project that briefly looked like a fresh template.
+ * project's folder on their computer to refill a project that briefly looked like a fresh template.
  */
 const CLEAN_BOOT_RATE_CONFIG: FailureRateConfig = {
   minSamples: 8,
@@ -95,8 +98,8 @@ export function recordSandboxCleanBoot(monitor: Monitor, wasClean: boolean): voi
     monitor.alert(
       ALERT_SIGNALS.SANDBOX_CLEAN_BOOT_RATE,
       `${(result.rate * 100).toFixed(0)}% of recent sandbox resumes came back CLEAN ` +
-        `(${result.failures}/${result.window}) — those projects were restored from the working copy, ` +
-        `not from the VM. Snapshots are expiring faster than the hibernation config implies.`,
+        `(${result.failures}/${result.window}) — those VMs came back as a bare template, so each project was ` +
+        `filled again from its folder on the user's computer. Snapshots are expiring faster than the hibernation config implies.`,
       { severity: 'warning', scope: 'sandbox-rates' },
     );
   }

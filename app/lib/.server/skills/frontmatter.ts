@@ -26,6 +26,9 @@ const NAME_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const MAX_NAME = 64;
 const MAX_DESCRIPTION = 1024;
 
+/** Words the Skills API refuses in a skill's `name`; a skill named with one could never be uploaded. */
+const RESERVED_NAME_WORDS = ['anthropic', 'claude'];
+
 /** Strip one layer of matching quotes, if present. */
 function unquote(value: string): string {
   const trimmed = value.trim();
@@ -100,7 +103,7 @@ export const MAX_SKILL_DEPENDENCIES = 2;
  * has to be satisfied by the pipeline rather than requested of the model.
  *
  * Read from FRONTMATTER, never from a table in this repo. Skills are authored in
- * `babylontoolkit/skills` and this codebase only consumes them: a hardcoded `bt-landing → bt-design`
+ * `codewrxai/skills` and this codebase only consumes them: a hardcoded `bt-landing → bt-design`
  * edge here would be a second copy of a fact that lives there, free to go stale silently the day the
  * skill changes — the two-writers shape this repo keeps rediscovering. It is also why the 2026-07-26
  * rewrite deleted the keyword router: a new skill must never need a TypeScript edit to work.
@@ -164,6 +167,12 @@ export function validateSkill(folderName: string, source: string): ValidationRes
 
   if (!NAME_PATTERN.test(name)) {
     return { ok: false, reason: `name "${name}" must be lowercase alphanumeric with single hyphens` };
+  }
+
+  const reservedWord = RESERVED_NAME_WORDS.find((word) => name.includes(word));
+
+  if (reservedWord) {
+    return { ok: false, reason: `name "${name}" contains the reserved word "${reservedWord}"` };
   }
 
   if (name !== folderName) {

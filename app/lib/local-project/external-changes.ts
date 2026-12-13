@@ -10,6 +10,10 @@
  * Never while a generation streams or a restore runs — a half-written sandbox file compared against
  * the disk is a false "external change", and applying it mid-generation would overwrite the model's
  * output with the stale disk copy. Deferred, never skipped: the next quiet tick picks it up.
+ *
+ * Never a path whose own write is outstanding either (`LocalMirror.isOutstanding`): the disk is behind there, and
+ * reading it would replace what the user has on screen with what could not be replaced on the disk. Every other
+ * file is still looked at, so a change that cannot be written does not close this door.
  */
 import type { SandboxProvider } from '~/lib/sandbox/types';
 import type { ProjectFolder } from './fsa-store';
@@ -56,18 +60,37 @@ export interface ExternalChangeDeps {
   onError?: (error: unknown) => void;
 }
 
-/** One pass: read stamps, diff, apply. Exposed so tests and "Reload from disk" can run it directly. */
+/**
+ * One pass: read stamps, diff, apply. Exposed so tests and "Reload from disk" can run it directly.
+ * @returns What was applied. A path the mirror is writing, or wrote during this pass, is left for the next one.
+ */
 export async function applyExternalChanges(
   deps: Pick<ExternalChangeDeps, 'folder' | 'mirror' | 'sandbox'>,
 ): Promise<DiskDiff> {
   const { folder, mirror, sandbox } = deps;
+  const known = { ...mirror.index };
   const { index } = await folder.readTree({ withBytes: false });
-  const diff = diffDiskIndex(mirror.index, index);
+  const diff = diffDiskIndex(known, index);
+  const applied: DiskDiff = { changed: [], removed: [] };
+
+  // The stamps above may be older than a write of our own that landed since.
+  const isOurs = (rel: string) => mirror.isOutstanding(rel) || mirror.index[rel] !== known[rel];
 
   for (const rel of diff.changed) {
-    const bytes = await folder.readFile(rel);
+    if (isOurs(rel)) {
+      continue;
+    }
 
-    if (!bytes) {
+    const parent = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
+
+    if (parent) {
+      await sandbox.fs.mkdir(parent, { recursive: true });
+    }
+
+    const onDisk = await folder.readStamped(rel);
+
+    // Asked again: the same file may have been changed in the workspace while it was read.
+    if (!onDisk || isOurs(rel)) {
       continue;
     }
 
@@ -77,24 +100,23 @@ export async function applyExternalChanges(
      * them identical and skips — which is what keeps an external edit from bouncing out to disk again
      * with a new mtime, which the next poll would read as yet another external change.
      */
-    mirror.index[rel] = index[rel];
+    mirror.index[rel] = onDisk.stamp;
     mirror.expectEcho(rel);
-
-    const parent = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
-
-    if (parent) {
-      await sandbox.fs.mkdir(parent, { recursive: true });
-    }
-
-    await sandbox.fs.writeFile(rel, bytes);
+    await sandbox.fs.writeFile(rel, onDisk.bytes);
+    applied.changed.push(rel);
   }
 
   for (const rel of diff.removed) {
+    if (isOurs(rel)) {
+      continue;
+    }
+
     delete mirror.index[rel];
     await sandbox.fs.rm(rel, { force: true, recursive: true });
+    applied.removed.push(rel);
   }
 
-  return diff;
+  return applied;
 }
 
 const DEFAULT_INTERVAL_MS = 2_000;
@@ -113,7 +135,7 @@ export function startExternalChangePoll(deps: ExternalChangeDeps): () => void {
       return;
     }
 
-    if (!running && deps.isVisible() && !deps.isBusy() && deps.mirror.pending === 0) {
+    if (!running && deps.isVisible() && !deps.isBusy() && !deps.mirror.hasWritesDue) {
       running = true;
 
       try {

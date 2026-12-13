@@ -25,6 +25,14 @@ import { awaitingToolResults, listCurrentTurnEvents, unansweredToolCalls } from 
 
 const logger = createScopedLogger('managed-session-health');
 
+/** A custom tool as a session carries it. */
+export interface SessionTool {
+  name: string;
+
+  /** The names of its arguments; undefined when the session does not report its schema. */
+  argumentNames?: string[];
+}
+
 export type SessionInspection =
   | {
       kind: 'live';
@@ -41,15 +49,15 @@ export type SessionInspection =
       effort?: EffortLevel;
 
       /**
-       * The names of the session's CUSTOM tools (`session.agent.tools`), or undefined when not reported — how
-       * an MCP turn finds a session created before `mcp_*` existed (`_specs/managed-only_plan.md` D7).
+       * The session's CUSTOM tools (`session.agent.tools`), or undefined when not reported — how a turn finds a
+       * session created before a tool, or one of its arguments, existed (`_specs/managed-only_plan.md` D7).
        */
-      toolNames?: string[];
+      tools?: SessionTool[];
     }
   | { kind: 'dead'; reason: 'terminated' | 'archived' | 'missing' };
 
-/** The custom tool names a retrieved session carries, or undefined when it reports no tool list. */
-export function sessionToolNames(session: unknown): string[] | undefined {
+/** The custom tools a retrieved session carries, or undefined when it reports no tool list. */
+export function sessionTools(session: unknown): SessionTool[] | undefined {
   const tools = (session as { agent?: { tools?: unknown } } | null)?.agent?.tools;
 
   if (!Array.isArray(tools)) {
@@ -57,8 +65,41 @@ export function sessionToolNames(session: unknown): string[] | undefined {
   }
 
   return tools
-    .filter((t): t is { type: string; name: string } => Boolean(t) && t.type === 'custom' && typeof t.name === 'string')
-    .map((t) => t.name);
+    .filter(
+      (tool): tool is { name: string; input_schema?: { properties?: object | null } } =>
+        Boolean(tool) && tool.type === 'custom' && typeof tool.name === 'string',
+    )
+    .map(({ name, input_schema: schema }) => ({
+      name,
+      ...(schema ? { argumentNames: Object.keys(schema.properties ?? {}) } : {}),
+    }));
+}
+
+/**
+ * Whether a session has a tool as this deploy declares it. Only the argument names are compared, not the whole
+ * definition: the provider may give a schema back in another form, and a difference in form alone would send the tool
+ * list again on every turn, which costs the session its prompt cache.
+ * @param tools - The session's tools.
+ * @param current - The tool as it is declared now.
+ * @param current.name - Its name.
+ * @param current.input_schema - Its arguments.
+ * @returns False when the tool is missing or lacks an argument. A session that reports no schema is taken as current.
+ */
+export function hasCurrentTool(
+  tools: readonly SessionTool[] | undefined,
+  current: { name: string; input_schema: { properties?: object | null } },
+): boolean {
+  const known = tools?.find(({ name }) => name === current.name);
+
+  if (!known) {
+    return false;
+  }
+
+  const { argumentNames } = known;
+
+  return (
+    !argumentNames || Object.keys(current.input_schema.properties ?? {}).every((name) => argumentNames.includes(name))
+  );
 }
 
 /** The model a retrieved session runs (`session.agent.model.id`), or undefined when not reported. */
@@ -110,7 +151,7 @@ export async function inspectSession(client: Anthropic, sessionId: string): Prom
       listCostCents: Number.isFinite(cents) ? cents : 0,
       model: sessionModel(session),
       effort: sessionEffort(session),
-      toolNames: sessionToolNames(session),
+      tools: sessionTools(session),
     };
   } catch (error) {
     if (isNotFound(error)) {

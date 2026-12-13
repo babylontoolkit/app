@@ -23,10 +23,19 @@ ENV VITE_PUBLIC_APP_URL=${VITE_PUBLIC_APP_URL}
 # changes nothing: the bundle already decided, and the only thing that moves is the server's opinion
 # of what the bundle decided — which is worse than not setting it at all.
 #
-# Rollback is therefore "deploy the previous image", never an env flip. Unset or misspelled = WebContainer,
-# which is the safe direction (`app/lib/sandbox/index.ts` matches the exact string 'codesandbox').
+# Rollback is therefore "deploy the previous image", never an env flip. Unset or misspelled = Nodepod,
+# the free default (`resolveSandboxProviderId` in app/lib/common/sandbox-runtime.ts). `webcontainer`
+# builds the licensed WebContainer profile (DEPLOY.md "WebContainer build profile").
 ARG VITE_SANDBOX_PROVIDER
 ENV VITE_SANDBOX_PROVIDER=${VITE_SANDBOX_PROVIDER}
+
+# The WebContainer licence's public client ID and optional scope — inlined into the client bundle like
+# the provider id, so they are build args too. Read only by a `webcontainer` build; empty = an
+# unauthenticated boot (local development only).
+ARG VITE_WEBCONTAINER_CLIENT_ID
+ENV VITE_WEBCONTAINER_CLIENT_ID=${VITE_WEBCONTAINER_CLIENT_ID}
+ARG VITE_WEBCONTAINER_SCOPE
+ENV VITE_WEBCONTAINER_SCOPE=${VITE_WEBCONTAINER_SCOPE}
 
 # Install deps efficiently
 COPY package.json pnpm-lock.yaml* ./

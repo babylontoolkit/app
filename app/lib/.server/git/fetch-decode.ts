@@ -42,15 +42,12 @@ import {
 } from '~/lib/binary/binary-files';
 
 /**
- * Turn a provider's base64 blob into a byte-faithful `SerializedDirent`.
+ * Type a file from the bytes a repository holds for it, byte-faithfully.
  *
- * Byte-identity is the point (§4.5.4b): for a binary we re-encode the DECODED bytes rather than
- * forwarding the provider's base64 string, because providers wrap their base64 at 60 columns and a
- * `SerializedFileMap` consumer decodes without stripping newlines. Round-tripping through bytes makes
- * the wrapping irrelevant instead of relying on every consumer to tolerate it.
+ * @param path - The file's path, which may turn a text verdict into a binary one.
+ * @param bytes - The file's exact contents.
  */
-export function classifyFetchedBlob(path: string, base64Content: string): SerializedDirent {
-  const bytes = base64ToBytes(base64Content);
+export function classifyFetchedBytes(path: string, bytes: Uint8Array): SerializedDirent {
   const entry = fileEntryFromBuffer(bytes);
 
   // The path may veto a text verdict (a .png that sniffs as text is still a .png). Never the reverse.
@@ -61,4 +58,16 @@ export function classifyFetchedBlob(path: string, base64Content: string): Serial
   }
 
   return { type: 'file', content: bytesToBase64(bytes), isBinary: true, size: bytes.byteLength };
+}
+
+/**
+ * Turn a provider's base64 blob into a byte-faithful `SerializedDirent`.
+ *
+ * Byte-identity is the point (§4.5.4b): for a binary we re-encode the DECODED bytes rather than
+ * forwarding the provider's base64 string, because providers wrap their base64 at 60 columns and a
+ * `SerializedFileMap` consumer decodes without stripping newlines. Round-tripping through bytes makes
+ * the wrapping irrelevant instead of relying on every consumer to tolerate it.
+ */
+export function classifyFetchedBlob(path: string, base64Content: string): SerializedDirent {
+  return classifyFetchedBytes(path, base64ToBytes(base64Content));
 }

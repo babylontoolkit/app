@@ -25,6 +25,17 @@
  * servers may expose the same name, and a name-only lookup runs the call against the wrong process) — emits
  * the same `mcp-tool-call` data part the legacy relay emits, and awaits the same `/api/agent/tool-result`.
  *
+ * ## The Desktop Client Bridge (`unity_*`, `unreal_*`, `blender_*`, `bridge_job`; unreal-engine-control D-P1, D-P2)
+ *
+ * `blender_setup`, `blender_project` and `blender_serve` (validate-desktop-client-bridge T4) are bridge tools like
+ * the rest: every name in `MANAGED_BRIDGE_TOOL_NAMES` is routed here, so they are gated by the same checks.
+ *
+ * The bridge tools are declared on every session (the tool list is constant), so whether THIS turn may use them
+ * is decided here: a turn with no connected computer, or the project's first build, is answered at once with
+ * `BRIDGE_UNAVAILABLE_ANSWER` and its reason, and runs nothing; a Plan turn gets the plan refusal. Otherwise the
+ * call runs through the legacy `createBridgeTools` execute — validation, the tier, consent through the browser and
+ * the helper's job queue all stay in `bridge/service.ts`.
+ *
  * ## A detached turn sends NOTHING back (D6)
  *
  * When the request is aborted (a closed tab, a superseding send), the relay resolves every pending
@@ -36,7 +47,9 @@ import type {
   BetaManagedAgentsImageBlock,
   BetaManagedAgentsTextBlock,
 } from '@anthropic-ai/sdk/resources/beta/sessions/events';
+import { createBridgeTools } from '~/lib/.server/agent/bridge-tools';
 import { createMediaTools, type MediaToolContext } from '~/lib/.server/agent/media-tools';
+import type { BridgeRunContext, BridgeTurn } from '~/lib/.server/bridge/service';
 import { awaitClientToolResult } from '~/lib/.server/agent/mcp-relay';
 import type { McpLiveTool, McpToolCallEvent } from '~/lib/.server/agent/mcp-tools';
 import { createPreviewTools, type PreviewToolCallEvent } from '~/lib/.server/agent/preview-tools';
@@ -53,12 +66,30 @@ import type { FileMap } from '~/lib/.server/llm/constants';
 import { isGoogleVideoModel, mediaModelDefaults } from '~/lib/media/provider-defaults';
 import { projectGrep, projectList, projectRead } from './project-files';
 import type { CustomToolUse } from './events';
+import { MANAGED_BRIDGE_TOOL_NAMES } from './tools';
 
 export type ManagedResultBlock = BetaManagedAgentsTextBlock | BetaManagedAgentsImageBlock;
 
 export interface ToolAnswer {
   content: ManagedResultBlock[];
   isError: boolean;
+}
+
+/**
+ * What the dispatcher needs to answer the Desktop Client Bridge tools on one turn (unreal-engine-control D-P1).
+ */
+export interface ManagedBridgeContext {
+  /** The device this turn may drive, from `resolveBridgeTurn` (the user's most recently seen present device). */
+  turn: BridgeTurn;
+
+  /**
+   * The run context the bridge tools execute with — present only when `turn` is online. The tool-call id is
+   * added per call (it is the session event id, so a consent answer maps back to the call it gates).
+   */
+  runContext: Omit<BridgeRunContext, 'toolCallId'> | null;
+
+  /** The project's first build: the bridge is never driven on it (§4.17, D18), so every bridge call is refused. */
+  isFirstBuildTurn: boolean;
 }
 
 export interface DispatchContext {
@@ -95,6 +126,12 @@ export interface DispatchContext {
   mcp?: { tools: McpLiveTool[]; emit: (event: McpToolCallEvent) => void } | null;
 
   /**
+   * The Desktop Client Bridge on this turn (D-P1) — absent/`null` is the same as no connected computer: every
+   * bridge call is answered with `BRIDGE_UNAVAILABLE_ANSWER` and runs nothing.
+   */
+  bridge?: ManagedBridgeContext | null;
+
+  /**
    * A relayed call the browser did not answer in time (the relay's TIMER, `ClientToolResult.timedOut`).
    * The browser is treated as GONE, exactly like a closed tab (D6): the call is NOT answered — the session
    * waits at `requires_action` — and the engine detaches the request so a live tab can re-attach.
@@ -122,6 +159,52 @@ export const MEDIA_TOOLS: readonly string[] = Object.freeze(['generate_image', '
 
 export const MCP_TOOLS: readonly string[] = Object.freeze(['mcp_list_tools', 'mcp_call']);
 
+/** The Desktop Client Bridge tools (D-P1), routed to the legacy `createBridgeTools` executes. */
+export const BRIDGE_TOOLS: ReadonlySet<string> = new Set(MANAGED_BRIDGE_TOOL_NAMES);
+
+/**
+ * The first words of every refused bridge call — the reason follows (D-P1). Constant, so the model learns one
+ * sentence; it also marks the answer as an error (`ERROR_SHAPES`).
+ */
+export const BRIDGE_UNAVAILABLE_ANSWER = 'The Desktop Client Bridge is not available on this turn, so nothing ran.';
+
+/** Where the user connects a computer — named in every "not connected" reason. */
+const CONNECT_HINT =
+  'Tell the user to open the Desktop Client Bridge dialog (the cube icon in the chat box) and run the install ' +
+  'command it shows; never claim to have run a Unity, Unreal or Blender command.';
+
+/**
+ * Why this turn may not use the bridge, or `null` when it may (D-P1). Pure.
+ * @param bridge - The turn's bridge context; absent means no computer was resolved.
+ * @returns The reason sentence appended to `BRIDGE_UNAVAILABLE_ANSWER`, or `null` when the call may run.
+ */
+export function bridgeUnavailableReason(bridge: ManagedBridgeContext | null | undefined): string | null {
+  if (bridge?.isFirstBuildTurn) {
+    return (
+      "A project's first build never drives the user's desktop apps — finish the web build; the Desktop Client " +
+      'Bridge tools work from the next turn.'
+    );
+  }
+
+  const state = bridge?.turn.state ?? 'none';
+
+  if (state === 'online' && bridge?.runContext) {
+    return null;
+  }
+
+  if (state === 'disabled') {
+    return 'The Desktop Client Bridge is turned off on this server.';
+  }
+
+  if (state === 'offline') {
+    const deviceName = bridge?.turn.device?.name ?? 'the paired computer';
+
+    return `The computer "${deviceName}" is paired, but its helper is not running. ${CONNECT_HINT}`;
+  }
+
+  return `No computer is connected to this account. ${CONNECT_HINT}`;
+}
+
 /**
  * What a Plan turn may NOT call at all (managed-only plan D1) — refused before anything runs or is debited.
  * `project_write` / `project_edit` are not here: they are allowed inside `_specs/` and refused elsewhere.
@@ -132,6 +215,7 @@ export const PLAN_REFUSED_TOOLS: ReadonlySet<string> = new Set([
   'evaluate_in_game',
   ...MEDIA_TOOLS,
   'mcp_call',
+  ...BRIDGE_TOOLS,
 ]);
 
 /** The refusal a Plan turn gets for a tool it may not call. Starts like `PLAN_ONLY_REFUSAL`, so it is an error. */
@@ -273,6 +357,14 @@ const ERROR_SHAPES = [
   /does not exist — create it with write_file/,
   /^The media generation (was refused|could not start)/,
   /^The MCP tool .*could not run/,
+
+  /* The Desktop Client Bridge's refusals and failures (`bridge/service.ts`, `bridge-tools.ts`, D-P1). */
+  /^The Desktop Client Bridge (is not available|refused this|does not run this|helper|could not)/,
+  /^The user did not (allow this operation|answer the consent prompt)/,
+  /^The operation ran but reported a failure/,
+  /^No Desktop Client Bridge job/,
+  /^(unity|unreal|blender|bridge)_\w+ (needs \w+ —|\w+ must be|name ".*" is not allowed)/,
+  /^No Unreal Engine \S+ or newer with Unreal MCP was found/,
   /^generate_\w+ (was refused|has no default model|needs a ")/,
   /is a Google Veo model, and Veo is generated through/,
 ];
@@ -330,6 +422,13 @@ export function createManagedDispatcher(ctx: DispatchContext): ManagedDispatcher
    */
   const media = (ctx.media ? createMediaTools(ctx.media) : {}) as unknown as Record<string, Executable>;
 
+  /* The bridge tools exist only on a turn whose computer is connected; every other turn is refused per call. */
+  const bridgeRunContext = ctx.bridge?.runContext;
+  const bridgeTools = (bridgeRunContext ? createBridgeTools(bridgeRunContext) : {}) as unknown as Record<
+    string,
+    Executable
+  >;
+
   async function run(call: CustomToolUse): Promise<ToolAnswer> {
     const input = call.input ?? {};
 
@@ -379,6 +478,10 @@ export function createManagedDispatcher(ctx: DispatchContext): ManagedDispatcher
       return runMcp(call, input);
     }
 
+    if (BRIDGE_TOOLS.has(call.name)) {
+      return runBridge(call, input);
+    }
+
     const legacyName = WORKSPACE_TOOL_FOR[call.name];
     const tool = legacyName
       ? workspace[legacyName]
@@ -402,6 +505,24 @@ export function createManagedDispatcher(ctx: DispatchContext): ManagedDispatcher
     const content = toResultBlocks(tool, result);
 
     return { content, isError: looksLikeFailure(content) };
+  }
+
+  /**
+   * A Desktop Client Bridge tool (D-P1): refused at once, running nothing, unless this turn's computer is
+   * connected and the turn is not the first build; otherwise the legacy execute runs it — consent, the job
+   * queue and a capture's image block included.
+   */
+  async function runBridge(call: CustomToolUse, input: Record<string, unknown>): Promise<ToolAnswer> {
+    const reason = bridgeUnavailableReason(ctx.bridge);
+    const tool = bridgeTools[call.name];
+
+    if (reason || !tool) {
+      const why = reason ?? `${call.name} is not a Desktop Client Bridge tool on this server.`;
+
+      return { content: [text(`${BRIDGE_UNAVAILABLE_ANSWER} ${why}`)], isError: true };
+    }
+
+    return runWorkspace(tool, call, input);
   }
 
   /**

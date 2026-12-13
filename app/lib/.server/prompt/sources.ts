@@ -1,14 +1,16 @@
 /**
  * Doc-sync source map (SPEC §4.3, spec/doc-sync.md).
  *
- * The Agent Reference repo (`babylontoolkit/agent`) is the single editable source of domain
+ * The Agent Reference repo (`codewrxai/agent`) is the single editable source of domain
  * knowledge; this platform only ever reads SNAPSHOTS of it. Nothing here is fetched at generation
  * time — that is a hard rule (SPEC §1.3 principle 3). These URLs are read by the doc-sync BUILD,
  * whose output is stored as a `prompt_versions` row and served from our own store forever after.
  */
 
-export const AGENT_REPO = 'babylontoolkit/agent';
-export const SKILLS_REPO = 'babylontoolkit/skills';
+import type { GamePlatformId } from '~/types/game-registry';
+
+export const AGENT_REPO = 'codewrxai/agent';
+export const SKILLS_REPO = 'codewrxai/skills';
 
 const RAW = (repo: string, path: string) => `https://raw.githubusercontent.com/${repo}/main/${path}`;
 
@@ -80,7 +82,7 @@ export interface OnDemandBlock extends DocSource {
  *   - **`platform-host`** answers "what host am I running on?", which is wrong by default and wrong
  *     expensively: `project-installer.md` runs a BLOCKING platform-detection procedure whose table
  *     resolves us to **Bolt.new** (its signal is "running in a StackBlitz WebContainer" — which is us),
- *     pointing at a doc we do not sync and instructing a `StarterAssets.git` clone that cannot work
+ *     pointing at a doc we do not sync and instructing an `AppTemplate.git` clone that cannot work
  *     here. `web-app-builder.md` is OUR row: starter already mounted, nothing to clone, no network.
  *     A doc that prevents a wrong action on every turn is not the same kind of thing as a doc that
  *     helps when the task needs it, and only the second kind can be loaded on demand.
@@ -127,7 +129,7 @@ export const ON_DEMAND_BLOCKS: OnDemandBlock[] = [
      * ⚠️ This file also contains a **Next.js** full-stack guide (10,366 B) and a **Lovable** TanStack
      * adapter (3,365 B) — 13,731 bytes describing platforms this is not, which used to ride in every
      * prompt. Unbaking resolves it here; the SPLIT is worth reporting upstream, since the doc is
-     * authored in `babylontoolkit/agent` and is not ours to edit.
+     * authored in `codewrxai/agent` and is not ours to edit.
      */
     description:
       'How a Babylon Toolkit scene lives inside a React app: BabylonSceneViewer, SceneController, ' +
@@ -189,7 +191,7 @@ export const ON_DEMAND_BLOCKS: OnDemandBlock[] = [
 
   /*
    * UNBAKED 2026-07-16 — measured at 11,987 tokens, 19.8% of the entire cached prefix, on EVERY
-   * request. Its STEP 0 is a BLOCKING platform-detection + `StarterAssets.git` cloning procedure that
+   * request. Its STEP 0 is a BLOCKING platform-detection + `AppTemplate.git` cloning procedure that
    * this platform must never run: the starter template is mounted before the agent's first turn, and
    * `git` does not exist in WebContainer. A fifth of every request was teaching a procedure the
    * platform forbids — not dead weight but CONTRADICTION, the most expensive kind of token.
@@ -210,7 +212,7 @@ export const ON_DEMAND_BLOCKS: OnDemandBlock[] = [
     url: RAW(AGENT_REPO, 'references/project-installer.md'),
     description:
       'Toolkit package names, version pins, dependency lists and content-creation tooling. Load this ' +
-      'when adding or upgrading a package. NOTE: its platform-detection and StarterAssets cloning ' +
+      'when adding or upgrading a package. NOTE: its platform-detection and AppTemplate cloning ' +
       'steps do not apply here — this project is already scaffolded and there is no network or git.',
   },
 
@@ -321,7 +323,7 @@ export const ON_DEMAND_BLOCKS: OnDemandBlock[] = [
     /*
      * ⚠️ The doc this points at taught `GetKeyDown`/`GetKeyUp`/`GetKeyPress` — Unity `Input` names that
      * have NEVER existed in the runtime — and three consecutive generations shipped games that crashed
-     * in `update()`. Fixed at source (`babylontoolkit/agent@2025c9c`, 2026-08-05). Naming the real API
+     * in `update()`. Fixed at source (`codewrxai/agent@2025c9c`, 2026-08-05). Naming the real API
      * here is belt-and-braces, and it is also exactly what a description is for.
      */
     description:
@@ -486,7 +488,7 @@ export const ON_DEMAND_BLOCKS: OnDemandBlock[] = [
     path: 'references/unity-exporter-cli.md',
     url: RAW(AGENT_REPO, 'references/unity-exporter-cli.md'),
     description:
-      'How a Unity project is driven to author and export Babylon Toolkit levels (bt_* commands, the dev server, export rules). Load only when Unity Bridge tools are offered this turn and you are about to use them.',
+      'How a Unity project is driven to author and export Babylon Toolkit levels (bt_* commands, the dev server, export rules). Load only when Desktop Client Bridge tools are offered this turn and you are about to use them.',
   },
   {
     id: 'unity-editor-commands',
@@ -494,7 +496,7 @@ export const ON_DEMAND_BLOCKS: OnDemandBlock[] = [
     path: 'references/unity-editor-commands.md',
     url: RAW(AGENT_REPO, 'references/unity-editor-commands.md'),
     description:
-      "The unity command catalog: calling conventions, handles, safety rules, async polling, run_script/eval. Load only when Unity Bridge tools are offered and you need a command's details.",
+      "The unity command catalog: calling conventions, handles, safety rules, async polling, run_script/eval. Load only when Desktop Client Bridge tools are offered and you need a command's details.",
   },
   {
     id: 'unity-cli',
@@ -502,7 +504,7 @@ export const ON_DEMAND_BLOCKS: OnDemandBlock[] = [
     path: 'references/unity-cli-reference.md',
     url: RAW(AGENT_REPO, 'references/unity-cli-reference.md'),
     description:
-      'The top-level unity binary (status, editors, projects, logs, tests, licences). Load only when Unity Bridge tools are offered and you will call unity_cli.',
+      'The top-level unity binary (status, editors, projects, logs, tests, licences). Load only when Desktop Client Bridge tools are offered and you will call unity_cli.',
   },
   {
     id: 'unity-authoring-recipes',
@@ -510,7 +512,7 @@ export const ON_DEMAND_BLOCKS: OnDemandBlock[] = [
     path: 'references/unity-authoring-recipes.md',
     url: RAW(AGENT_REPO, 'references/unity-authoring-recipes.md'),
     description:
-      'How each Unity feature (materials, lights, bakes, probes, terrain, physics, navmesh, animation) survives the export to BabylonJS. Load only when Unity Bridge tools are offered and you are authoring a level.',
+      'How each Unity feature (materials, lights, bakes, probes, terrain, physics, navmesh, animation) survives the export to BabylonJS. Load only when Desktop Client Bridge tools are offered and you are authoring a level.',
   },
   {
     id: 'blender-cli',
@@ -518,7 +520,7 @@ export const ON_DEMAND_BLOCKS: OnDemandBlock[] = [
     path: 'references/unity-blender-cli.md',
     url: RAW(AGENT_REPO, 'references/unity-blender-cli.md'),
     description:
-      'Driving headless Blender with bpy: import/export, rigging and weights, LODs, baking, rendering, the Unity round trip. Load only when Unity Bridge tools are offered and you will call blender_run_script.',
+      "Driving headless Blender with bpy: import/export, rigging and weights, LODs, baking, rendering, the Unity round trip — and a ThreeJS game's models and GLB export. Load only when Desktop Client Bridge tools are offered and you will call blender_run_script.",
   },
   {
     id: 'unity-exporter-licensing',
@@ -526,7 +528,7 @@ export const ON_DEMAND_BLOCKS: OnDemandBlock[] = [
     path: 'references/unity-exporter-licensing.md',
     url: RAW(AGENT_REPO, 'references/unity-exporter-licensing.md'),
     description:
-      'Which Babylon Toolkit licence makes an export interactive, and how licence.json and companyName are checked. Load only when Unity Bridge tools are offered and an export is missing its components.',
+      'Which Babylon Toolkit licence makes an export interactive, and how licence.json and companyName are checked. Load only when Desktop Client Bridge tools are offered and an export is missing its components.',
   },
   {
     id: 'unity-exporter-internals',
@@ -534,9 +536,32 @@ export const ON_DEMAND_BLOCKS: OnDemandBlock[] = [
     path: 'references/unity-exporter-internals.md',
     url: RAW(AGENT_REPO, 'references/unity-exporter-internals.md'),
     description:
-      'CanvasToolsExporter.BuildProject, EditorBuildType, DefaultProjectFolder, exporter settings, and game levels versus asset containers. Load only when Unity Bridge tools are offered and a bt_* export behaves unexpectedly.',
+      'CanvasToolsExporter.BuildProject, EditorBuildType, DefaultProjectFolder, exporter settings, and game levels versus asset containers. Load only when Desktop Client Bridge tools are offered and a bt_* export behaves unexpectedly.',
   },
 ];
+
+/** The id of the Blender reference (`references/unity-blender-cli.md`) in `ON_DEMAND_BLOCKS`. */
+export const BLENDER_REFERENCE_ID = 'blender-cli';
+
+/**
+ * The Blender reference a turn is pointed at (validate-desktop-client-bridge T4): a ThreeJS game's content is modelled
+ * in Blender through the bridge, so a ThreeJS turn that is offered the bridge tools names this document — and no other
+ * turn does (§4.2.8: it is ~100 KB, so it is never inlined and never named where it cannot be used). Decided by the
+ * project's platform and the bridge state, never by the user's words.
+ * @param gamePlatform - The project's game platform, when known.
+ * @param bridgeToolsOffered - Whether this turn's computer is connected, so the bridge tools can run.
+ * @returns The Blender reference block, or null when the turn should not be pointed at it.
+ */
+export function blenderReferenceFor(
+  gamePlatform: GamePlatformId | null | undefined,
+  bridgeToolsOffered: boolean,
+): OnDemandBlock | null {
+  if (gamePlatform !== 'threejs' || !bridgeToolsOffered) {
+    return null;
+  }
+
+  return ON_DEMAND_BLOCKS.find((block) => block.id === BLENDER_REFERENCE_ID) ?? null;
+}
 
 /**
  * Synced for editor IntelliSense (§4.1) and available to the agent on demand — NEVER baked into
@@ -587,7 +612,7 @@ export const DECLARATION_FILES: DocSource[] = [
 /**
  * 🔴 A DOC THAT THE ROUTER INDEX POINTS AT AND THIS PLATFORM DELIBERATELY DOES NOT SERVE.
  *
- * `reference.md` is authored in `babylontoolkit/agent` for every host, so its routing table names
+ * `reference.md` is authored in `codewrxai/agent` for every host, so its routing table names
  * documents that are correct elsewhere and wrong here. It is BAKED into our prompt, and since Phase 2
  * the model has a tool — so it will follow that table and ask. Answering "no reference named classic"
  * is technically true and actively misleading: it reads as a platform fault, and the model's next move
@@ -617,7 +642,7 @@ export const EXCLUDED_REFERENCES: Record<string, string> = {
  * used to be unfollowable, and after Phase 2 it became *nearly* followable — the document is right
  * there behind `load_reference`, under a name the doc never mentions.
  *
- * Accepting the URL closes that gap **without one byte changing in `babylontoolkit/agent`**, which is
+ * Accepting the URL closes that gap **without one byte changing in `codewrxai/agent`**, which is
  * the whole point: the docs stay correct for VS Code, Copilot and every other host, and they become
  * literally executable here. A model that reads "fetch <url>" and calls `load_reference('<url>')` is
  * doing exactly as it was told.

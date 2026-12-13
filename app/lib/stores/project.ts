@@ -7,7 +7,7 @@
  * project has been built on.
  */
 import { atom } from 'nanostores';
-import type { GameRegistryEntry } from '~/types/game-registry';
+import type { GamePlatformId, GameRegistryEntry } from '~/types/game-registry';
 
 export interface ProjectSeed {
   entry: GameRegistryEntry;
@@ -46,6 +46,13 @@ export interface ProjectSeed {
    * surfaces below therefore do not name the entry on this path.
    */
   seedSource?: 'explicit' | 'inferred';
+
+  /**
+   * The game platform the project was created on (the landing pill's choice at creation). The chip
+   * names it and offers only its entries, because re-seeding can never change a project's platform.
+   * Absent reads as the entry's own platform.
+   */
+  platform?: GamePlatformId;
 }
 
 export const projectSeedStore = atom<ProjectSeed | null>(null);

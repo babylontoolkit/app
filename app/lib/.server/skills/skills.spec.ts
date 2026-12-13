@@ -63,6 +63,8 @@ describe('bundle validation matrix', () => {
     ['name does not match folder', 'bt-plan', VALID, /does not match/i],
     ['uppercase name', 'BtSpec', '---\nname: BtSpec\ndescription: d\n---\n\nB', /lowercase/i],
     ['underscored name', 'bt_spec', '---\nname: bt_spec\ndescription: d\n---\n\nB', /lowercase/i],
+    ['reserved word claude', 'claude-tools', '---\nname: claude-tools\ndescription: d\n---\n\nB', /reserved/i],
+    ['reserved word anthropic', 'bt-anthropic', '---\nname: bt-anthropic\ndescription: d\n---\n\nB', /reserved/i],
   ])('rejects %s', (_label, folder, source, reason) => {
     const result = validateSkill(folder, source);
 

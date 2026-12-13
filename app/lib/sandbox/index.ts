@@ -14,8 +14,8 @@
  * toggle: the providers have different lifecycles, different latency, and different costs, so a build
  * per target is honest where a live switch would invite mixing them in one session.
  *
- * 🔴 **It can only select a provider that `ENABLED_SANDBOX_PROVIDERS` allows — today, Nodepod alone.**
- * WebContainer and CodeSandbox are present, complete and dormant: unreachable by any configuration,
+ * 🔴 **It can only select a provider that `ENABLED_SANDBOX_PROVIDERS` allows — today, Nodepod and WebContainer.**
+ * CodeSandbox is present, complete and dormant: unreachable by any configuration,
  * re-enabled only by editing that list (and the test pinning it). See `~/lib/common/sandbox-runtime.ts`.
  *
  * ⚠️ **`VITE_`-prefixed on purpose, and this is the one case where that is correct.** Vite inlines
@@ -26,6 +26,7 @@
  */
 import type { SandboxProvider } from './types';
 import { SandboxProjectMismatchError, SandboxUnavailableError } from './errors';
+import { createWebContainerSessionRecorder, type WebContainerSessionRecorder } from './webcontainer-session';
 
 export type * from './types';
 export {
@@ -235,12 +236,13 @@ export async function runtimeSupportsNativeAddons(): Promise<boolean> {
  * Evaluate the chosen provider's modules and connect.
  *
  * 🔴 **BOTH branches are dynamic imports, and that is load-bearing — not a bundling nicety.**
- * `~/lib/webcontainer` BOOTS THE CONTAINER AS AN IMPORT SIDE EFFECT: the module body runs
- * `WebContainer.boot()` under its own `!import.meta.env.SSR` guard, so merely naming it at the top of
- * this file starts a runtime we may have decided not to use. Measured with
- * `VITE_SANDBOX_PROVIDER=codesandbox`: the browser downloaded StackBlitz's WASM bundles
- * (`w-credentialless-staticblitz.com/*.wasm`) and booted a WebContainer that nothing would ever
- * read — on every page load, alongside the CodeSandbox connection. Two runtimes, one used.
+ * `~/lib/webcontainer` USED TO boot the container as an import side effect (its module body ran
+ * `WebContainer.boot()`), so merely naming it at the top of this file started a runtime we might have
+ * decided not to use. Measured with `VITE_SANDBOX_PROVIDER=codesandbox`: the browser downloaded
+ * StackBlitz's WASM bundles (`w-credentialless-staticblitz.com/*.wasm`) and booted a WebContainer that
+ * nothing would ever read — on every page load, alongside the CodeSandbox connection. Two runtimes, one
+ * used. The boot is lazy now (`bootWebContainer`, first awaited below), but the StackBlitz package is
+ * still a download a build that does not use it must never pay, so the import stays dynamic.
  *
  * A static import is a *decision to run* that module, and a ternary below it cannot undo one. So the
  * chosen provider is the only one whose module is ever evaluated, and neither vendor is a download
@@ -339,7 +341,7 @@ export function onSandboxFailure(notify: (error: Error) => void): void {
  * server's deliberately-retryable 503 was terminal in the client: the only recovery was a page
  * reload. Here a failed attempt clears itself and the next call tries again.
  */
-export function bootForProject(projectId?: string): Promise<SandboxProvider> {
+function bootOrJoinForProject(projectId?: string): Promise<SandboxProvider> {
   if (import.meta.env.SSR) {
     // Nothing boots during a server render; the never-resolving promise is the honest value.
     return state.sandbox;
@@ -413,6 +415,42 @@ export function bootForProject(projectId?: string): Promise<SandboxProvider> {
   });
 
   return attempt;
+}
+
+/**
+ * Records a WebContainer licence session the first time each project opens on each boot (T3, D5).
+ * A no-op on every other runtime; it never throws and is never awaited.
+ */
+const recordWebContainerSession: WebContainerSessionRecorder = createWebContainerSessionRecorder({
+  providerId: SANDBOX_PROVIDER,
+});
+
+/**
+ * Boot the sandbox for a PROJECT, or join the boot already running for it — see
+ * {@link bootOrJoinForProject} for the whole contract (idempotent, never a second VM, a mismatched
+ * project refused, a failed attempt not cached).
+ *
+ * Every project open passes through here (mount, creation, import), which is why the WebContainer
+ * session count is taken here: once the runtime is up, the project it now serves is recorded. The
+ * recording hangs off the boot as a side branch — the caller gets the boot's own promise back, so a
+ * recording can neither delay nor fail it.
+ *
+ * @param projectId - The project being opened. Required on a runtime that needs one.
+ * @returns The booted provider.
+ */
+export function bootForProject(projectId?: string): Promise<SandboxProvider> {
+  const booted = bootOrJoinForProject(projectId);
+
+  if (projectId) {
+    booted.then(
+      (provider) => recordWebContainerSession(provider, projectId),
+      () => {
+        /* A failed boot opened no session; the caller reports the failure. */
+      },
+    );
+  }
+
+  return booted;
 }
 
 /*

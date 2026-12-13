@@ -2,7 +2,7 @@ import { atom, map, type MapStore, type ReadableAtom, type WritableAtom } from '
 import type { EditorDocument, ScrollPosition } from '~/components/editor/codemirror/CodeMirrorEditor';
 import { ActionRunner } from '~/lib/runtime/action-runner';
 import type { ActionCallbackData, ArtifactCallbackData } from '~/lib/runtime/message-parser';
-import { sandbox } from '~/lib/sandbox';
+import { sandbox, type SandboxFileSystem } from '~/lib/sandbox';
 import type { ITerminal } from '~/types/terminal';
 import { unreachable } from '~/utils/unreachable';
 import { EditorStore } from './editor';
@@ -46,6 +46,34 @@ export type ArtifactUpdateState = Pick<ArtifactState, 'title' | 'closed'>;
 type Artifacts = MapStore<Record<string, ArtifactState>>;
 
 export type WorkbenchViewType = 'code' | 'diff' | 'preview';
+
+/** The project's own `.env` files, in its root. Vite restarts its server whenever one is written. */
+const ROOT_ENV_FILE = /^\.env(\..+)?$/;
+
+/**
+ * Whether a write would leave a root `.env` file exactly as it is. Writing it anyway would restart the
+ * dev server for nothing.
+ * @param files - The sandbox's file system.
+ * @param projectRelativePath - The file about to be written.
+ * @param content - The content about to be written.
+ * @returns True when the file is a root `.env` file that already has this content.
+ */
+async function isUnchangedEnvFile(
+  files: SandboxFileSystem,
+  projectRelativePath: string,
+  content: string,
+): Promise<boolean> {
+  if (!ROOT_ENV_FILE.test(projectRelativePath)) {
+    return false;
+  }
+
+  try {
+    return (await files.readFile(projectRelativePath, 'utf-8')) === content;
+  } catch {
+    // The file does not exist yet.
+    return false;
+  }
+}
 
 export class WorkbenchStore {
   #previewsStore = new PreviewsStore(sandbox);
@@ -418,7 +446,10 @@ export class WorkbenchStore {
       await sb.fs.mkdir(dir, { recursive: true });
     }
 
-    await sb.fs.writeFile(rel, content);
+    if (!(await isUnchangedEnvFile(sb.fs, rel, content))) {
+      await sb.fs.writeFile(rel, content);
+    }
+
     this.#filesStore.recordAgentWrite(rel, content);
 
     const key = toSandboxStoreKey(rel, WORK_DIR);
@@ -761,7 +792,7 @@ export class WorkbenchStore {
         /*
          * Write-through: the runner just put these bytes on the sandbox FS, so the map records them
          * NOW rather than a watcher round-trip later. On a server provider that lag is real (network
-         * per file), and everything that serializes the map — working copy, local checkpoints —
+         * per file), and everything that serializes the map — checkpoints, exports, pushes —
          * otherwise captures a stale prefix of the generation (see FilesStore.recordAgentWrite).
          */
         (filePath, content) => this.#filesStore.recordAgentWrite(filePath, content),

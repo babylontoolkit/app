@@ -10,7 +10,7 @@
  * the wrong way round for the one thing whose collision destroys data:
  *
  *   - `ensureServerChatId` reuses `metadata.serverChatId` if the atom has one, so an inherited id makes
- *     the new chat save over the old chat's server transcript — the only copy we hold (§4.5.4b).
+ *     the new chat save over the old chat's file in the project folder.
  *   - `storeMessageHistory` mints a local id only `if (!chatId.get())`, so an inherited `chatId` makes
  *     the new chat overwrite the old chat's IndexedDB record too.
  *

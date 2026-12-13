@@ -47,6 +47,7 @@ import {
   type RepoRef,
 } from './provider';
 import { classifyFetchedBlob } from './fetch-decode';
+import { readBodyWithinLimit, RepositoryTooLargeError } from './repository-archive';
 import { runBounded, withRetry } from './bounded-queue';
 import { createScopedLogger } from '~/utils/logger';
 
@@ -67,6 +68,18 @@ interface GitLabCommitAction {
   encoding?: 'base64' | 'text';
 }
 
+/** What GitLab says about a project itself. `visibility` is `public`, `internal` or `private`. */
+export interface GitLabProjectDetails {
+  path_with_namespace: string;
+  default_branch: string | null;
+  visibility?: string;
+}
+
+/** The most response bytes a blob of this size can need: base64 is 4 for 3, plus line breaks and the JSON around it. */
+function blobResponseLimit(sourceBytes: number): number {
+  return Math.ceil(sourceBytes * 1.4) + 4096;
+}
+
 /** GitLab's maximum page size; `MAX_BRANCH_PAGES` bounds a remote-driven loop, as `_listTree` does. */
 const MAX_BRANCH_PAGES = 20;
 
@@ -76,11 +89,17 @@ export class GitLabProvider implements GitProvider {
   private readonly _token: string;
   private readonly _host: string;
   private readonly _fetch: typeof fetch;
+  private readonly _maxSourceBytes: number | undefined;
 
-  constructor(token: string, options: { host?: string; fetchImpl?: typeof fetch } = {}) {
+  /**
+   * `maxSourceBytes` makes `fetchTree` stop downloading once the files together pass it, instead of
+   * holding a whole repository only to refuse it afterwards. Absent = no ceiling while reading.
+   */
+  constructor(token: string, options: { host?: string; fetchImpl?: typeof fetch; maxSourceBytes?: number } = {}) {
     this._token = token;
     this._host = (options.host ?? GITLAB_DEFAULT_HOST).replace(/\/+$/, '');
     this._fetch = options.fetchImpl ?? fetch;
+    this._maxSourceBytes = options.maxSourceBytes;
   }
 
   /** `group/subgroup/project` → the URL-encoded id GitLab wants in a path segment. */
@@ -88,7 +107,10 @@ export class GitLabProvider implements GitProvider {
     return encodeURIComponent(repoFullName(ref));
   }
 
-  private async _request<T>(path: string, init: RequestInit & { rawQuery?: string } = {}): Promise<T> {
+  private async _request<T>(
+    path: string,
+    init: RequestInit & { rawQuery?: string; maxResponseBytes?: number } = {},
+  ): Promise<T> {
     const url = `${this._host}/api/v4${path}${init.rawQuery ? `?${init.rawQuery}` : ''}`;
 
     let response: Response;
@@ -120,6 +142,10 @@ export class GitLabProvider implements GitProvider {
 
     if (response.status === 204) {
       return undefined as T;
+    }
+
+    if (init.maxResponseBytes !== undefined) {
+      return JSON.parse(new TextDecoder().decode(await readBodyWithinLimit(response, init.maxResponseBytes))) as T;
     }
 
     return (await response.json()) as T;
@@ -255,6 +281,15 @@ export class GitLabProvider implements GitProvider {
   }
 
   /**
+   * What GitLab says about a project, as far as this token (or nobody, without one) may know.
+   *
+   * @throws GitProviderError `not-found` for a project that is absent OR not visible; GitLab answers both alike.
+   */
+  async getProjectDetails(ref: Pick<RepoRef, 'owner' | 'repo'>): Promise<GitLabProjectDetails> {
+    return this._request<GitLabProjectDetails>(`/projects/${this._projectId(ref)}`);
+  }
+
+  /**
    * The project's default branch (see `GitProvider.getDefaultBranch`).
    *
    * The project path must be URL-ENCODED into one segment (`_projectId`) — GitLab has no
@@ -268,9 +303,7 @@ export class GitLabProvider implements GitProvider {
    */
   async getDefaultBranch(ref: Pick<RepoRef, 'owner' | 'repo'>): Promise<string | null> {
     try {
-      const project = await this._request<{ default_branch: string | null }>(`/projects/${this._projectId(ref)}`);
-
-      return project.default_branch ?? null;
+      return (await this.getProjectDetails(ref)).default_branch ?? null;
     } catch (error) {
       if (error instanceof GitProviderError && error.kind === 'not-found') {
         return null;
@@ -392,13 +425,28 @@ export class GitLabProvider implements GitProvider {
     const tree = await this._listTree(ref, head);
     const blobs = tree.filter((entry) => entry.type === 'blob');
     const files: SerializedFileMap = {};
+    const maxSourceBytes = this._maxSourceBytes ?? Infinity;
+    let sourceBytes = 0;
 
     const entries = await runBounded(blobs, async (entry) => {
+      /* `runBounded` finishes every item, so each one left has to stop by itself once the limit is passed. */
+      if (sourceBytes > maxSourceBytes) {
+        throw new RepositoryTooLargeError('bytes', sourceBytes);
+      }
+
       const blob = await this._request<{ content: string; encoding: string }>(
         `/projects/${this._projectId(ref)}/repository/blobs/${entry.id}`,
+        { maxResponseBytes: blobResponseLimit(maxSourceBytes - sourceBytes) },
       );
 
-      return { path: entry.path, dirent: classifyFetchedBlob(entry.path, blob.content) };
+      const dirent = classifyFetchedBlob(entry.path, blob.content);
+      sourceBytes += dirent.type === 'file' ? (dirent.size ?? 0) : 0;
+
+      if (sourceBytes > maxSourceBytes) {
+        throw new RepositoryTooLargeError('bytes', sourceBytes);
+      }
+
+      return { path: entry.path, dirent };
     });
 
     for (const entry of entries) {

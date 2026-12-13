@@ -10,9 +10,8 @@
  *
  * Two properties, both silent:
  *
- *   - **`provider` is on the wire.** The route defaults a missing provider to `github` for rows linked
- *     before §4.5.4b, so an omission does not fail — it records a GitLab project as GitHub, and the
- *     first symptom is a push resolving the wrong token against the wrong host. Asserted on the
+ *   - **`provider` is on the wire.** Provider, repository and branch are one fact, and the route refuses
+ *     one without the others. Asserted on the
  *     SERIALIZED body: an arguments-shaped check passes for a value that was destructured away before
  *     `JSON.stringify` ran.
  *   - **It returns an outcome and never throws.** Its one production caller runs it after an import's
@@ -21,7 +20,30 @@
  *     control proving the assertion could have seen a throw.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LocalProjectData } from '~/lib/local-project/project-format';
 import { linkProjectToRepo } from './projects';
+
+/** The project's folder, which holds the link every request carries. */
+const folder = vi.hoisted(() => ({ facts: {} as Partial<LocalProjectData>, isOpen: true }));
+
+vi.mock('~/lib/local-project', () => ({
+  readProjectFacts: async () => {
+    if (!folder.isOpen) {
+      throw new Error('Your projects folder is not open.');
+    }
+
+    return folder.facts;
+  },
+  saveProjectFacts: async (_projectId: string, patch: Partial<LocalProjectData>) => {
+    if (!folder.isOpen) {
+      throw new Error('Your projects folder is not open.');
+    }
+
+    folder.facts = { ...folder.facts, ...patch };
+
+    return folder.facts;
+  },
+}));
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -45,6 +67,8 @@ function htmlResponse(status: number): Response {
 let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
+  folder.facts = {};
+  folder.isOpen = true;
   fetchMock = vi.fn();
   vi.stubGlobal('fetch', fetchMock);
 });
@@ -145,7 +169,7 @@ describe('failures are values, never throws', () => {
 
     // The control: had it thrown, this is what we would be looking at.
     expect(outcome).not.toBe('THREW');
-    expect(outcome).toEqual({ ok: false, message: 'That project is not yours.' });
+    expect(outcome).toEqual({ ok: false, retryable: false, message: 'That project is not yours.' });
   });
 
   it('turns a 5xx into `{ ok: false }` and names the status when the body says nothing', async () => {
@@ -186,9 +210,20 @@ describe('failures are values, never throws', () => {
 });
 
 describe('the happy path', () => {
-  it('reports `{ ok: true }` and nothing else', async () => {
-    fetchMock.mockResolvedValue(jsonResponse({ ok: true, project: { id: 'proj-42' } }));
+  const LINK = { provider: 'gitlab', repository: 'group/my-game', branch: 'trunk' };
+
+  it('writes the link the server checked to the project folder', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ ok: true, link: LINK }));
 
     await expect(link()).resolves.toEqual({ ok: true });
+    expect(folder.facts.gitLink).toEqual(LINK);
+  });
+
+  /** The folder is the only place a link is kept: a link that is not in it does not exist. */
+  it('does not report a link the folder would not take', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ ok: true, link: LINK }));
+    folder.isOpen = false;
+
+    await expect(link()).resolves.toMatchObject({ ok: false, retryable: true });
   });
 });

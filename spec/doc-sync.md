@@ -6,7 +6,7 @@ Consumes the Agent Reference repo into versioned, cached system prompts. The Git
 
 ## Sources
 
-- Root: `https://raw.githubusercontent.com/babylontoolkit/agent/main/reference.md`
+- Root: `https://raw.githubusercontent.com/codewrxai/agent/main/reference.md`
 - Sub-docs (baked into base prompt, in order): `references/node-esm.md` (primary style), `references/scene-components.md`, `references/react-framework.md`, `references/ui-design-system.md`, `references/training-reference.md`
 - On-demand block: `references/shader-materials.md`
 - Excluded: `references/classic.md` (UMD — platform is ESM-only)

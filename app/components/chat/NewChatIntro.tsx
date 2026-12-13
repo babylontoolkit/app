@@ -8,6 +8,9 @@
  * prompt box in it, identical to a dead screen and identical to a chat that failed to load. Reported as
  * "the screen is so plain i don't know that i am at a new chat".
  *
+ * The same card opens a project that was just claimed from its folder, which has no earlier conversation, so
+ * every sentence here must be true for both.
+ *
  * The state is genuinely unusual and worth naming: the workbench is full of a game, and the assistant
  * remembers none of the conversation that built it. That is the FEATURE — the conversation is uncached
  * and re-sent in full every turn, so dropping it is the saving (`spec/context-budget.md`) — but a user
@@ -54,14 +57,14 @@ export function NewChatIntro() {
         </div>
 
         <p className="text-sm text-bolt-elements-textSecondary mb-3">
-          A fresh conversation on the same game. Your files are untouched — this chat just starts with no history.
+          A new conversation about this project. Its files are untouched, and this chat starts with no history.
         </p>
 
         <ul className="flex flex-col gap-1.5 text-xs text-bolt-elements-textSecondary">
           <li className="flex items-start gap-2">
             <div className="i-ph:check-circle-duotone text-sm text-bolt-elements-icon-success shrink-0 mt-px" />
             <span>
-              Your project is loaded and unchanged — everything in the workbench is exactly where you left it.
+              Your project is loaded and unchanged: the workbench shows the files of its folder on your computer.
             </span>
           </li>
           <li className="flex items-start gap-2">
@@ -73,7 +76,7 @@ export function NewChatIntro() {
           </li>
           <li className="flex items-start gap-2">
             <div className="i-ph:eraser-duotone text-sm text-bolt-elements-textTertiary shrink-0 mt-px" />
-            <span>It does not remember the earlier conversation. Your other chats are in the sidebar.</span>
+            <span>It does not remember earlier conversations. The chats saved in this project are in the sidebar.</span>
           </li>
         </ul>
       </div>

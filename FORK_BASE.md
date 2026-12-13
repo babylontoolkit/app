@@ -22,7 +22,7 @@ Per SPEC §2.1/§2.1a: **indefinite pull compatibility** — monthly pulls (and 
 
 - System prompt pipeline replaced (SPEC §4.3)
 - Project creation: templates-only (SPEC §4.4)
-- Persistence: Supabase hosted layer replaces local-first storage (SPEC §4.5) — **and as of §4.5.4b the FILES go to the user's own git repo, not to us at all.** See the Stage-6 map below; this is the single largest behavioural divergence from upstream, since bolt.diy persists projects locally and we persist them in the user's GitHub/GitLab account.
+- Persistence: a project, its files and its conversations, is a folder on the user's computer (SPEC §4.5.4d, 2026-12-12). Upstream keeps the chat in the browser's IndexedDB; here that is only a cache. Accounts, billing and published games are in Supabase.
 - LLM calls moved server-side behind agent proxy + credit gate (SPEC §3, §4.2)
 - Provider picker demoted to Settings › Advanced / BYOK (SPEC §2.3)
 - Skills runtime added (SPEC §4.11)
@@ -138,6 +138,8 @@ public by design. Do not merge the two.
 
 ## Upstream files touched — Stage 6 (repo-primary persistence, SPEC §4.5.4b)
 
+> This table is the record of the 2026-07-16 change. The project folder replaced that model on 2026-12-12 (SPEC §4.5.4d), and the routes for snapshots, seeds, remix and project publishing named here no longer exist.
+
 **The merge picture:** upstream bolt.diy persists a project in the browser (IndexedDB) and has no concept of a permanent home for it. We now persist it in the USER'S OWN git repo. That is a bigger philosophical divergence than the diff suggests — but the diff itself stays modest, because almost all of it is new files. The upstream file that matters on a pull is `app/lib/persistence/useChatHistory.ts`.
 
 | File | Change |
@@ -240,6 +242,14 @@ Not touched (deliberately): HTTP `User-Agent: 'bolt.diy-app'` identifiers (funct
 | File | Change |
 |---|---|
 | `uno.config.ts` | `presetIcons` collections: register `ph` + `svg-spinners` explicitly. Upstream relies on presetIcons' filesystem loader, which it installs only when `!process.env.VSCODE_CWD` (it assumes VS Code means the UnoCSS extension is the host). A dev server started from VS Code's integrated terminal inherits that var, so every `i-ph:*` / `i-svg-spinners:*` icon silently rendered blank. Loading the collections ourselves is launch-environment independent. Upstream-mergeable (additive keys). |
+
+## Upstream files touched — 2026-12-13 (a stopped dev server is started again — SPEC §8, `spec/sandbox-nodepod.md`)
+
+| File | Change |
+|---|---|
+| `app/utils/shell.ts` | Additive: `BoltShell.runningCommandId` names the command running in the terminal, read from the shell's own begin/exit signals, so a command the user typed counts too. |
+| `app/lib/persistence/useChatHistory.ts` | Additive: starts the recovery for the open project (`dev-server-recovery.ts`) and stops it when the project closes; `runProjectRunnable` takes `quiet` so a recovery shows one message. |
+| `app/lib/stores/workbench.ts` | `writeAgentFile` skips a root `.env*` write whose content is unchanged, so Vite does not restart for nothing. |
 
 ## Upstream files touched — 2026-07-19 (outbound-route spend-hole hardening — SPEC §5, §2.1b, `spec/spend-holes.md`)
 

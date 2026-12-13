@@ -29,7 +29,13 @@ import { createEventReducer, type CustomToolUse, type ManagedTerminal, type Sess
 
 const logger = createScopedLogger('managed-turn');
 
-/** Custom tools that change the project (or the turn's checklist) — serialised per turn (`answer`). */
+/**
+ * Custom tools that change the project (or the turn's checklist) — serialised per turn (`answer`).
+ *
+ * The Desktop Client Bridge tools are deliberately NOT here (unreal-engine-control D-P1): they change the user's
+ * desktop projects, not this one, and the helper's own queue already runs one job at a time — serialising them
+ * here as well would hold a project write behind a consent prompt the user has not answered yet.
+ */
 export const MUTATING_TOOLS: ReadonlySet<string> = new Set([
   'project_write',
   'project_edit',
@@ -76,9 +82,15 @@ export interface ManagedTurnInput {
   /**
    * The session event id of this turn's `user.message`, reported once, as soon as it is known — from the
    * send's response, the stream's echo, or (on resume) the replay. It names the TURN across requests: a
-   * detached request and the resume that finishes it see the same id (T10's transcript key).
+   * detached request and the resume that finishes it see the same id.
    */
   onTurnId?: (userMessageEventId: string) => void;
+
+  /**
+   * The session has taken this turn's message: what it carries is in the session's history from now on. Never
+   * called for a resume (nothing is sent), a send that failed, or one cut off before its answer arrived.
+   */
+  onMessageAccepted?: () => void;
 
   /** Every LIVE session event, for the status panel's step label (`step.ts`). Replayed events are not sent. */
   onEvent?: (event: SessionEventLike) => void;
@@ -340,6 +352,7 @@ export async function* runManagedTurn(input: ManagedTurnInput): AsyncGenerator<A
         { signal: abortSignal },
       );
 
+      input.onMessageAccepted?.();
       noteTurnId(sent?.data?.find((event) => event.type === 'user.message')?.id);
     }
   } catch (error) {

@@ -2,7 +2,7 @@
 
 > **Engine scope (2026-10-01).** The runtime tools below (`load_skill`, `read_skill_resource`, the index, sticky skills, `MAX_SKILL_LOADS`) are the LEGACY engine's. On the managed engine (SPEC §4.2) the synced skills are attached to the provisioned agent through Anthropic's Skills API — the same synced versions, the same `skills/exclusions.ts` — and the agent reads them on demand. Sync is unchanged and feeds both.
 
-Claude Code-style skill support in the platform chat: the workflow skills in `github.com/babylontoolkit/skills` (bt-spec, bt-plan, bt-design, …) are slash-invocable (`/bt-spec <task>`) and auto-loadable by description. agentskills.io-compliant progressive disclosure; we conform to the open spec, we do not extend it. All repo skills sync and are invocable by default — except the platform exclusion list (§"Platform-excluded skills" below).
+Claude Code-style skill support in the platform chat: the workflow skills in `github.com/codewrxai/skills` (bt-spec, bt-plan, bt-design, …) are slash-invocable (`/bt-spec <task>`) and auto-loadable by description. agentskills.io-compliant progressive disclosure; we conform to the open spec, we do not extend it. All repo skills sync and are invocable by default — except the platform exclusion list (§"Platform-excluded skills" below).
 
 ## Sync (extends doc-sync)
 
@@ -72,7 +72,7 @@ then **withdrawn**. Every failure was silent:
 | `'ui'` matched as a bare substring | `"why is my build failing"` (b‑**ui**‑ld) inlined `bt-design` — 24KB into the cached prefix, on a debugging question |
 | 3 of 10 synced skills had **no entry** | `bt-copycat`, `bt-plan`, `bt-execute` could never load — two-thirds of the product's own spec → plan → execute workflow |
 | `description` was never read | The index calls it THE trigger ("fix it in the repo and resync"); fixing it changed nothing |
-| Table lives in the wrong repo | Skills are authored in `babylontoolkit/skills`; a new skill needed a TypeScript edit here to become reachable |
+| Table lives in the wrong repo | Skills are authored in `codewrxai/skills`; a new skill needed a TypeScript edit here to become reachable |
 | The invoked skill's **body** was routing input | `/bt-spec` inlined `bt-landing` because bt-spec's SKILL.md contains the word "landing" — and routing is sticky, so it stayed wrong all conversation |
 | The tool was withdrawn when the table fired | The prompt said "Call `load_skill(name)`" while the tool was absent — a dangling instruction, and a wrong choice was uncorrectable |
 
@@ -200,7 +200,7 @@ Canvas project, which owes no build since 2026-08-14, is not a first build turn 
 
 **Never regress, each silent:**
 
-- **The edge is DATA from `babylontoolkit/skills`, never a table here.** A hardcoded
+- **The edge is DATA from `codewrxai/skills`, never a table here.** A hardcoded
   `bt-landing → bt-design` would be a second copy of a fact authored elsewhere, free to go stale the
   day the skill changes — and it is exactly what the 2026-07-26 keyword-router deletion removed. A new
   skill must never need a TypeScript edit in this repo to work.
@@ -221,5 +221,5 @@ Canvas project, which owes no build since 2026-08-14, is not a first build turn 
   (verified: the fixture failed `TS2741`). Stored records predating the field read back as `[]`.
 
 ⚠️ **Inert until the skills repo declares it.** Add `dependencies: bt-design` to `bt-landing`'s
-frontmatter in `babylontoolkit/skills` and resync; absent, behaviour is byte-identical to before.
+frontmatter in `codewrxai/skills` and resync; absent, behaviour is byte-identical to before.
 Pinned by `skill-dependencies.spec.ts` (15 tests, mutation-verified).

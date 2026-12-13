@@ -16,7 +16,7 @@
  *    remains anywhere on it. Comments are STRIPPED before matching, for the reason `no-client-token.spec.ts`
  *    records — these files DOCUMENT the removed credential path by name, and a gate that fires on the
  *    explanation forces the next person to delete the warning to get green. The scan carries CONTROLS,
- *    per `no-server-storage.spec.ts`: a scanner that silently matches nothing reports a clean bill of
+ *    per `no-project-content.spec.ts`: a scanner that silently matches nothing reports a clean bill of
  *    health forever.
  */
 import fs from 'node:fs/promises';

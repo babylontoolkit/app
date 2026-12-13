@@ -100,7 +100,9 @@ describe('`unity` is an ordinary MCP server name, and buildProjectNotes never sp
     });
 
     for (const note of notes) {
-      expect(note).not.toMatch(/# Unity Bridge|Unity Exporter|helper is not running|Local scene server/i);
+      expect(note).not.toMatch(
+        /# (Unity|Desktop Client) Bridge|Unity Exporter|helper is not running|Local scene server/i,
+      );
     }
 
     // Control: the live tool still reaches the notes at all, so the absence above is about the FRAME.

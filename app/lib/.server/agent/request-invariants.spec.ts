@@ -136,7 +136,7 @@ describe('the de-dup rule is ONE rule — the manifest and the file context agre
       collapses: 0,
     },
     {
-      name: 'the OTHER sandbox root collapses too (a working copy written under a different provider)',
+      name: 'the OTHER sandbox root collapses too (a saved copy written under a different provider)',
       files: {
         'src/scripts/KartMode.ts': text('export default 1;'),
         '/project/workspace/src/scripts/KartMode.ts': text('export default 1;'),

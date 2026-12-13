@@ -1,10 +1,10 @@
 /**
  * Settings → Features → "Projects folder" (SPEC §4.5.4d).
  *
- * The one place the parent folder is chosen, changed or forgotten. Every string comes from
+ * The one place the parent folder is chosen, changed or forgotten. Every string about the state comes from
  * `describeLocalProject`, and the card offers exactly the ONE action that description names — a card
  * with three buttons for four states is how a user ends up pressing "Change" on a browser that cannot
- * pick a folder at all.
+ * pick a folder at all. Where projects can be kept, it also says that the folder is the only copy.
  */
 import { memo, useState } from 'react';
 import { motion } from 'framer-motion';
@@ -17,9 +17,13 @@ import {
   disconnectProjectsFolder,
   localProjectState,
   reconnectProjectsFolder,
+  type LocalProjectState,
 } from '~/lib/local-project';
 
 const ACTION_LABEL = { choose: 'Choose a folder…', reconnect: 'Reconnect', change: 'Change folder…' } as const;
+
+/** The states in which the folder is, or is about to be, the home of this user's projects. */
+const KEEPS_PROJECTS: ReadonlySet<LocalProjectState['kind']> = new Set(['unset', 'needs-permission', 'connected']);
 
 export const ProjectsFolderCard = memo(() => {
   const state = useStore(localProjectState);
@@ -86,6 +90,19 @@ export const ProjectsFolderCard = memo(() => {
           )}
         </div>
         <p className={classNames('mt-2 text-sm', toneClass)}>{view.detail}</p>
+        {KEEPS_PROJECTS.has(state.kind) && (
+          <p className="mt-2 text-sm text-bolt-elements-textSecondary">
+            Your projects and chats are kept only in the folder you choose. We cannot recover them, so keep a backup.{' '}
+            <a
+              className="text-bolt-elements-item-contentAccent hover:underline"
+              href="/help/saving-projects"
+              target="_blank"
+              rel="noreferrer"
+            >
+              How to back up
+            </a>
+          </p>
+        )}
         {(state.kind === 'connected' || state.kind === 'needs-permission') && (
           <button
             type="button"

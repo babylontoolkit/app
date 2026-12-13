@@ -8,7 +8,7 @@
  *
  * The de-duplication is a backstop, not the fix. The fix is `toSandboxStoreKey` — one writer, one key
  * spelling — and it is pinned in `app/lib/stores/files-store-keys.spec.ts`. But this map arrives in a
- * CLIENT-SUPPLIED request body, so a stale bundle or a working copy written before that fix can still
+ * CLIENT-SUPPLIED request body, so a stale bundle or a saved copy written before that fix can still
  * carry both spellings, and this is the last place before the bytes are billed.
  */
 import { describe, expect, it } from 'vitest';
@@ -64,7 +64,7 @@ describe('createFilesContext emits one entry per file', () => {
     expect(actionCount(createFilesContext(files, true))).toBe(2);
   });
 
-  it('collapses across DIFFERENT provider roots — a working copy outlives its provider', () => {
+  it('collapses across DIFFERENT provider roots — a saved copy outlives its provider', () => {
     const files: FileMap = {
       '/home/project/src/main.ts': text('x'),
       '/project/workspace/src/main.ts': text('x'),

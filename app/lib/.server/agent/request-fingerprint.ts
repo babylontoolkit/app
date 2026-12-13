@@ -18,7 +18,7 @@
  * 1. 🔴 **HASHES, COUNTS AND SHORT STRINGS — NEVER BODIES.** The assembled arrays contain the whole
  *    system prompt, the compacted history and, on an attachment turn, up to 20MB of image payload.
  *    Recording the request itself would make this feature a way to store project files on our
- *    servers, which is exactly what §4.5.4b, migration 0007 and `no-server-storage.spec.ts` exist to
+ *    servers, which is exactly what §4.5.4b, migration 0007 and `no-project-content.spec.ts` exist to
  *    prevent. A hash answers "did this change?" — which is the only question being asked — and
  *    answers nothing else. `steps[].textChars` already follows this discipline: it records the LENGTH
  *    of a step's text and never the text.

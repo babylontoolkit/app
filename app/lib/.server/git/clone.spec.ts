@@ -44,7 +44,8 @@ import {
 import { FsProjectStore, setProjectStore } from '~/lib/.server/projects/store';
 import { bytesToBase64, type SerializedFileMap } from '~/lib/binary/binary-files';
 import { claimProject, _resetClaims } from '~/lib/.server/agent/inflight';
-import type { Project, ProjectStore } from '~/lib/.server/projects/types';
+import type { LocalGitLink } from '~/lib/local-project/project-format';
+import type { Project } from '~/lib/.server/projects/types';
 
 /*
  * The SSRF wall is defense-in-depth here (the coordinate reduction is the primary one), and it does a
@@ -191,12 +192,17 @@ vi.mock('~/lib/.server/supabase/auth', async (importOriginal) => ({
  */
 const CLONE_ENV_KEYS = [
   'GIT_CLONE_MAX_MB',
+  'GITHUB_API_KEY',
+  'GITHUB_TOKEN',
   'GITHUB_OAUTH_CLIENT_ID',
   'GITHUB_OAUTH_CLIENT_SECRET',
   'GITLAB_OAUTH_CLIENT_ID',
   'GITLAB_OAUTH_CLIENT_SECRET',
   'GITLAB_HOST',
 ];
+
+/** The platform's own GitHub key, which can read private repositories. Configured only where a test says so. */
+const PLATFORM_KEY = 'ghp_platform_key_that_reads_private_starters';
 
 const ctx = (vars: Record<string, string> = {}) => ({ cloudflare: { env: vars } });
 
@@ -237,18 +243,25 @@ const unconnected: GitTokenStore = {
 };
 
 beforeEach(() => {
+  // Not a billing test: the balance check every project door has (project-doors.spec.ts) is switched off.
+  vi.stubEnv('BILLING_ENFORCED', 'false');
+
   for (const key of CLONE_ENV_KEYS) {
     vi.stubEnv(key, undefined as unknown as string);
   }
 
   const store = new FakeRepoStore();
+  const privateRepos = new Set<string>();
 
   world = {
     store,
-    github: createFakeGitHub({ store }),
+    github: createFakeGitHub({ store, privateRepos, platformKey: PLATFORM_KEY }),
     gitlab: createFakeGitLab({ store }),
-    privateRepos: new Set(),
+    privateRepos,
   };
+
+  // A public GitHub repository is downloaded with plain `fetch`, not through Octokit.
+  vi.stubGlobal('fetch', world.github.fetchImpl);
 
   assertPublicUrl.mockClear();
   setGitTokenStore(unconnected);
@@ -256,6 +269,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   setGitTokenStore(null);
 });
 
@@ -644,6 +658,60 @@ describe('cloneRepository', () => {
     expect(Buffer.from((dirent as { content: string }).content, 'base64').equals(Buffer.from(bytes))).toBe(true);
   });
 
+  /** Most imports are public, and the old way cost one API call per file out of 60 an hour. */
+  it('imports a public GitHub repo as one download, however many files it has', async () => {
+    seed(
+      'octocat/many-files',
+      Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`${i}.ts`, { content: 'x' }])),
+    );
+
+    const result = await clone({ provider: 'github', owner: 'octocat', repo: 'many-files' });
+
+    expect(Object.keys(result.files)).toHaveLength(200);
+    expect(world.github.requests).toHaveLength(4);
+  });
+
+  /**
+   * 🔴 An imported project is linked to its repository, and a save REPLACES that repository's tree. A file
+   * GitHub left out of the archive (`export-ignore`) would be missing here and then deleted there.
+   */
+  it('reads the files one by one when the archive is not the whole branch', async () => {
+    seed('octocat/export-ignore', { 'src/game.ts': { content: 'x\n' }, 'tests/game.spec.ts': { content: 'y\n' } });
+    world.github.leaveOutOfArchive('tests/game.spec.ts');
+
+    const result = await clone({ provider: 'github', owner: 'octocat', repo: 'export-ignore' });
+
+    expect(Object.keys(result.files).sort()).toEqual(['src/game.ts', 'tests/game.spec.ts']);
+  });
+
+  it("falls back to the user's own account when GitHub refuses the platform for a while", async () => {
+    seed('octocat/public-game', { 'src/game.ts': { content: 'x\n' } });
+    setGitTokenStore(connected('github'));
+    world.github.failWith({
+      match: '/repos/octocat/public-game',
+      status: 403,
+      headers: { 'x-ratelimit-remaining': '0' },
+      times: 1,
+    });
+
+    const result = await clone({ provider: 'github', owner: 'octocat', repo: 'public-game' });
+
+    expect(Object.keys(result.files)).toEqual(['src/game.ts']);
+  });
+
+  it('never hands over a private repo because the PLATFORM key can read it', async () => {
+    seed('codewrx/private-starter', { 'src/game.ts': { content: 'secret sauce\n' } });
+    world.privateRepos.add('codewrx/private-starter');
+
+    const error = await clone(
+      { provider: 'github', owner: 'codewrx', repo: 'private-starter' },
+      ctx({ GITHUB_API_KEY: PLATFORM_KEY }),
+    ).catch((e) => e);
+
+    expect(error).toMatchObject({ kind: 'auth', status: 401 });
+    expect(error.message).toMatch(/connect github/i);
+  });
+
   describe('the size cap — refused BEFORE the bytes are handed back', () => {
     const CONTENT = 'a'.repeat(1000);
     const MORE = 'b'.repeat(24);
@@ -709,6 +777,48 @@ describe('cloneRepository', () => {
   });
 });
 
+/** The repository most of the route tests work on. */
+const LINKED_GAME: LocalGitLink = { provider: 'github', repository: 'octocat/linked-game', branch: 'main' };
+
+/** The commit a project last agreed with, which the repository has since moved past. */
+const AGREED = 'a9'.repeat(20);
+
+/**
+ * The link as the project's folder holds it. The server keeps none (local-project-creator T5): the client sends
+ * this one with every request and replaces it with the one that comes back, and so do these tests.
+ */
+let folderLink: LocalGitLink | undefined;
+
+/** Every link the route answered with, in order. An operation that moves nothing adds nothing. */
+let movedLinks: LocalGitLink[] = [];
+
+function holdLink(link: LocalGitLink | undefined): void {
+  folderLink = link;
+  movedLinks = [];
+}
+
+async function postToGitRoute(projectId: string, body: Record<string, unknown>, context: unknown) {
+  const { action } = await import('~/routes/api.projects.$projectId.github');
+
+  const response = (await action({
+    request: new Request('https://app.example.com/api/projects/p/github', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ link: folderLink, ...body }),
+    }),
+    params: { projectId },
+    context,
+  } as never)) as Response;
+  const payload = (await response.json()) as Record<string, unknown>;
+
+  if (payload.ok && payload.link) {
+    folderLink = payload.link as LocalGitLink;
+    movedLinks.push(folderLink);
+  }
+
+  return { response, payload };
+}
+
 /**
  * The route (`POST /api/projects/:id/github { op: 'clone' }`).
  *
@@ -726,8 +836,9 @@ describe('the clone op on the project git route', () => {
     tmp = await fs.mkdtemp(path.join(process.env.TMPDIR ?? '/tmp', 'git-clone-route-'));
 
     const projects = new FsProjectStore(tmp);
-    project = await projects.create({ userId: USER.id, name: 'Imported game', templateId: 'blank' });
+    project = await projects.create({ userId: USER.id, templateId: 'blank' });
     setProjectStore(projects);
+    holdLink(undefined);
 
     /*
      * ⚠️ The default limiter store is a MODULE SINGLETON, so without this every clone in this describe
@@ -743,21 +854,7 @@ describe('the clone op on the project git route', () => {
     await fs.rm(tmp, { recursive: true, force: true });
   });
 
-  async function post(body: Record<string, unknown>, context: unknown = ctx()) {
-    const { action } = await import('~/routes/api.projects.$projectId.github');
-
-    const response = (await action({
-      request: new Request('https://app.example.com/api/projects/p/github', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }),
-      params: { projectId: project.id },
-      context,
-    } as never)) as Response;
-
-    return { response, payload: (await response.json()) as Record<string, unknown> };
-  }
+  const post = (body: Record<string, unknown>, context: unknown = ctx()) => postToGitRoute(project.id, body, context);
 
   it('clones a public repo for an unconnected user', async () => {
     seed('octocat/public-game', { 'src/game.ts': { content: 'export const x = 1;\n' } });
@@ -856,10 +953,9 @@ describe('the clone op on the project git route', () => {
     seed('octocat/public-game', { 'src/game.ts': { content: 'x\n' } });
 
     const { response } = await post({ op: 'clone', repo: 'octocat/public-game' });
-    const stored = await new FsProjectStore(tmp).get(project.id);
 
     expect(response.status).toBe(200);
-    expect(stored?.linkedRepo).toBeUndefined();
+    expect(movedLinks).toEqual([]);
   });
 
   /**
@@ -934,7 +1030,12 @@ describe('the clone op on the project git route', () => {
     it('does not count a link against the clone budget', async () => {
       setUserRateLimitStore(exhausted);
 
-      const { response } = await post({ op: 'link', repo: 'octocat/public-game', branch: 'main' });
+      const { response } = await post({
+        op: 'link',
+        provider: 'github',
+        repo: 'octocat/public-game',
+        branch: 'main',
+      });
 
       expect(response.status).toBe(200);
     });
@@ -957,8 +1058,8 @@ describe('the clone op on the project git route', () => {
  *   - **Unbounded size.** A pull runs THROUGH the server — GitHub → this process → one JSON response
  *     → the browser — so the whole tree is held in memory and base64-serialised into a single body.
  *     That is not a per-user problem: one pull of a multi-gigabyte repository is an availability
- *     problem for everyone sharing the process. Downstream it also blows the client working-copy
- *     budget, which turns the crash-recovery copy off (§4.16, `working-copy-size.ts`).
+ *     problem for everyone sharing the process. Downstream every checkpoint and every write to the project's
+ *     folder carries the same bytes again.
  *   - **LFS arrives silently.** `LfsPointerError` exists because a tree hands back 130 bytes of
  *     pointer text in place of every large asset, producing a project that mounts cleanly, looks
  *     complete and cannot run. Clone bolts that door; pull left it open next to it.
@@ -982,15 +1083,10 @@ describe('the pull op on the project git route', () => {
     tmp = await fs.mkdtemp(path.join(process.env.TMPDIR ?? '/tmp', 'git-pull-route-'));
 
     const projects = new FsProjectStore(tmp);
-    project = await projects.create({ userId: USER.id, name: 'Linked game', templateId: 'blank' });
+    project = await projects.create({ userId: USER.id, templateId: 'blank' });
 
-    // A pull needs a complete link tuple (§4.5.4b) — provider, repo and branch move together.
-    await projects.update(project.id, {
-      provider: 'github',
-      linkedRepo: 'octocat/linked-game',
-      linkedBranch: 'main',
-      lastSyncedCommitSha: 'sha-from-the-last-time-we-agreed',
-    });
+    // A pull needs a complete link (§4.5.4b) — provider, repo and branch move together.
+    holdLink({ ...LINKED_GAME, lastSyncedCommit: AGREED });
 
     setProjectStore(projects);
     setUserRateLimitStore(new MemoryUserRateLimitStore());
@@ -1005,23 +1101,7 @@ describe('the pull op on the project git route', () => {
     await fs.rm(tmp, { recursive: true, force: true });
   });
 
-  async function post(body: Record<string, unknown>, context: unknown = ctx()) {
-    const { action } = await import('~/routes/api.projects.$projectId.github');
-
-    const response = (await action({
-      request: new Request('https://app.example.com/api/projects/p/github', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }),
-      params: { projectId: project.id },
-      context,
-    } as never)) as Response;
-
-    return { response, payload: (await response.json()) as Record<string, unknown> };
-  }
-
-  const storedProject = () => new FsProjectStore(tmp).get(project.id);
+  const post = (body: Record<string, unknown>, context: unknown = ctx()) => postToGitRoute(project.id, body, context);
 
   /**
    * The CONTROL, first. Without it every assertion below passes for a pull that refuses everything —
@@ -1035,7 +1115,7 @@ describe('the pull op on the project git route', () => {
     expect(response.status).toBe(200);
     expect(payload.ok).toBe(true);
     expect(Object.keys(payload.files as object)).toEqual(['src/game.ts']);
-    expect((await storedProject())?.lastSyncedCommitSha).not.toBe('sha-from-the-last-time-we-agreed');
+    expect(folderLink?.lastSyncedCommit).not.toBe(AGREED);
   });
 
   it('refuses an oversize pull with a message naming the limit and its env var', async () => {
@@ -1060,9 +1140,9 @@ describe('the pull op on the project git route', () => {
   });
 
   /**
-   * 🔴 The guard runs BEFORE `lastSyncedCommitSha` moves, and that ordering is load-bearing.
+   * 🔴 The guard runs BEFORE `lastSyncedCommit` moves, and that ordering is load-bearing.
    *
-   * That column is the platform's record of what the repository looked like when we last AGREED with
+   * That commit is the project's record of what the repository looked like when we last AGREED with
    * it, and it is what the next push's fast-forward check is measured against. Advancing it for a tree
    * we refused would claim agreement with bytes the user never received — so the following push would
    * measure against a commit this project has never held and fast-forward straight over it.
@@ -1072,7 +1152,7 @@ describe('the pull op on the project git route', () => {
 
     await post({ op: 'pull' }, ctx({ GIT_CLONE_MAX_MB: String(1024 / (1024 * 1024)) }));
 
-    expect((await storedProject())?.lastSyncedCommitSha).toBe('sha-from-the-last-time-we-agreed');
+    expect(folderLink?.lastSyncedCommit).toBe(AGREED);
   });
 
   /**
@@ -1142,7 +1222,7 @@ describe('clampHistoryLimit', () => {
  * no `parseCloneTarget` and no SSRF wall of their own.
  *
  * What they DO need is the separation `readBranchTree` exists for. `pull()` reads a tree and stamps
- * `lastSyncedCommitSha` — "this project has agreed with that commit" — and the next push's
+ * `lastSyncedCommit` — "this project has agreed with that commit" — and the next push's
  * fast-forward check is measured against it. `tree` is the Review-changes read: looking at a branch
  * is not agreeing with it. The cheap way to build this op (call `pull()`, it already reads a tree)
  * would move that pointer for a branch the user merely glanced at, and the next push would then
@@ -1157,20 +1237,13 @@ describe('the branch read ops on the project git route', () => {
   let tmp: string;
   let project: Project;
 
-  const AGREED = 'sha-from-the-last-time-we-agreed';
-
   beforeEach(async () => {
     tmp = await fs.mkdtemp(path.join(process.env.TMPDIR ?? '/tmp', 'git-read-route-'));
 
     const projects = new FsProjectStore(tmp);
-    project = await projects.create({ userId: USER.id, name: 'Linked game', templateId: 'blank' });
+    project = await projects.create({ userId: USER.id, templateId: 'blank' });
 
-    await projects.update(project.id, {
-      provider: 'github',
-      linkedRepo: 'octocat/linked-game',
-      linkedBranch: 'main',
-      lastSyncedCommitSha: AGREED,
-    });
+    holdLink({ ...LINKED_GAME, lastSyncedCommit: AGREED });
 
     setProjectStore(projects);
     setUserRateLimitStore(new MemoryUserRateLimitStore());
@@ -1183,23 +1256,7 @@ describe('the branch read ops on the project git route', () => {
     await fs.rm(tmp, { recursive: true, force: true });
   });
 
-  async function post(body: Record<string, unknown>, context: unknown = ctx()) {
-    const { action } = await import('~/routes/api.projects.$projectId.github');
-
-    const response = (await action({
-      request: new Request('https://app.example.com/api/projects/p/github', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }),
-      params: { projectId: project.id },
-      context,
-    } as never)) as Response;
-
-    return { response, payload: (await response.json()) as Record<string, unknown> };
-  }
-
-  const storedProject = () => new FsProjectStore(tmp).get(project.id);
+  const post = (body: Record<string, unknown>, context: unknown = ctx()) => postToGitRoute(project.id, body, context);
 
   /** A real parent chain, which `seedBranch` does not build — every seed commit is a root commit. */
   function seedHistory(fullName: string, count: number, branch = 'main') {
@@ -1347,7 +1404,7 @@ describe('the branch read ops on the project git route', () => {
 
   describe('tree — the Review-changes read', () => {
     /**
-     * 🔴 THE ACCEPTANCE. Files and head come back; `lastSyncedCommitSha` does not move.
+     * 🔴 THE ACCEPTANCE. Files and head come back; `lastSyncedCommit` does not move.
      *
      * Mutation-verified by routing this op through `pull()` — the cheap implementation anyone would
      * reach for, since it already reads a tree — which makes this test, and only this test, fail.
@@ -1360,7 +1417,7 @@ describe('the branch read ops on the project git route', () => {
       expect(response.status).toBe(200);
       expect(payload).toMatchObject({ ok: true, head: world.store.branches.get('main'), branch: 'main' });
       expect(Object.keys(payload.files as object)).toEqual(['src/game.ts']);
-      expect((await storedProject())?.lastSyncedCommitSha).toBe(AGREED);
+      expect(folderLink?.lastSyncedCommit).toBe(AGREED);
     });
 
     /**
@@ -1373,7 +1430,7 @@ describe('the branch read ops on the project git route', () => {
 
       await post({ op: 'pull' });
 
-      expect((await storedProject())?.lastSyncedCommitSha).toBe(world.store.branches.get('main'));
+      expect(folderLink?.lastSyncedCommit).toBe(world.store.branches.get('main'));
     });
 
     it('reads the branch named in the body, not only the linked one', async () => {
@@ -1384,7 +1441,7 @@ describe('the branch read ops on the project git route', () => {
 
       expect(payload).toMatchObject({ ok: true, branch: 'feature', head: world.store.branches.get('feature') });
       expect(Object.keys(payload.files as object)).toEqual(['src/other.ts']);
-      expect((await storedProject())?.lastSyncedCommitSha).toBe(AGREED);
+      expect(folderLink?.lastSyncedCommit).toBe(AGREED);
     });
 
     /**
@@ -1427,7 +1484,7 @@ describe('the branch read ops on the project git route', () => {
 
       await post({ op: 'tree' }, ctx({ GIT_CLONE_MAX_MB: String(1024 / (1024 * 1024)) }));
 
-      expect((await storedProject())?.lastSyncedCommitSha).toBe(AGREED);
+      expect(folderLink?.lastSyncedCommit).toBe(AGREED);
     });
 
     /**
@@ -1547,8 +1604,8 @@ describe('the branch read ops on the project git route', () => {
  *     whatever they were in the middle of, and the response would still say `ok`. Asserted
  *     observably — zero blob/tree/commit writes reached the provider — because nothing in the
  *     payload distinguishes the two.
- *   - **A create must write BOTH tuple fields** (§4.5.4b, migration 0006). `linkedBranch` without
- *     `lastSyncedCommitSha` leaves the project claiming agreement with a commit on a DIFFERENT
+ *   - **A create must write BOTH tuple fields** (§4.5.4b, migration 0006). the branch without
+ *     `lastSyncedCommit` leaves the project claiming agreement with a commit on a DIFFERENT
  *     branch, so the next push measures its fast-forward against a commit this branch never held.
  *   - **A collision never suffixes and never adopts.** `ensureRepo`'s rule: a name the user did not
  *     choose is a surprise, and adopting somebody else's branch is destructive. So the existing ref
@@ -1565,24 +1622,16 @@ describe('the branch write ops on the project git route', () => {
   let tmp: string;
   let project: Project;
 
-  const AGREED = 'sha-from-the-last-time-we-agreed';
-
-  /** Written by the caller of `link()`; each test decides its own starting tuple. */
-  async function link(fields: Partial<Project>) {
-    await new FsProjectStore(tmp).update(project.id, fields);
-  }
+  /** Each test decides where its project starts. */
+  const link = (fields: Partial<LocalGitLink>) => holdLink({ ...LINKED_GAME, ...fields });
 
   beforeEach(async () => {
     tmp = await fs.mkdtemp(path.join(process.env.TMPDIR ?? '/tmp', 'git-branch-route-'));
 
     const projects = new FsProjectStore(tmp);
-    project = await projects.create({ userId: USER.id, name: 'Linked game', templateId: 'blank' });
+    project = await projects.create({ userId: USER.id, templateId: 'blank' });
 
-    await projects.update(project.id, {
-      provider: 'github',
-      linkedRepo: 'octocat/linked-game',
-      linkedBranch: 'main',
-    });
+    holdLink(LINKED_GAME);
 
     setProjectStore(projects);
     setUserRateLimitStore(new MemoryUserRateLimitStore());
@@ -1595,28 +1644,8 @@ describe('the branch write ops on the project git route', () => {
     await fs.rm(tmp, { recursive: true, force: true });
   });
 
-  /**
-   * `projectId` defaults to the project every test here links, and is overridable for the one case
-   * that needs TWO projects looking at the same repository — see the distinct-sentences test, where
-   * driving both refusals with the same branch NAME is the only thing that makes them comparable.
-   */
-  async function post(body: Record<string, unknown>, options: { projectId?: string; context?: unknown } = {}) {
-    const { action } = await import('~/routes/api.projects.$projectId.github');
-
-    const response = (await action({
-      request: new Request('https://app.example.com/api/projects/p/github', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }),
-      params: { projectId: options.projectId ?? project.id },
-      context: options.context ?? ctx(),
-    } as never)) as Response;
-
-    return { response, payload: (await response.json()) as Record<string, unknown> };
-  }
-
-  const storedProject = () => new FsProjectStore(tmp).get(project.id);
+  const post = (body: Record<string, unknown>, options: { context?: unknown } = {}) =>
+    postToGitRoute(project.id, body, options.context ?? ctx());
 
   /**
    * Every request that WRITES content — blobs, trees, commits, and the ref moves that publish them.
@@ -1636,15 +1665,15 @@ describe('the branch write ops on the project git route', () => {
     /**
      * 🔴 THE ACCEPTANCE: both tuple fields, one call — and the sha is the one we branched FROM.
      *
-     * The head assertion is what makes this more than "a row changed": a create that stamped the
+     * The head assertion is what makes this more than "the link changed": a create that stamped the
      * live head of the *default* branch, or left the previous value in place, would satisfy a bare
-     * "linkedBranch moved" check while pointing the fast-forward measurement at the wrong commit.
+     * "the branch moved" check while pointing the fast-forward measurement at the wrong commit.
      */
     it('creates the branch, repoints the project, and records the sha it branched from', async () => {
       seed('octocat/linked-game', { 'src/game.ts': { content: 'export const x = 1;\n' } });
 
       const head = world.store.branches.get('main');
-      await link({ lastSyncedCommitSha: head });
+      link({ lastSyncedCommit: head });
 
       const { response, payload } = await post({ op: 'create-branch', name: 'feature/hud' });
 
@@ -1654,9 +1683,8 @@ describe('the branch write ops on the project git route', () => {
       // The ref really exists on the provider, at the commit we said we branched from.
       expect(world.store.branches.get('feature/hud')).toBe(head);
 
-      const stored = await storedProject();
-      expect(stored?.linkedBranch).toBe('feature/hud');
-      expect(stored?.lastSyncedCommitSha).toBe(head);
+      expect(folderLink?.branch).toBe('feature/hud');
+      expect(folderLink?.lastSyncedCommit).toBe(head);
     });
 
     /**
@@ -1668,7 +1696,7 @@ describe('the branch write ops on the project git route', () => {
      */
     it('performs NO file operation — no blob, tree or commit write reaches the provider', async () => {
       seed('octocat/linked-game', { 'src/game.ts': { content: 'export const x = 1;\n' } });
-      await link({ lastSyncedCommitSha: world.store.branches.get('main') });
+      link({ lastSyncedCommit: world.store.branches.get('main') });
 
       const before = contentWrites().length;
 
@@ -1685,7 +1713,7 @@ describe('the branch write ops on the project git route', () => {
      */
     it('and content writes really are observable — a push on the same project makes some', async () => {
       seed('octocat/linked-game', { 'src/game.ts': { content: 'export const x = 1;\n' } });
-      await link({ lastSyncedCommitSha: world.store.branches.get('main') });
+      link({ lastSyncedCommit: world.store.branches.get('main') });
 
       const before = contentWrites().length;
 
@@ -1706,7 +1734,7 @@ describe('the branch write ops on the project git route', () => {
       world.store.addRepo('octocat/linked-game', 'main');
       world.store.seedBranch('main', { 'a.txt': { content: 'trunk\n' } });
       world.store.seedBranch('feature', { 'b.txt': { content: 'branch\n' } });
-      await link({ linkedBranch: 'feature', lastSyncedCommitSha: undefined });
+      link({ branch: 'feature', lastSyncedCommit: undefined });
 
       const { payload } = await post({ op: 'create-branch', name: 'feature/hud' });
 
@@ -1719,7 +1747,7 @@ describe('the branch write ops on the project git route', () => {
      * 🔴 A DIVERGED PROJECT BRANCHES FROM THE SYNCED SHA, **NOT** THE LIVE HEAD — and on its face
      * "branch from the older commit" reads as a bug, which is why this test exists and why it says why.
      *
-     * `decideBranchCreateBase` prefers `lastSyncedCommitSha` UNCONDITIONALLY, including when the
+     * `decideBranchCreateBase` prefers `lastSyncedCommit` UNCONDITIONALLY, including when the
      * remote branch has moved ahead of it. That is the deliberate decision recorded in
      * `branch-ops.ts`, and the reason is `fastForwardPush`: it replaces the tree WHOLESALE. Branch at
      * a head this project has never held, then push the browser's files onto it, and every commit the
@@ -1727,7 +1755,7 @@ describe('the branch write ops on the project git route', () => {
      * simply "my work, somewhere else". Branching at the commit we agreed with produces a branch that
      * matches what the user can actually see, and their first push to it is an honest fast-forward.
      *
-     * The plan's own wording ("`lastSyncedCommitSha` when in sync, otherwise the live head") admits
+     * The plan's own wording ("`lastSyncedCommit` when in sync, otherwise the live head") admits
      * the other reading, so this is the case that pins which one shipped. The route tests otherwise
      * cover only in-sync and never-synced, where the two readings agree and nothing distinguishes them.
      */
@@ -1742,7 +1770,7 @@ describe('the branch write ops on the project git route', () => {
       const liveHead = world.store.putCommit(theirTree, [agreed], 'a teammate pushed');
       world.store.branches.set('main', liveHead);
 
-      await link({ lastSyncedCommitSha: agreed });
+      link({ lastSyncedCommit: agreed });
 
       const { response, payload } = await post({ op: 'create-branch', name: 'feature/hud' });
 
@@ -1754,9 +1782,8 @@ describe('the branch write ops on the project git route', () => {
       expect(world.store.branches.get('feature/hud')).not.toBe(liveHead);
 
       /* The row records the same sha, so the next push measures its fast-forward against it. */
-      const stored = await storedProject();
-      expect(stored?.linkedBranch).toBe('feature/hud');
-      expect(stored?.lastSyncedCommitSha).toBe(agreed);
+      expect(folderLink?.branch).toBe('feature/hud');
+      expect(folderLink?.lastSyncedCommit).toBe(agreed);
 
       /* And the branch we diverged from is untouched — the teammate's commit is still its head. */
       expect(world.store.branches.get('main')).toBe(liveHead);
@@ -1776,7 +1803,7 @@ describe('the branch write ops on the project git route', () => {
       ['reflog syntax', 'feature@{1}', /reflog syntax/i],
     ])('refuses %s with the rule it broke, and reaches the provider ZERO times', async (_label, name, expected) => {
       seed('octocat/linked-game', { 'src/game.ts': { content: 'x\n' } });
-      await link({ lastSyncedCommitSha: world.store.branches.get('main') });
+      link({ lastSyncedCommit: world.store.branches.get('main') });
 
       const before = world.github.requests.length;
       const { response, payload } = await post({ op: 'create-branch', name });
@@ -1799,7 +1826,7 @@ describe('the branch write ops on the project git route', () => {
       world.store.seedBranch('feature/hud', { 'b.txt': { content: 'someone elses work\n' } });
 
       const theirs = world.store.branches.get('feature/hud');
-      await link({ lastSyncedCommitSha: world.store.branches.get('main') });
+      link({ lastSyncedCommit: world.store.branches.get('main') });
 
       const { response, payload } = await post({ op: 'create-branch', name: 'feature/hud' });
 
@@ -1813,7 +1840,7 @@ describe('the branch write ops on the project git route', () => {
       expect([...world.store.branches.keys()]).not.toContain('feature/hud-2');
 
       // And the project did not follow a branch it never created.
-      expect((await storedProject())?.linkedBranch).toBe('main');
+      expect(folderLink?.branch).toBe('main');
     });
 
     /**
@@ -1823,7 +1850,7 @@ describe('the branch write ops on the project git route', () => {
      */
     it('refuses on a repository with no commits, naming the reason and writing nothing', async () => {
       world.store.addRepo('octocat/linked-game', 'main');
-      await link({ lastSyncedCommitSha: undefined });
+      link({ lastSyncedCommit: undefined });
 
       const { response, payload } = await post({ op: 'create-branch', name: 'feature/hud' });
 
@@ -1831,22 +1858,21 @@ describe('the branch write ops on the project git route', () => {
       expect(payload.message).toMatch(/no commits yet/i);
       expect(payload.message).toMatch(/commit your changes first/i);
 
-      const stored = await storedProject();
-      expect(stored?.linkedBranch).toBe('main');
-      expect(stored?.lastSyncedCommitSha).toBeUndefined();
+      expect(folderLink?.branch).toBe('main');
+      expect(folderLink?.lastSyncedCommit).toBeUndefined();
       expect(world.store.branches.has('feature/hud')).toBe(false);
     });
 
     /** Nested and unicode names are legal refs; they must survive the round trip unmangled. */
     it.each([['feature/hud/v2'], ['fix/ünïcode-название']])('creates the legal ref %j unmangled', async (name) => {
       seed('octocat/linked-game', { 'src/game.ts': { content: 'x\n' } });
-      await link({ lastSyncedCommitSha: world.store.branches.get('main') });
+      link({ lastSyncedCommit: world.store.branches.get('main') });
 
       const { payload } = await post({ op: 'create-branch', name });
 
       expect(payload).toMatchObject({ ok: true, branch: name });
       expect(world.store.branches.has(name)).toBe(true);
-      expect((await storedProject())?.linkedBranch).toBe(name);
+      expect(folderLink?.branch).toBe(name);
     });
   });
 
@@ -1864,7 +1890,7 @@ describe('the branch write ops on the project git route', () => {
       world.store.addRepo('octocat/linked-game', 'main');
       world.store.seedBranch('main', { 'a.txt': { content: 'trunk\n' } });
       world.store.seedBranch('feature/old', { 'b.txt': { content: 'stale\n' } });
-      await link({ lastSyncedCommitSha: world.store.branches.get('main') });
+      link({ lastSyncedCommit: world.store.branches.get('main') });
 
       const { response, payload } = await post({ op: 'delete-branch', name: 'feature/old' });
 
@@ -1872,9 +1898,8 @@ describe('the branch write ops on the project git route', () => {
       expect(payload).toMatchObject({ ok: true, branch: 'feature/old' });
       expect(world.store.branches.has('feature/old')).toBe(false);
 
-      const stored = await storedProject();
-      expect(stored?.linkedBranch).toBe('main');
-      expect(stored?.lastSyncedCommitSha).toBe(world.store.branches.get('main'));
+      expect(folderLink?.branch).toBe('main');
+      expect(folderLink?.lastSyncedCommit).toBe(world.store.branches.get('main'));
     });
 
     /**
@@ -1886,7 +1911,7 @@ describe('the branch write ops on the project git route', () => {
       world.store.addRepo('octocat/linked-game', 'main');
       world.store.seedBranch('main', { 'a.txt': { content: 'trunk\n' } });
       world.store.seedBranch('feature/hud', { 'b.txt': { content: 'live work\n' } });
-      await link({ linkedBranch: 'feature/hud' });
+      link({ branch: 'feature/hud' });
 
       const { response, payload } = await post({ op: 'delete-branch', name: 'feature/hud' });
 
@@ -1900,7 +1925,7 @@ describe('the branch write ops on the project git route', () => {
       world.store.addRepo('octocat/linked-game', 'master');
       world.store.seedBranch('master', { 'a.txt': { content: 'trunk\n' } });
       world.store.seedBranch('feature/hud', { 'b.txt': { content: 'work\n' } });
-      await link({ linkedBranch: 'feature/hud' });
+      link({ branch: 'feature/hud' });
 
       const { response, payload } = await post({ op: 'delete-branch', name: 'master' });
 
@@ -1919,7 +1944,7 @@ describe('the branch write ops on the project git route', () => {
       world.store.addRepo('octocat/linked-game', 'master');
       world.store.seedBranch('master', { 'a.txt': { content: 'trunk\n' } });
       world.store.seedBranch('main', { 'b.txt': { content: 'not the trunk\n' } });
-      await link({ linkedBranch: 'master' });
+      link({ branch: 'master' });
 
       const { response } = await post({ op: 'delete-branch', name: 'main' });
 
@@ -1955,20 +1980,15 @@ describe('the branch write ops on the project git route', () => {
       world.store.seedBranch('main', { 'a.txt': { content: 'trunk\n' } });
       world.store.seedBranch('feature/hud', { 'b.txt': { content: 'work\n' } });
 
-      /* Project A is sitting ON `main`, so deleting `main` is the current-branch case. */
-      await link({ linkedBranch: 'main' });
-
-      /* Project B looks at the SAME repository from `feature/hud`, so `main` is the default case. */
-      const projects = new FsProjectStore(tmp);
-      const onFeature = await projects.create({ userId: USER.id, name: 'Second game', templateId: 'blank' });
-      await projects.update(onFeature.id, {
-        provider: 'github',
-        linkedRepo: 'octocat/linked-game',
-        linkedBranch: 'feature/hud',
-      });
+      // A project sitting ON `main`: deleting `main` is the current-branch case.
+      link({ branch: 'main' });
 
       const current = await post({ op: 'delete-branch', name: 'main' });
-      const isDefault = await post({ op: 'delete-branch', name: 'main' }, { projectId: onFeature.id });
+
+      // A project looking at the SAME repository from `feature/hud`: `main` is the default-branch case.
+      link({ branch: 'feature/hud' });
+
+      const isDefault = await post({ op: 'delete-branch', name: 'main' });
 
       expect(current.response.status).toBe(409);
       expect(isDefault.response.status).toBe(409);
@@ -1991,7 +2011,7 @@ describe('the branch write ops on the project git route', () => {
      */
     it('succeeds for a branch that is already gone', async () => {
       seed('octocat/linked-game', { 'src/game.ts': { content: 'x\n' } });
-      await link({ lastSyncedCommitSha: world.store.branches.get('main') });
+      link({ lastSyncedCommit: world.store.branches.get('main') });
 
       const { response, payload } = await post({ op: 'delete-branch', name: 'never-existed' });
 
@@ -2083,7 +2103,7 @@ describe('the branch write ops on the project git route', () => {
     it('CONTROL — create-branch is untouched by the switch', async () => {
       world.store.addRepo('octocat/linked-game', 'main');
       world.store.seedBranch('main', { 'a.txt': { content: 'trunk\n' } });
-      await link({ lastSyncedCommitSha: world.store.branches.get('main') });
+      link({ lastSyncedCommit: world.store.branches.get('main') });
 
       const { response } = await post({ op: 'create-branch', name: 'feature/hud' });
 
@@ -2117,7 +2137,7 @@ describe('the branch write ops on the project git route', () => {
       world.store.addRepo('octocat/linked-game', 'main');
       world.store.seedBranch('main', { 'a.txt': { content: 'trunk\n' } });
       world.store.seedBranch('feature/old', { 'b.txt': { content: 'stale\n' } });
-      await link({ lastSyncedCommitSha: world.store.branches.get('main') });
+      link({ lastSyncedCommit: world.store.branches.get('main') });
       setUserRateLimitStore(exhausted);
 
       const before = world.github.requests.length;
@@ -2146,7 +2166,7 @@ describe('the branch write ops on the project git route', () => {
       world.store.addRepo('octocat/linked-game', 'main');
       world.store.seedBranch('main', { 'a.txt': { content: 'trunk\n' } });
       world.store.seedBranch('feature/old', { 'b.txt': { content: 'stale\n' } });
-      await link({ lastSyncedCommitSha: world.store.branches.get('main') });
+      link({ lastSyncedCommit: world.store.branches.get('main') });
 
       expect((await post({ op: 'delete-branch', name: 'feature/old' })).response.status).toBe(200);
       expect((await post({ op: 'create-branch', name: 'feature/hud' })).response.status).toBe(200);
@@ -2160,7 +2180,7 @@ describe('the branch write ops on the project git route', () => {
       world.store.addRepo('octocat/linked-game', 'main');
       world.store.seedBranch('main', { 'a.txt': { content: 'trunk\n' } });
       world.store.seedBranch('feature/old', { 'b.txt': { content: 'stale\n' } });
-      await link({ lastSyncedCommitSha: world.store.branches.get('main') });
+      link({ lastSyncedCommit: world.store.branches.get('main') });
 
       const seen: string[] = [];
       const memory = new MemoryUserRateLimitStore();
@@ -2181,7 +2201,7 @@ describe('the branch write ops on the project git route', () => {
 
     it('lets a user perform BRANCH_WRITE_RATE_LIMIT.max writes an hour and no more', async () => {
       seed('octocat/linked-game', { 'src/game.ts': { content: 'x\n' } });
-      await link({ lastSyncedCommitSha: world.store.branches.get('main') });
+      link({ lastSyncedCommit: world.store.branches.get('main') });
 
       /*
        * Delete of an absent branch: a real write op that changes nothing, so the budget is the only
@@ -2201,7 +2221,7 @@ describe('the branch write ops on the project git route', () => {
    * This arm is the divergence dialog's escape hatch: it pushes the browser's files to a fresh
    * `platform/<date>` branch. It returned that branch name and updated NOTHING, while `push` and
    * `save` both update — so the project stayed pointed at the branch it had just been forced off,
-   * still carrying the stale `lastSyncedCommitSha` that caused the divergence in the first place.
+   * still carrying the stale `lastSyncedCommit` that caused the divergence in the first place.
    * Every later push then measured against that same stale commit and diverged again, and the user's
    * work sat on a branch the project did not know existed.
    *
@@ -2211,9 +2231,9 @@ describe('the branch write ops on the project git route', () => {
   describe('push-to-new-branch — the project follows the branch it escaped to', () => {
     const files = { 'src/game.ts': { type: 'file' as const, content: 'export const x = 3;\n', isBinary: false } };
 
-    it('leaves linkedBranch and lastSyncedCommitSha equal to what the response named', async () => {
+    it('leaves the link equal to what the response named', async () => {
       seed('octocat/linked-game', { 'src/game.ts': { content: 'export const x = 1;\n' } });
-      await link({ lastSyncedCommitSha: AGREED });
+      link({ lastSyncedCommit: AGREED });
 
       const { response, payload } = await post({ op: 'resolve', choice: 'push-to-new-branch', files });
 
@@ -2222,12 +2242,11 @@ describe('the branch write ops on the project git route', () => {
       expect(payload.branch).toEqual(expect.any(String));
       expect(payload.commitSha).toEqual(expect.any(String));
 
-      const stored = await storedProject();
-      expect(stored?.linkedBranch).toBe(payload.branch);
-      expect(stored?.lastSyncedCommitSha).toBe(payload.commitSha);
+      expect(folderLink?.branch).toBe(payload.branch);
+      expect(folderLink?.lastSyncedCommit).toBe(payload.commitSha);
 
       // The stale sha that caused the divergence is gone, so the next push does not re-diverge.
-      expect(stored?.lastSyncedCommitSha).not.toBe(AGREED);
+      expect(folderLink?.lastSyncedCommit).not.toBe(AGREED);
     });
 
     /**
@@ -2237,7 +2256,7 @@ describe('the branch write ops on the project git route', () => {
      */
     it('lets the very next push fast-forward instead of diverging again', async () => {
       seed('octocat/linked-game', { 'src/game.ts': { content: 'export const x = 1;\n' } });
-      await link({ lastSyncedCommitSha: AGREED });
+      link({ lastSyncedCommit: AGREED });
 
       const escaped = await post({ op: 'resolve', choice: 'push-to-new-branch', files });
       const next = await post({
@@ -2251,21 +2270,21 @@ describe('the branch write ops on the project git route', () => {
 
       // It landed on the escape branch, not back on the one the divergence came from.
       expect(world.store.branches.get(escaped.payload.branch as string)).toBe(next.payload.commitSha);
-      expect((await storedProject())?.linkedBranch).toBe(escaped.payload.branch);
+      expect(folderLink?.branch).toBe(escaped.payload.branch);
     });
 
     /**
      * The CONTROL: the tuple write is not a blanket "always repoint". `pull-overwrite` — the other
-     * divergence choice — reads the tree and must leave `linkedBranch` exactly where it is.
+     * divergence choice — reads the tree and must leave the branch exactly where it is.
      */
     it('and the other divergence choice does NOT repoint the branch', async () => {
       seed('octocat/linked-game', { 'src/game.ts': { content: 'export const x = 1;\n' } });
-      await link({ lastSyncedCommitSha: AGREED });
+      link({ lastSyncedCommit: AGREED });
 
       const { response } = await post({ op: 'resolve', choice: 'pull-overwrite' });
 
       expect(response.status).toBe(200);
-      expect((await storedProject())?.linkedBranch).toBe('main');
+      expect(folderLink?.branch).toBe('main');
     });
   });
 });
@@ -2277,14 +2296,13 @@ describe('the branch write ops on the project git route', () => {
  * is looking at is about to be replaced. Everything asserted below fails SILENTLY:
  *
  *   - **The guard runs before the pointer moves.** `readBranchTree` refuses a tree the client can never
- *     apply (oversize, LFS) — and a switch that stamped `linkedBranch` + `lastSyncedCommitSha` first
+ *     apply (oversize, LFS) — and a switch that stamped branch and commit first
  *     would leave the project claiming to be on a branch whose bytes it never received, with every
  *     later push measuring its fast-forward against a commit this tree has never held.
- *   - **Both tuple fields, one update, and the head we ACTUALLY just read** (§4.5.4b, migration 0006).
- *     A stale sha re-creates the measured 2026-08-03 false divergence *against the very commit we are
- *     holding in memory*; a stale branch aims every later push at the branch the user just left. Both
- *     are asserted as one exact `updates` array rather than two field reads, because "the row ended up
- *     right" also passes for two writes that raced, and for a sha copied out of an earlier branch list.
+ *   - **Branch and commit together, and the head we ACTUALLY just read** (§4.5.4b). A stale sha re-creates the
+ *     measured 2026-08-03 false divergence *against the very commit we are holding in memory*; a stale branch
+ *     aims every later push at the branch the user just left. Asserted on the exact list of links the route
+ *     answered with, so an operation that should move nothing is seen to have answered with none.
  *   - **A commit-less branch is a refusal, never an empty map.** `planRestore` refuses an empty incoming
  *     map by design ("a restore is never a wipe"), so handing the client `{}` restores nothing and
  *     reports success — the switch simply does not happen and nothing says so.
@@ -2302,48 +2320,14 @@ describe('the tree-replacing ops on the project git route — switch-branch and 
   let tmp: string;
   let project: Project;
 
-  const AGREED = 'sha-from-the-last-time-we-agreed';
-
-  /**
-   * Every `update` the ROUTE performed, in order.
-   *
-   * Recorded rather than read back off the row: "writes nothing" and "writes both fields in one call"
-   * are claims about the WRITES, and a row inspected afterwards cannot distinguish one correct update
-   * from two that happened to end in the same place — nor a refusal that wrote and rolled back.
-   */
-  let updates: Array<Record<string, unknown>>;
-
   beforeEach(async () => {
     tmp = await fs.mkdtemp(path.join(process.env.TMPDIR ?? '/tmp', 'git-tree-route-'));
 
-    const base = new FsProjectStore(tmp);
-    project = await base.create({ userId: USER.id, name: 'Linked game', templateId: 'blank' });
+    const projects = new FsProjectStore(tmp);
+    project = await projects.create({ userId: USER.id, templateId: 'blank' });
 
-    // The starting tuple is written on the BASE store, so setup never shows up in `updates`.
-    await base.update(project.id, {
-      provider: 'github',
-      linkedRepo: 'octocat/linked-game',
-      linkedBranch: 'main',
-      lastSyncedCommitSha: AGREED,
-    });
-
-    updates = [];
-
-    const recording: ProjectStore = {
-      create: (input) => base.create(input),
-      get: (id) => base.get(id),
-      listByUser: (userId) => base.listByUser(userId),
-      update: (id, patch) => {
-        updates.push({ ...patch });
-        return base.update(id, patch);
-      },
-      delete: (id) => base.delete(id),
-      getByShareId: (shareId) => base.getByShareId(shareId),
-      listGallery: (limit) => base.listGallery(limit),
-      listGallerySubmissions: (limit) => base.listGallerySubmissions(limit),
-    };
-
-    setProjectStore(recording);
+    holdLink({ ...LINKED_GAME, lastSyncedCommit: AGREED });
+    setProjectStore(projects);
     setUserRateLimitStore(new MemoryUserRateLimitStore());
     setGitTokenStore(connected('github'));
 
@@ -2358,23 +2342,8 @@ describe('the tree-replacing ops on the project git route — switch-branch and 
     await fs.rm(tmp, { recursive: true, force: true });
   });
 
-  async function post(body: Record<string, unknown>, options: { projectId?: string; context?: unknown } = {}) {
-    const { action } = await import('~/routes/api.projects.$projectId.github');
-
-    const response = (await action({
-      request: new Request('https://app.example.com/api/projects/p/github', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }),
-      params: { projectId: options.projectId ?? project.id },
-      context: options.context ?? ctx(),
-    } as never)) as Response;
-
-    return { response, payload: (await response.json()) as Record<string, unknown> };
-  }
-
-  const storedProject = () => new FsProjectStore(tmp).get(project.id);
+  const post = (body: Record<string, unknown>, options: { context?: unknown } = {}) =>
+    postToGitRoute(project.id, body, options.context ?? ctx());
 
   /** A repo whose source is over any sane ceiling, on the branch each door will be pointed at. */
   const OVERSIZE = { 'assets/level.glb': { content: 'a'.repeat(4096) } };
@@ -2390,7 +2359,7 @@ describe('the tree-replacing ops on the project git route — switch-branch and 
      * works, every refusal below passes for an op that refuses unconditionally — which is the cheerful
      * way a guard goes green while the feature is dead.
      */
-    it('returns the target branch tree and writes BOTH tuple fields in ONE update', async () => {
+    it('returns the target branch tree and answers with one link that moves branch AND commit', async () => {
       seed('octocat/linked-game', { 'src/game.ts': { content: 'trunk\n' } });
 
       const mainHead = world.store.branches.get('main');
@@ -2403,13 +2372,12 @@ describe('the tree-replacing ops on the project git route — switch-branch and 
       expect(Object.keys(payload.files as object)).toEqual(['src/boost.ts']);
 
       // One update, both fields, and the sha is the one this request read — not the one it started with.
-      expect(updates).toEqual([{ linkedBranch: 'feature', lastSyncedCommitSha: featureHead }]);
+      expect(movedLinks).toEqual([{ ...LINKED_GAME, branch: 'feature', lastSyncedCommit: featureHead }]);
       expect(featureHead).not.toBe(mainHead);
       expect(featureHead).not.toBe(AGREED);
 
-      const stored = await storedProject();
-      expect(stored?.linkedBranch).toBe('feature');
-      expect(stored?.lastSyncedCommitSha).toBe(featureHead);
+      expect(folderLink?.branch).toBe('feature');
+      expect(folderLink?.lastSyncedCommit).toBe(featureHead);
     });
 
     /**
@@ -2439,8 +2407,8 @@ describe('the tree-replacing ops on the project git route — switch-branch and 
       const { payload } = await post({ op: 'switch-branch', branch: 'feature' });
 
       expect(payload.head).toBe(liveHead);
-      expect(updates).toEqual([{ linkedBranch: 'feature', lastSyncedCommitSha: liveHead }]);
-      expect((await storedProject())?.lastSyncedCommitSha).not.toBe(listedHead);
+      expect(movedLinks).toEqual([{ ...LINKED_GAME, branch: 'feature', lastSyncedCommit: liveHead }]);
+      expect(folderLink?.lastSyncedCommit).not.toBe(listedHead);
     });
 
     /**
@@ -2459,8 +2427,8 @@ describe('the tree-replacing ops on the project git route — switch-branch and 
       expect(payload.message).toMatch(/no commits/i);
       expect(payload.files).toBeUndefined();
 
-      expect(updates).toEqual([]);
-      expect(await storedProject()).toMatchObject({ linkedBranch: 'main', lastSyncedCommitSha: AGREED });
+      expect(movedLinks).toEqual([]);
+      expect(folderLink).toEqual({ ...LINKED_GAME, lastSyncedCommit: AGREED });
     });
 
     it('refuses an empty branch name before asking the provider anything', async () => {
@@ -2472,7 +2440,7 @@ describe('the tree-replacing ops on the project git route — switch-branch and 
       expect(response.status).toBe(400);
       expect(payload.message).toMatch(/choose a branch/i);
       expect(world.github.requests.length).toBe(before);
-      expect(updates).toEqual([]);
+      expect(movedLinks).toEqual([]);
     });
 
     /**
@@ -2522,8 +2490,8 @@ describe('the tree-replacing ops on the project git route — switch-branch and 
 
       await post({ op: 'switch-branch', branch: 'feature' }, { context: TINY_LIMIT() });
 
-      expect(updates).toEqual([]);
-      expect(await storedProject()).toMatchObject({ linkedBranch: 'main', lastSyncedCommitSha: AGREED });
+      expect(movedLinks).toEqual([]);
+      expect(folderLink).toEqual({ ...LINKED_GAME, lastSyncedCommit: AGREED });
     });
 
     it('leaves the tuple alone on an LFS refusal too', async () => {
@@ -2532,8 +2500,8 @@ describe('the tree-replacing ops on the project git route — switch-branch and 
 
       await post({ op: 'switch-branch', branch: 'feature' });
 
-      expect(updates).toEqual([]);
-      expect(await storedProject()).toMatchObject({ linkedBranch: 'main', lastSyncedCommitSha: AGREED });
+      expect(movedLinks).toEqual([]);
+      expect(folderLink).toEqual({ ...LINKED_GAME, lastSyncedCommit: AGREED });
     });
   });
 
@@ -2553,8 +2521,8 @@ describe('the tree-replacing ops on the project git route — switch-branch and 
       expect(payload).toMatchObject({ ok: true, branch: 'main', head: world.store.branches.get('main') });
       expect(Object.keys(payload.files as object)).toEqual(['src/game.ts']);
 
-      expect(updates).toEqual([]);
-      expect(await storedProject()).toMatchObject({ linkedBranch: 'main', lastSyncedCommitSha: AGREED });
+      expect(movedLinks).toEqual([]);
+      expect(folderLink).toEqual({ ...LINKED_GAME, lastSyncedCommit: AGREED });
     });
 
     /**
@@ -2567,8 +2535,8 @@ describe('the tree-replacing ops on the project git route — switch-branch and 
 
       await post({ op: 'pull' });
 
-      expect(updates).toEqual([{ lastSyncedCommitSha: world.store.branches.get('main') }]);
-      expect((await storedProject())?.lastSyncedCommitSha).not.toBe(AGREED);
+      expect(movedLinks).toEqual([{ ...LINKED_GAME, lastSyncedCommit: world.store.branches.get('main') }]);
+      expect(folderLink?.lastSyncedCommit).not.toBe(AGREED);
     });
 
     /**
@@ -2581,14 +2549,10 @@ describe('the tree-replacing ops on the project git route — switch-branch and 
      * cause. There is genuinely nothing to reset TO: an unlinked project's files exist nowhere else.
      */
     it('refuses on an unlinked project by naming the missing link, and touches nothing', async () => {
-      const solo = await new FsProjectStore(tmp).create({
-        userId: USER.id,
-        name: 'Never linked',
-        templateId: 'blank',
-      });
+      holdLink(undefined);
 
       const before = world.github.requests.length;
-      const { response, payload } = await post({ op: 'discard' }, { projectId: solo.id });
+      const { response, payload } = await post({ op: 'discard' });
 
       expect(response.status).toBe(409);
       expect(payload.message).toMatch(/not linked to a repository/i);
@@ -2602,12 +2566,8 @@ describe('the tree-replacing ops on the project git route — switch-branch and 
       expect(payload.message).not.toMatch(/delete|erase|wipe|remove everything/i);
 
       expect(payload.files).toBeUndefined();
-      expect(updates).toEqual([]);
+      expect(movedLinks).toEqual([]);
       expect(world.github.requests.length).toBe(before);
-
-      const stored = await new FsProjectStore(tmp).get(solo.id);
-      expect(stored?.linkedRepo ?? null).toBeNull();
-      expect(stored?.linkedBranch ?? null).toBeNull();
     });
 
     it('refuses when the linked branch has no commits, rather than restoring emptiness', async () => {
@@ -2619,7 +2579,7 @@ describe('the tree-replacing ops on the project git route — switch-branch and 
       expect(payload.message).toContain('main');
       expect(payload.message).toMatch(/no commits/i);
       expect(payload.files).toBeUndefined();
-      expect(updates).toEqual([]);
+      expect(movedLinks).toEqual([]);
     });
 
     it('refuses an oversize branch with the DISCARD wording, naming the limit and its env var', async () => {
@@ -2657,8 +2617,8 @@ describe('the tree-replacing ops on the project git route — switch-branch and 
 
       await post({ op: 'discard' }, { context: TINY_LIMIT() });
 
-      expect(updates).toEqual([]);
-      expect(await storedProject()).toMatchObject({ linkedBranch: 'main', lastSyncedCommitSha: AGREED });
+      expect(movedLinks).toEqual([]);
+      expect(folderLink).toEqual({ ...LINKED_GAME, lastSyncedCommit: AGREED });
     });
   });
 
@@ -2716,7 +2676,7 @@ describe('the tree-replacing ops on the project git route — switch-branch and 
 
         expect(payload.ok).toBeUndefined();
         expect(payload.files).toBeUndefined();
-        expect(updates).toEqual([]);
+        expect(movedLinks).toEqual([]);
         expect(world.github.requests.length).toBe(before);
       },
     );
@@ -2786,7 +2746,7 @@ describe('the tree-replacing ops on the project git route — switch-branch and 
       expect(payload.message).toMatch(/too many branch reads/i);
       expect(payload.message).not.toMatch(/repository imports/i);
       expect(world.github.requests.length).toBe(before);
-      expect(updates).toEqual([]);
+      expect(movedLinks).toEqual([]);
     });
 
     it('counts a switch against the branch-read bucket, never the clone or branch-write ones', async () => {

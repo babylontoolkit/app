@@ -122,7 +122,6 @@ export class ImportExportService {
 
           // Prompt settings
           promptId: this._safeGetItem('promptId'),
-          cachedPrompt: allCookies.cachedPrompt,
         },
 
         // Connections
@@ -436,7 +435,7 @@ export class ImportExportService {
       }
 
       // Import UI cookies
-      const uiCookies = ['tabConfiguration', 'cachedPrompt'];
+      const uiCookies = ['tabConfiguration'];
       uiCookies.forEach((key) => {
         if (data.ui[key]) {
           try {
@@ -550,8 +549,8 @@ export class ImportExportService {
     // Try to import settings directly
     Object.entries(data).forEach(([key, value]) => {
       if (value !== null && value !== undefined) {
-        // Skip metadata fields
-        if (key === 'exportDate' || key === 'version' || key === 'appVersion') {
+        // Skip metadata fields, and the draft message older files carried: it is not a setting.
+        if (key === 'exportDate' || key === 'version' || key === 'appVersion' || key === 'cachedPrompt') {
           return;
         }
 
@@ -563,7 +562,6 @@ export class ImportExportService {
             'selectedProvider',
             'providers',
             'tabConfiguration',
-            'cachedPrompt',
             'isDebugEnabled',
             'eventLogs',
           ].includes(key);

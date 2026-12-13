@@ -1,7 +1,7 @@
 /**
  * Skills excluded from THIS platform (SPEC §4.11, spec/skills.md §"Platform-excluded skills").
  *
- * Some skills in `babylontoolkit/skills` are authored for native-client hosts (Claude Code, VS Code
+ * Some skills in `codewrxai/skills` are authored for native-client hosts (Claude Code, VS Code
  * agent plugins) and depend on capabilities the Game Builder's server-side tool loop does not have.
  * The canonical case is `bt-gauntlet` (owner decision, 2026-08-05): its Gauntlet Loop requires
  * subagent fan-out (fresh-context critics), running-game evidence (browser screenshots captured into

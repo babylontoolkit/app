@@ -102,7 +102,7 @@ export function flattenTree(tree: SandboxFileTree, prefix = ''): FlatFile[] {
  * the runtime does the filtering; here the adapter must. Without it, `npm install` — 306 packages,
  * tens of thousands of files, MEASURED on the real starter — fires one event per file, and every one
  * costs a `stat`, a full `readFile` and a store write, on the UI thread. That is the
- * §4.16 working-copy freeze in a new disguise, and it would arrive as "the tab dies during install".
+ * §4.16 serialize freeze in a new disguise, and it would arrive as "the tab dies during install".
  *
  * Matching is by path SEGMENT rather than by glob engine, which is exact rather than approximate
  * here: `MAP_EXCLUDE_GLOBS` is documented as "the watcher's spelling of `MAP_EXCLUDED_DIRS`", and

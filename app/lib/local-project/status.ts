@@ -4,26 +4,35 @@
  */
 import { atom } from 'nanostores';
 
+/** The browsers that can write to a folder the user picks, as the user knows them. On a computer, never a phone. */
+export const SUPPORTED_BROWSERS = 'Chrome, Edge, Brave or Opera';
+
 export interface ProjectMirrorStatus {
   /** The project's folder name under the parent. */
   dirName: string;
 
-  /** Queued disk writes not yet landed. */
+  /** Changes that are not on the disk yet, the failed ones included. */
   pending: number;
+
+  /** How many changes could not be written. They are tried again for as long as the project is open. */
+  failed?: number;
   lastWriteAt?: number;
 
-  /** The last disk error, verbatim. Cleared by the next successful write. */
+  /** One of those failures, with its path. There is one for as long as any change is not on the disk. */
   error?: string;
 }
 
 export type LocalProjectState =
-  | { kind: 'unavailable' } // this browser cannot write to a picked folder (Safari, Firefox); nothing is offered
+  | { kind: 'unavailable' } // this browser cannot write to a picked folder (Safari, Firefox, phones), so projects cannot be built here
 
   /** Supported, and no projects folder has been chosen for this account. */
   | { kind: 'unset' }
 
-  /** A folder is remembered but this session has not granted access to it yet (a click is needed). */
-  | { kind: 'needs-permission'; folderName: string }
+  /**
+   * A folder is remembered but this session has not granted access to it yet (a click is needed). `project` is
+   * present when access was lost while a project was open: what it could not write is still waiting.
+   */
+  | { kind: 'needs-permission'; folderName: string; project?: ProjectMirrorStatus }
 
   /** The folder is open. `project` is present while a project is mirrored into it. */
   | { kind: 'connected'; folderName: string; project?: ProjectMirrorStatus }
@@ -35,13 +44,6 @@ export type LocalProjectState =
   | { kind: 'unknown' };
 
 export const localProjectState = atom<LocalProjectState>({ kind: 'unknown' });
-
-/**
- * The user pressed "Not now" on the first-run gate this session (`folder-gate.ts`). Only meaningful
- * while `saving.requireProjectsFolder` is off; read by the save nudges so a declined folder hands the
- * first-save moment back to the GitHub toast instead of leaving the project with no reminder at all.
- */
-export const folderGateSkipped = atom(false);
 
 /**
  * Strings for the UI, from the state and nothing else. Tested, because a sentence invented in a
@@ -61,8 +63,7 @@ export function describeLocalProject(state: LocalProjectState): LocalProjectView
     case 'unavailable':
       return {
         headline: 'Projects folder',
-        detail:
-          'Not available in this browser. Chrome, Edge and other Chromium browsers can keep your projects in a folder on this computer.',
+        detail: `This browser cannot keep projects in a folder on your computer. Use ${SUPPORTED_BROWSERS} on a computer to build.`,
         tone: 'quiet',
       };
     case 'unset':

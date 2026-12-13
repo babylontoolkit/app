@@ -20,25 +20,26 @@
  * inverts it — a new workspace door that forgets to await simply does not gate, which is visible, rather
  * than a new PAGE silently inheriting a cover it should never have had.
  *
- * ## The three pass-throughs, each a locked door if it goes missing
+ * ## What passes, what does not
  *
- *   - `unavailable` — this browser cannot pick a folder (Safari, Firefox). A gate that cannot be
- *     satisfied is not a setup step.
- *   - `signed-out` — the folder handle is keyed by account, so there is nothing to choose yet.
- *   - `unknown` — the account is not answerable yet: cover with a spinner, then PASS at the ceiling.
- *     A cover that waits on `/api/me` forever is a trap.
+ *   - `signed-out` passes — the folder handle is keyed by account, so there is nothing to choose yet. The
+ *     server refuses to create, import or remix for it, and opening a project refuses without a folder.
+ *   - `unknown` — the account is not answerable yet, so neither is its folder: cover with a spinner, and
+ *     after the time limit say so and offer *Cancel*. It never passes: whatever opened then would have no folder.
+ *   - `unavailable` does NOT pass: projects are files on the user's computer, so a browser that cannot
+ *     write to a folder (Safari, Firefox, phones) cannot build. It gets one screen that says so and what
+ *     still works there.
  *
- * `required` (`saving.requireProjectsFolder`, default ON) decides only what the second button is: with
- * it, *Cancel*, which abandons the workspace and leaves the user exactly where they were; without it,
- * *Not now*, which opens the workspace with no folder and is remembered for the session.
+ * A folder is always required. *Cancel* abandons the workspace and leaves the user where they were.
  */
 import { atom } from 'nanostores';
-import type { LocalProjectState } from './status';
+import { brand } from '~/config/brand';
+import { SUPPORTED_BROWSERS, type LocalProjectState } from './status';
 
 /** Which door is waiting. It changes one word of copy and nothing about the decision. */
-export type WorkspaceIntent = 'create' | 'open';
+export type WorkspaceIntent = 'create' | 'open' | 'import' | 'remix';
 
-export type FolderGate = 'checking' | 'choose' | 'reconnect' | 'pass';
+export type FolderGate = 'checking' | 'no-answer' | 'choose' | 'reconnect' | 'unsupported' | 'pass';
 
 /** What the waiting door does next. */
 export type FolderGateOutcome = 'proceed' | 'cancelled';
@@ -47,7 +48,6 @@ export type FolderGateOutcome = 'proceed' | 'cancelled';
 export interface FolderGateRequest {
   gate: Exclude<FolderGate, 'pass'>;
   intent: WorkspaceIntent;
-  required: boolean;
 
   /** Snapshotted so the copy can name the remembered folder. */
   state: LocalProjectState;
@@ -55,30 +55,31 @@ export interface FolderGateRequest {
 
 export const folderGateRequest = atom<FolderGateRequest | null>(null);
 
+/** What each door is about to do, as the end of a sentence. */
+export const INTENT_PHRASES: Record<WorkspaceIntent, string> = {
+  create: 'create this project',
+  open: 'open this project',
+  import: 'import this project',
+  remix: 'remix this game',
+};
+
 export interface FolderGateFacts {
   state: LocalProjectState;
-
-  /** `saving.requireProjectsFolder`: there is no way into a workspace without a folder. */
-  required: boolean;
-
-  /** The user pressed *Not now* this session (only offered when not required). */
-  skippedThisSession: boolean;
 
   /** The account has been unanswerable for longer than `saving.folderGateCheckCeilingMs`. */
   waitedTooLong: boolean;
 }
 
 export function decideFolderGate(facts: FolderGateFacts): FolderGate {
-  const mayPass = !facts.required && facts.skippedThisSession;
-
   switch (facts.state.kind) {
     case 'unknown':
-      return facts.waitedTooLong ? 'pass' : 'checking';
+      return facts.waitedTooLong ? 'no-answer' : 'checking';
     case 'unset':
-      return mayPass ? 'pass' : 'choose';
+      return 'choose';
     case 'needs-permission':
-      return mayPass ? 'pass' : 'reconnect';
+      return 'reconnect';
     case 'unavailable':
+      return 'unsupported';
     case 'signed-out':
     case 'connected':
     default:
@@ -90,43 +91,39 @@ export interface FolderGateCopy {
   title: string;
   detail: string;
 
-  /** The button that moves forward. Empty while checking, which has no buttons at all. */
+  /** The button that moves forward. Empty while waiting for the account and on an unsupported browser. */
   primary: string;
 
   /** `reconnect` only: pick a different folder instead of reopening the remembered one. */
   alternate?: string;
 
-  /** Open the workspace WITHOUT a folder. Present only when the folder is not required. */
-  skip?: string;
-
-  /** Abandon the workspace. Present only when the folder IS required. */
+  /** Abandon the workspace. Present only where there is something to answer. */
   cancel?: string;
 }
 
 /**
  * Every string the gate shows, from the request and nothing else (§4.1a: a sentence written inside a
  * component is a sentence nothing checks).
- *
- * `skip` and `cancel` are separate fields although they share a slot on screen, because they are
- * opposite outcomes — one opens the workspace, the other abandons it — and a single `secondary` label
- * whose meaning flips on a boolean is how a door ends up proceeding when the user pressed the button
- * that said Cancel.
  */
 export function folderGateCopy(request: FolderGateRequest): FolderGateCopy {
-  const { gate, intent, required, state } = request;
-  const secondary = required ? { cancel: 'Cancel' } : { skip: 'Not now' };
+  const { gate, intent, state } = request;
 
   switch (gate) {
     case 'checking':
-      return { title: 'Checking your account…', detail: 'One moment.', primary: '' };
+      return { title: 'Checking your account…', detail: '', primary: '' };
+    case 'no-answer':
+      return {
+        title: 'We cannot reach your account yet',
+        detail: `Your projects folder belongs to your account, so we need an answer before we can ${INTENT_PHRASES[intent]}. Check your connection. This continues by itself when the answer arrives.`,
+        primary: '',
+        cancel: 'Cancel',
+      };
     case 'choose':
       return {
         title: 'Where should your projects live?',
-        detail: `Your projects are kept in a folder on this computer, so they stay real files you can open in your own editor, back up, or push to GitHub. Choose that folder to ${
-          intent === 'create' ? 'create this project' : 'open this project'
-        }. Apps are kept in its Apps folder and Unity projects in its Unity folder. You can change it any time in Settings.`,
+        detail: `Your projects are kept in a folder on this computer, so they stay real files you can open in your own editor, back up, or push to GitHub. Choose that folder to ${INTENT_PHRASES[intent]}. Each project gets its own folder in it, and nothing else in it is touched. You can change it any time in Settings.`,
         primary: 'Choose a folder on this computer',
-        ...secondary,
+        cancel: 'Cancel',
       };
     case 'reconnect': {
       const folderName = state.kind === 'needs-permission' ? state.folderName : 'your projects folder';
@@ -136,10 +133,23 @@ export function folderGateCopy(request: FolderGateRequest): FolderGateCopy {
         detail: `Your projects live in ${folderName}. Your browser needs a click before this session can open it.`,
         primary: `Open ${folderName}`,
         alternate: 'Use a different folder…',
-        ...secondary,
+        cancel: 'Cancel',
       };
     }
+    case 'unsupported':
+      return { ...unsupportedBrowserCopy(INTENT_PHRASES[intent]), primary: '' };
     default:
       return { title: '', detail: '', primary: '' };
   }
+}
+
+/**
+ * The one explanation of why this browser cannot build, shared by the gate and the dashboard.
+ * @param goal - What the user wanted to do, as the end of "Open … to …".
+ */
+export function unsupportedBrowserCopy(goal: string): { title: string; detail: string } {
+  return {
+    title: 'This browser cannot build projects',
+    detail: `${brand.productName} keeps every project in a folder on your computer, and this browser cannot write to one. Open ${SUPPORTED_BROWSERS} on a computer to ${goal}. You can still play games, browse the gallery and manage your account here.`,
+  };
 }

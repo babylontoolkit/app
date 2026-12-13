@@ -54,7 +54,7 @@ export interface TemplatePin {
   pinnedAt: string;
 
   /** 'auto' for the bootstrap pin, or the admin action that set it. Never a secret. */
-  pinnedBy: 'auto' | 'promote' | 'rollback';
+  pinnedBy: 'auto' | 'promote' | 'rollback' | 'local-folder';
 
   fileCount: number;
 }

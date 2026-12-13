@@ -1,64 +1,31 @@
 /**
- * What we tell the user about where their work lives (SPEC §4.5.4b).
+ * What we tell the user about where their work lives (SPEC §4.5.4b, §4.5.4d).
  *
  * Pure, and tested exhaustively, because this is the only thing standing between a user and the belief
  * that their game is safe when it is not. `mount-source.ts` decides which copy is real; this decides
- * what the person is told about it, and the failure modes mirror each other:
+ * what the person is told about it.
  *
- *   - say "saved" when it is not → they close the tab, and the game is gone;
- *   - say "not saved" when it is → they distrust a product that is working, which is cheaper but not
- *     free (they save over and over, and the badge becomes noise they stop reading);
- *   - say nothing → the default belief is "of course it is saved, everything is saved in 2026".
+ * ## Two different facts, two different words
  *
- * The last one is why UNLINKED is amber and loud and LINKED is quiet and grey. The asymmetry is the
- * design: a saved project should feel like nothing, and an unsaved one should feel like something.
+ *   - **Saved** — the project's files and conversations are in the folder on the user's own computer.
+ *     That folder is the only copy there is: our servers keep none. So a failed write is always shown,
+ *     with a way to try again ({@link describeFolderSave}).
+ *   - **Linked / synced** — the project has a repository of the user's, and what is in it matches what is
+ *     in front of them ({@link describeSaveStatus}). Optional. Nothing writes to it unless the user asks
+ *     (owner decision, 2026-07-23), so "synced" is never claimed, only "linked".
  *
  * ## Language
  *
- * §4.5.4b's plain-language rule applies to every string returned from here. No "commit", no "push", no
- * "remote", no "repository HEAD" — the user asked for a game, not a git tutorial. The repo name is
- * shown because it is *theirs* and they may want to find it, not because they need to understand it.
- *
- * ## "Save" became "Sync" (§4.5.4c, 2026-07-22)
- *
- * The old vocabulary was "Save" / "Saved to GitHub", and the unlinked copy said the project "only
- * exists in this browser". That was true when written and is now FALSE: the platform keeps a recovery
- * copy of every project, so durability no longer depends on the user pressing anything.
- *
- * Leaving it would have been the worse kind of stale copy — it conflates two different things under
- * one word, and the conflation is what loses people's work: "Save" sounds like the thing that makes
- * your work safe, so a user who has not pressed it believes they are in danger, and one who HAS
- * pressed it believes they are done. Neither is what the button does. It puts the project in the
- * user's OWN repository, which is about ownership, not safety.
- *
- * So the verb is "Sync", and the unlinked state no longer claims the work is about to be lost — it
- * says where the code lives and offers to move it somewhere the user owns. The tone stays amber
- * because that is still worth doing, not because anything is on fire.
- *
- * ## LINKED ≠ SYNCED (owner decision, 2026-07-23)
- *
- * Auto-push on checkpoint is GONE (`useChatHistory.ts`). Nothing writes to the user's repository
- * unless they ask for it, so the vocabulary has to separate the two facts it used to merge:
- *
- *   - **Linked** — this project has a repository of yours. A permanent fact about the project.
- *   - **Synced** — the code in that repository matches what is in front of you. A fact about *now*,
- *     and one that only the user's own action can make true.
- *
- * The old copy said "Synced to GitHub" the moment a project was linked, which was true only because
- * every checkpoint pushed behind the user's back. With that gone, the same string would be a claim
- * about the repository's contents that nobody had checked — the exact "say saved when it is not"
- * failure this file opens by warning about.
- *
- * ⚠️ The action is deliberately called **"Commit changes"** (owner decision), which is the one piece
- * of git vocabulary allowed to reach the user. It buys precision the plain-language rule cannot: the
- * button writes a specific set of changes to the repository at a moment of the user's choosing, and
- * every softer word for that ("Sync", "Save") is what made people believe it happened by itself. The
- * plain-language rule still binds every other string, and the jargon test still enforces it — see
- * `save-status.spec.ts`, where the exception is scoped to `actionLabel` and nothing else.
+ * §4.5.4b's plain-language rule applies to every string returned from here: no "push", no "remote", no
+ * "repository HEAD". The one exception is the action **"Commit changes"** (owner decision). It writes a
+ * specific set of changes at a moment the user chooses, and every softer word ("Sync", "Save") made
+ * people believe it happened by itself. `save-status.spec.ts` scopes the exception to `actionLabel`.
  */
 
 import type { SaveState } from './save-queue';
 import type { RepoStatus } from './projects';
+import type { ChatSaveState } from './chat-folder';
+import type { ProjectMirrorStatus } from '~/lib/local-project/status';
 
 export interface SaveStatusFacts {
   /** Where the project is saved, as far as we know. `undefined` = we have not looked yet. */
@@ -82,8 +49,8 @@ export interface SaveStatusFacts {
 /**
  * How loudly to say it.
  *
- * - `danger`  — a save FAILED. The user must act; their only copy is in a tab.
- * - `warning` — browser-only. Nothing is wrong, but nothing is safe either.
+ * - `danger`  — a save FAILED. The user must act.
+ * - `warning` — not in a repository of the user's, or not all of it.
  * - `busy`    — in flight.
  * - `neutral` — saved, and there is nothing to think about.
  */
@@ -177,8 +144,8 @@ export function describeSaveStatus(facts: SaveStatusFacts): SaveStatusView {
       tone: 'warning',
       label: `Not linked to ${where}`,
       detail:
-        `We keep a recovery copy of this project. Link it to your own ${where} account to own the ` +
-        'code and keep its history.',
+        `This project is in your projects folder. Link it to your own ${where} account to keep its ` +
+        'history and open it on another computer.',
       action: 'save',
       actionLabel: `Link to ${where}`,
     };
@@ -212,176 +179,79 @@ export function describeSaveStatus(facts: SaveStatusFacts): SaveStatusView {
   };
 }
 
-/* ------------------------------------------------------- the dashboard card */
+/* --------------------------------------------------------------- the project's folder (§4.5.4d) */
 
-export interface ProjectBadgeView {
-  tone: SaveTone;
-  label: string;
-  detail: string;
+/** What is known about the folder of the open project. */
+export interface FolderSaveFacts {
+  /** Where this tab's conversations stand on disk. */
+  chat: ChatSaveState;
+
+  /** The file writer. Absent while no folder is being written: the project is not open yet, or has none. */
+  files?: ProjectMirrorStatus;
 }
 
+export interface FolderSaveView {
+  /** `unknown` renders nothing: there is no open project to speak about. */
+  status: 'unknown' | 'saved' | 'saving' | 'failed';
+  label: string;
+  detail: string;
+
+  /** Can the user press "Try again"? */
+  canRetry: boolean;
+}
+
+const UNKNOWN_FOLDER_SAVE: FolderSaveView = { status: 'unknown', label: '', detail: '', canRetry: false };
+
 /**
- * The badge on a project card in the dashboard (§4.5.4b).
- *
- * Deliberately NOT `describeSaveStatus` with made-up facts. It answers a narrower question — *where is
- * this project saved?* — and it must not answer the header's question (*is my current work saved?*),
- * because a dashboard cannot know that: `unsavedWork` lives in this browser's checkpoint state, and a
- * card for a project last edited on another device has no honest answer. Reusing the header's wording
- * here would print "Saved to GitHub" over a project with unpushed work sitting in a tab next door.
- *
- * So: linked says where it lives, unlinked says it lives nowhere. Neither claims the latest change is
- * in it.
+ * Is the open project on the user's disk? A failure outranks everything, because the folder is the only
+ * copy. A file that could not be written is named first: it is the game itself. It stays named until it is written,
+ * whatever else was saved meanwhile.
  */
-export function describeProjectSaveBadge(project: {
-  provider?: 'github' | 'gitlab';
-  linkedRepo?: string;
-}): ProjectBadgeView {
-  if (!project.linkedRepo) {
+export function describeFolderSave({ chat, files }: FolderSaveFacts): FolderSaveView {
+  if (files?.error) {
     return {
-      tone: 'warning',
-      label: 'Not linked to a repository',
-      detail: 'This project has a recovery copy but no repository of your own. Open it and link one.',
+      status: 'failed',
+      label: 'Not saved',
+      detail: describeFailedWrites(files.dirName, files.failed ?? 1, files.error),
+      canRetry: true,
     };
   }
 
-  const where = project.provider === 'gitlab' ? 'GitLab' : 'GitHub';
+  if (chat.status === 'failed') {
+    return { status: 'failed', label: 'Not saved', detail: chat.message, canRetry: chat.retrying };
+  }
+
+  if (!files) {
+    return UNKNOWN_FOLDER_SAVE;
+  }
+
+  if (files.pending > 0 || chat.status === 'saving') {
+    return { status: 'saving', label: 'Saving…', detail: `Writing to ${files.dirName}.`, canRetry: false };
+  }
 
   return {
-    tone: 'neutral',
-    label: project.linkedRepo,
-    detail: `In your ${where} account.`,
+    status: 'saved',
+    label: 'Saved',
+    detail: `Saved in your projects folder, in ${files.dirName}.`,
+    canRetry: false,
   };
 }
 
-/* ------------------------------------------------------------------- nudges */
-
-export interface NudgeFacts {
-  /** Is the project already saved somewhere permanent? A linked project is never nudged. */
-  linked: boolean;
-
-  /** How many generations this project has had. The milestone counter — never a clock (§4.5.4b). */
-  generationCount: number;
-
-  /** Has the one-time first-save toast already been shown to this user, ever? */
-  firstToastShown: boolean;
-
-  /** Has the user dismissed the banner for this project? Dismissal is respected until the next milestone. */
-  bannerDismissedAtCount?: number;
-
-  /** `saving.bannerEveryNGenerations`, injected so the rule is testable without importing config. */
-  bannerEvery: number;
-
-  /**
-   * A generation is still streaming, or its file actions are still being applied (T17, 2026-07-28).
-   * A creation CHECKPOINTS after its first machine-written message, so `generationCount` reaches 1
-   * while the real build is still running — and the "your game is not saved" toast fired over a
-   * half-built project. Mid-work is the one moment the platform has nothing useful to add (the same
-   * argument that bans a clock here); every nudge waits until the work is actually finished.
-   */
-  applying?: boolean;
-
-  /**
-   * The project is mirrored into the user's projects folder on THIS machine (§4.5.4d). It lives on
-   * their disk, in a form any editor can open — GitHub is optional from here, so a "save it for safety"
-   * nudge would be false. Treated like `linked`.
-   */
-  onDisk?: boolean;
-
-  /**
-   * This browser can keep projects on disk, so the first-save moment was answered by the first-run
-   * folder GATE (`decideFolderGate`) before the builder rendered, not by the GitHub toast (owner,
-   * 2026-09-15). False again when the user declined a gate that was not required. The milestone banner
-   * still runs for a project that is neither on disk nor linked.
-   */
-  folderSetupCoversFirstSave?: boolean;
+function describeFailedWrites(dirName: string, count: number, error: string): string {
+  return count === 1
+    ? `A file could not be written to ${dirName}: ${error}`
+    : `${count} files could not be written to ${dirName}. The first is ${error}`;
 }
 
 /**
- * - `toast`  — the one-time "your game lives in this tab" moment, after the first creation.
- * - `banner` — the recurring, dismissible reminder.
- * - `none`   — the overwhelmingly common answer, and the one to prefer when unsure.
+ * The beforeunload guard (§4.5.4b): only when closing the tab would LOSE something.
+ *
+ * A browser shows this as a generic box the user cannot read around, so firing it needlessly trains them
+ * to click through it. A conversation that is still being saved is not a reason: what is waiting is
+ * written when the page is hidden, and a reply the tab missed comes back when the chat is opened again.
  */
-export type Nudge = 'toast' | 'banner' | 'none';
-
-/**
- * Should we say something about saving right now?
- *
- * Milestone-based by construction: the only input that moves is `generationCount`. There is no clock
- * here and there must never be one — §4.5.4b forbids a timed nudge, and the reason is that a timer
- * fires while the user is mid-sentence describing their game, which is the one moment the platform has
- * nothing useful to add.
- *
- * Nothing this returns can block a generation. It returns a suggestion for a toast or a banner; both
- * are chrome.
- */
-export function decideNudge(facts: NudgeFacts): Nudge {
-  // Mid-generation or mid-write: say nothing yet. The nudge fires when the work is FINISHED.
-  if (facts.applying) {
-    return 'none';
-  }
-
-  // Saved is saved. Nothing to nudge about, ever. On the user's own disk counts (§4.5.4d).
-  if (facts.linked || facts.onDisk) {
-    return 'none';
-  }
-
-  // Nothing has been made yet. There is no work to lose, so a warning about losing work is noise.
-  if (facts.generationCount < 1) {
-    return 'none';
-  }
-
-  /*
-   * The first creation. This is the moment the user has something they would miss and no idea it is
-   * temporary — the single highest-value thing we ever say about saving.
-   */
-  if (facts.generationCount === 1 && !facts.firstToastShown && !facts.folderSetupCoversFirstSave) {
-    return 'toast';
-  }
-
-  const atMilestone = facts.generationCount % facts.bannerEvery === 0;
-
-  if (!atMilestone) {
-    return 'none';
-  }
-
-  /*
-   * A dismissal is honoured for the milestone it was made at, and only that one. Dismissing forever
-   * would be a user choosing, once, to never be told their work is at risk; re-asking every generation
-   * would be nagging. Re-asking at the NEXT milestone is the honest middle: they have made five more
-   * things since they said "not now".
-   */
-  if (facts.bannerDismissedAtCount === facts.generationCount) {
-    return 'none';
-  }
-
-  return 'banner';
-}
-
-/**
- * The beforeunload guard (§4.5.4b).
- *
- * Only when work would actually be LOST. A browser shows this as a generic "changes you made may not
- * be saved" box the user cannot restyle or read around, so firing it needlessly trains them to click
- * through it, which disarms it for the one time it mattered.
- *
- * ⚠️ **`unsavedWork` STOPPED MEANING "would be lost" (§4.5.4c).** It means "not in the user's own
- * repository", which was the same thing only while the browser held the only copy. Now the platform
- * keeps a recovery copy, so the common state — an unlinked project mid-build — is work that is safe
- * and merely not owned yet. Left alone, this dialog would fire on every such project and cry wolf by
- * design, which is precisely what the paragraph above warns against.
- *
- * So it asks the narrower question it always meant: is there work that no durable copy has? That is
- * true when the recovery copy could not be written (the upload is best-effort and may have failed
- * offline), and false otherwise.
- */
-export function shouldWarnBeforeUnload(facts: {
-  unsavedWork: boolean;
-  generationCount: number;
-
-  /** Did the latest checkpoint reach the server's recovery copy? (§4.5.4c) */
-  recoverable: boolean;
-}): boolean {
-  return facts.unsavedWork && facts.generationCount > 0 && !facts.recoverable;
+export function shouldWarnBeforeUnload({ chat, files }: FolderSaveFacts): boolean {
+  return chat.status === 'failed' || files?.error !== undefined || (files?.pending ?? 0) > 0;
 }
 
 /* ------------------------------------------------------------------ branches (§4.13a) */

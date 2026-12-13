@@ -8,7 +8,7 @@ import type { ActionCallbackData } from './message-parser';
 import type { BoltShell } from '~/utils/shell';
 import { isAllowedShellCommand } from './shell-allowlist';
 import { buildSpawnArgs } from './build-command';
-import { BUILD_STALL_MESSAGE, BUILD_STALL_POLL_MS, isBuildStalled } from './build-stall';
+import { BUILD_STALL_MESSAGE, BUILD_STALL_POLL_MS, drainBuildOutput, isBuildStalled } from './build-stall';
 import { EditBlockError, applyEditBlocks, parseEditBlocks } from './edit-blocks';
 import { isBinaryPath } from '~/lib/binary/binary-files';
 import { toProjectRelativePath } from '~/lib/common/sandbox-paths';
@@ -674,6 +674,7 @@ export class ActionRunner {
 
     let output = '';
     let lastOutputAt = Date.now();
+    const outputReading = new AbortController();
     const outputPromise = buildProcess.output.pipeTo(
       new WritableStream({
         write(data) {
@@ -681,6 +682,7 @@ export class ActionRunner {
           lastOutputAt = Date.now();
         },
       }),
+      { signal: outputReading.signal },
     );
 
     const exitCode = await awaitBuildExit(
@@ -706,9 +708,14 @@ export class ActionRunner {
         });
       },
     );
-    await outputPromise.catch(() => {
-      // Ignore output piping errors; we still have whatever was captured
-    });
+
+    /*
+     * The exit decides the build, and the output only has a short window to finish: on WebContainer the
+     * stream of `npm run build` stays open after the exit (`drainBuildOutput`). Whatever was captured is kept.
+     */
+    if ((await drainBuildOutput(outputPromise)) === 'still-open') {
+      outputReading.abort();
+    }
 
     let buildDir = '';
 

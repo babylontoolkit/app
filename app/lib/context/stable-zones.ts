@@ -41,9 +41,22 @@
  */
 import type { FileMap } from '~/lib/stores/files';
 import { toProjectRelativePath } from '~/lib/common/sandbox-paths';
+import { platformOrDefault } from '~/lib/registry/platforms';
+import type { GamePlatformId } from '~/types/game-registry';
 
-/** Directory prefixes (project-relative, trailing slash) whose contents are stable. */
+/** Directory prefixes (project-relative, trailing slash) whose contents are stable — a BabylonJS project's. */
 export const STABLE_ZONE_PREFIXES = ['src/babylon/', 'src/routing/', 'public/scripts/'] as const;
+
+/**
+ * The stable directory prefixes for a game platform (game-platform-pill T6): the platform's vendored
+ * framework folder (`framework_dir` — which holds its read-only `read_only_dirs`), plus the app shell and
+ * the vendored runtimes every platform shares. For BabylonJS this is exactly `STABLE_ZONE_PREFIXES`.
+ * @param gamePlatform - The project's game platform; absent means BabylonJS.
+ * @returns Project-relative prefixes, each with a trailing slash.
+ */
+export function stableZonePrefixesFor(gamePlatform?: GamePlatformId): string[] {
+  return [`${platformOrDefault(gamePlatform).framework_dir}/`, 'src/routing/', 'public/scripts/'];
+}
 
 /** Exact project-relative paths that are stable — the starter's shell and config. */
 export const STABLE_ZONE_FILES = new Set([
@@ -71,13 +84,16 @@ export const STABLE_ZONE_FILES = new Set([
  *
  * `startsWith` for a zone's contents; the equality arm puts the zone's own FOLDER entry with its
  * zone (`createFilesContext` skips folders either way, so this only keeps the split maps tidy).
+ * @param path - A project-relative or workdir-absolute path.
+ * @param gamePlatform - The project's game platform; absent means BabylonJS.
+ * @returns True when the path belongs to the stable half.
  */
-export function isStableContextPath(path: string): boolean {
+export function isStableContextPath(path: string, gamePlatform?: GamePlatformId): boolean {
   const relative = toProjectRelativePath(path);
 
   return (
     STABLE_ZONE_FILES.has(relative) ||
-    STABLE_ZONE_PREFIXES.some((prefix) => relative.startsWith(prefix) || `${relative}/` === prefix)
+    stableZonePrefixesFor(gamePlatform).some((prefix) => relative.startsWith(prefix) || `${relative}/` === prefix)
   );
 }
 
@@ -86,13 +102,19 @@ export function isStableContextPath(path: string): boolean {
  *
  * Folders follow the same rule as files so each half remains a self-consistent `FileMap`;
  * `createFilesContext` skips them either way.
+ * @param files - The project's file map.
+ * @param gamePlatform - The project's game platform; absent means BabylonJS.
+ * @returns The two halves.
  */
-export function splitFilesForContext(files: FileMap): { stable: FileMap; mutable: FileMap } {
+export function splitFilesForContext(
+  files: FileMap,
+  gamePlatform?: GamePlatformId,
+): { stable: FileMap; mutable: FileMap } {
   const stable: FileMap = {};
   const mutable: FileMap = {};
 
   for (const [path, dirent] of Object.entries(files)) {
-    (isStableContextPath(path) ? stable : mutable)[path] = dirent;
+    (isStableContextPath(path, gamePlatform) ? stable : mutable)[path] = dirent;
   }
 
   return { stable, mutable };

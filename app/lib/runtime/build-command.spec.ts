@@ -81,7 +81,7 @@ describe('buildSpawnArgs — everything else degrades to the plain build', () =>
  * `useShareGame` is the writer of the build action's `content`; if it drifted back to a literal
  * `'npm run build'` the exact-match selector above would (correctly) run a plain build and every
  * published game would break again — silently, since the publish itself succeeds. Same comment-stripped
- * source-scan pattern as `one-working-copy.spec.ts`, with a control so a scanner matching nothing
+ * source-scan pattern as `no-project-content.spec.ts`, with a control so a scanner matching nothing
  * cannot report a clean bill of health.
  */
 describe('useShareGame builds with SHARE_BUILD_COMMAND (source pin)', () => {

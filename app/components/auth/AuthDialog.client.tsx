@@ -10,6 +10,7 @@
  */
 import { useState } from 'react';
 import { toast } from 'react-toastify';
+import { LegalAgreement } from '~/components/legal/LegalLinks';
 import { classNames } from '~/utils/classNames';
 import { refreshSession } from '~/lib/stores/session';
 import { safeRedirect, MIN_PASSWORD_LENGTH } from '~/lib/auth/safe-redirect';
@@ -225,6 +226,9 @@ export function AuthDialog({ open, onClose, redirectTo, reason }: Props) {
             </button>
           )}
         </div>
+
+        {/* Google and GitHub create an account from the sign-in form too, so both modes name the terms. */}
+        {mode !== 'reset' && <LegalAgreement />}
       </div>
     </div>
   );

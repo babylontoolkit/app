@@ -23,7 +23,6 @@ import { sameBytes, treeToSerializedFileMap } from './scan';
 import { LocalMirror } from './mirror';
 import { applyExternalChanges, diffDiskIndex } from './external-changes';
 import { PROJECT_MARKER_FILE } from './types';
-import { projectsRoot, UNITY_PROJECTS_FOLDER, APPS_FOLDER } from './projects-root';
 import { ownerKeyFor } from './handles';
 
 const WORKDIR = '/home/project';
@@ -106,7 +105,6 @@ function mirrorOver(
       onStatus: (status) => statuses.push({ pending: status.pending, error: status.error }),
       setTimer: () => 0, // never fires — tests drain by hand
       clearTimer: () => undefined,
-      maxAttempts: 2,
     },
     initialIndex,
   );
@@ -242,73 +240,47 @@ describe('folder names and markers', () => {
   });
 });
 
-describe('findProjectFolder / createProjectFolder — inside Apps/, by MARKER, never by name (D61)', () => {
-  it('a new project lands in Apps/<slug>/ with its marker, and Apps/ and Unity/ both exist', async () => {
+describe('findProjectFolder / createProjectFolder — directly in the projects folder, by MARKER, never by name', () => {
+  it('a new project lands in <slug>/ with its marker, and nothing else is made', async () => {
     const parent = new MemoryDirectory('projects');
     const created = await createProjectFolder(parent, 'p1', 'Kart Racer', OPTIONS);
 
     expect(created.name).toBe('kart-racer');
-    expect(parent.text(`Apps/kart-racer/${PROJECT_MARKER_FILE}`)).toContain('"projectId": "p1"');
-    expect([...parent.children.keys()].sort()).toEqual(['Apps', 'Unity']);
-    expect(parent.children.get('Unity')).toBeInstanceOf(MemoryDirectory);
+    expect(parent.paths()).toEqual([`kart-racer/${PROJECT_MARKER_FILE}`]);
+    expect(parent.text(`kart-racer/${PROJECT_MARKER_FILE}`)).toContain('"projectId": "p1"');
+    expect([...parent.children.keys()]).toEqual(['kart-racer']);
 
     const found = await findProjectFolder(parent, 'p1', 'Kart Racer', OPTIONS);
     expect(found?.name).toBe('kart-racer');
   });
 
-  it('projectsRoot creates Apps/ and Unity/ and touches nothing else at the top level', async () => {
+  it('looking for a project creates nothing', async () => {
     const parent = new MemoryDirectory('projects');
-    await parent.put('notes.txt', 'mine');
-
-    const { apps, unity } = await projectsRoot(parent);
-
-    expect(apps.name).toBe(APPS_FOLDER);
-    expect(unity.name).toBe(UNITY_PROJECTS_FOLDER);
-    expect([...parent.children.keys()].sort()).toEqual(['Apps', 'Unity', 'notes.txt']);
-    expect(parent.text('notes.txt')).toBe('mine');
-
-    // Idempotent: a second call returns the same folders, no duplicates.
-    await projectsRoot(parent);
-    expect([...parent.children.keys()].sort()).toEqual(['Apps', 'Unity', 'notes.txt']);
-  });
-
-  it('finds an existing project inside Apps/ by its marker (the mount door)', async () => {
-    const parent = new MemoryDirectory('projects');
-    await parent.put(`Apps/renamed/${PROJECT_MARKER_FILE}`, JSON.stringify(buildProjectMarker('p1', 'Old')));
-
-    const found = await findProjectFolder(parent, 'p1', 'New Name', OPTIONS);
-
-    expect(found?.name).toBe('renamed');
-  });
-
-  it('CONTROL: a marked folder at the TOP level is never found, adopted or touched', async () => {
-    const parent = new MemoryDirectory('projects');
-    const marker = JSON.stringify(buildProjectMarker('p1', 'Kart Racer'));
-    const topLevel = await parent.put(`kart-racer/${PROJECT_MARKER_FILE}`, marker);
-    const writesBefore = topLevel.writes;
 
     expect(await findProjectFolder(parent, 'p1', 'Kart Racer', OPTIONS)).toBeUndefined();
+    expect(parent.children.size).toBe(0);
+  });
 
-    const created = await createProjectFolder(parent, 'p1', 'Kart Racer', OPTIONS);
+  it('does not look deeper than the projects folder itself, nor into hidden folders', async () => {
+    const parent = new MemoryDirectory('projects');
+    const marker = JSON.stringify(buildProjectMarker('p1', 'Kart Racer'));
+    await parent.put(`archive/kart-racer/${PROJECT_MARKER_FILE}`, marker);
+    await parent.put(`.trash/${PROJECT_MARKER_FILE}`, marker);
 
-    expect(created.name).toBe('kart-racer');
-    expect(parent.text(`Apps/kart-racer/${PROJECT_MARKER_FILE}`)).toContain('"projectId": "p1"');
-    expect(parent.text(`kart-racer/${PROJECT_MARKER_FILE}`)).toBe(marker);
-    expect(topLevel.writes).toBe(writesBefore);
-    expect((parent.children.get('kart-racer') as MemoryDirectory).paths()).toEqual([PROJECT_MARKER_FILE]);
+    expect(await findProjectFolder(parent, 'p1', 'Kart Racer', OPTIONS)).toBeUndefined();
   });
 
   it('does NOT adopt a same-named folder belonging to another project, and does not adopt one with no marker', async () => {
     const parent = new MemoryDirectory('projects');
     await createProjectFolder(parent, 'other', 'Kart Racer', OPTIONS);
-    await parent.put('Apps/unmarked/package.json', '{}');
+    await parent.put('unmarked/package.json', '{}');
 
     expect(await findProjectFolder(parent, 'p1', 'Kart Racer', OPTIONS)).toBeUndefined();
     expect(await findProjectFolder(parent, 'p1', 'Unmarked', OPTIONS)).toBeUndefined();
 
     const created = await createProjectFolder(parent, 'p1', 'Kart Racer', OPTIONS);
     expect(created.name).toBe('kart-racer-2');
-    expect(parent.text(`Apps/kart-racer-2/${PROJECT_MARKER_FILE}`)).toContain('"projectId": "p1"');
+    expect(parent.text(`kart-racer-2/${PROJECT_MARKER_FILE}`)).toContain('"projectId": "p1"');
   });
 
   it('finds a renamed project by scanning markers', async () => {
@@ -326,8 +298,7 @@ describe('findProjectFolder / createProjectFolder — inside Apps/, by MARKER, n
     const again = await createProjectFolder(parent, 'p1', 'Kart', OPTIONS);
 
     expect(again.name).toBe('kart');
-    expect([...parent.children.keys()].sort()).toEqual(['Apps', 'Unity']);
-    expect([...(parent.children.get('Apps') as MemoryDirectory).children.keys()]).toEqual(['kart']);
+    expect([...parent.children.keys()]).toEqual(['kart']);
   });
 });
 
@@ -441,25 +412,7 @@ describe('LocalMirror — every sandbox change lands on disk', () => {
     expect(file.writes).toBe(2);
   });
 
-  it('reports a failing write LOUDLY, retries it a bounded number of times, and keeps mirroring the rest', async () => {
-    const root = new MemoryDirectory('kart');
-    const sb = fakeSandbox({ 'src/bad.ts': 'bad', 'src/good.ts': 'good' });
-    const { mirror, statuses } = mirrorOver(root, sb);
-
-    // A file the folder refuses: a directory already sits where the file should go.
-    await root.getDirectoryHandle('src', { create: true });
-    await (await root.getDirectoryHandle('src')).getDirectoryHandle('bad.ts', { create: true });
-
-    mirror.accept([event('add_file', 'src/bad.ts'), event('add_file', 'src/good.ts')]);
-    await mirror.drain();
-
-    expect(root.text('src/good.ts')).toBe('good');
-    expect(statuses.some((s) => s.error?.startsWith('src/bad.ts:'))).toBe(true);
-
-    // Second attempt (maxAttempts 2) also fails; then it is dropped, not retried forever.
-    await mirror.drain();
-    expect(mirror.pending).toBe(0);
-  });
+  // A change that cannot be written: `.agents/specs/local-project-creator/tests/failed-writes.spec.ts`.
 
   it('syncAll writes every listed file and skips ignored ones', async () => {
     const root = new MemoryDirectory('kart');

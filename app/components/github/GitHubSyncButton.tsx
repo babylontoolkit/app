@@ -5,6 +5,9 @@
  * remote has moved — the two-button divergence choice (never a merge). All the git work happens on the
  * server via the Git Data API; this UI just drives it and mounts what a pull returns.
  *
+ * Which repository the project lives in is read from its folder (`projectFacts`). Every request goes through
+ * `persistence/projects.ts`, which sends that link and writes back the one the server answers with.
+ *
  * 🔴 **The client no longer holds or sends the token (§4.5.4b).** This dialog used to read a raw PAT
  * out of the inherited `githubConnectionStore` (localStorage) and put it in the request body on every
  * op. The server now resolves the token itself from its encrypted per-user store, so the browser never
@@ -18,27 +21,21 @@ import { useEffect, useState } from 'react';
 import { useStore } from '@nanostores/react';
 import { toast } from 'react-toastify';
 import { Dialog, DialogRoot, DialogTitle, DialogDescription, DialogButton } from '~/components/ui/Dialog';
+import { projectFacts } from '~/lib/local-project';
 import { projectId as projectIdStore } from '~/lib/persistence';
 import { db } from '~/lib/persistence/useChatHistory';
-import { getProject, linkProjectToRepo } from '~/lib/persistence/projects';
+import {
+  linkProjectToRepo,
+  pullFromRepo,
+  resolveDivergence,
+  saveProjectToRepo,
+  type DivergenceChoice,
+  type GitOutcomeBase,
+} from '~/lib/persistence/projects';
 import { workbenchStore } from '~/lib/stores/workbench';
 import { applyBranchTree } from '~/lib/persistence/apply-branch-tree';
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
 import { PROVIDER_LABEL, type GitProvider } from '~/lib/persistence/useSaveProject';
-
-interface SyncResponse {
-  ok?: boolean;
-  divergence?: boolean;
-  files?: SerializedFileMap;
-  linkedRepo?: string;
-  linkedBranch?: string;
-  commitSha?: string;
-  branch?: string;
-  message?: string;
-
-  /** The server could not authenticate to the provider — send the user through OAuth again. */
-  reconnect?: boolean;
-}
 
 /**
  * Hand the user to the platform's OAuth flow, returning them to this exact page afterwards.
@@ -119,9 +116,12 @@ export function GitHubSyncDialog({
   const [busy, setBusy] = useState(false);
   const [repo, setRepo] = useState('');
   const [branch, setBranch] = useState('main');
-  const [linkedRepo, setLinkedRepo] = useState<string | undefined>();
-  const [linkedBranch, setLinkedBranch] = useState<string | undefined>();
   const [diverged, setDiverged] = useState(false);
+
+  // Only the open project has a Sync button, so its facts are the ones already loaded.
+  const facts = useStore(projectFacts);
+  const isFolderOpen = facts?.projectId === projectId;
+  const gitLink = isFolderOpen ? facts.gitLink : undefined;
 
   /**
    * Connection state comes from the SERVER now (§4.5.4b), not from `githubConnectionStore` in
@@ -136,29 +136,14 @@ export function GitHubSyncDialog({
     let cancelled = false;
 
     (async () => {
-      /*
-       * Load the link state and the connection state together. Both were previously fetched during
-       * RENDER with a silent `.catch(() => undefined)`, so a transient failure left an already-linked
-       * project showing the "link a repo" form — offering to relink something already linked.
-       */
-      const [project, connections] = await Promise.all([
-        getProject(projectId).catch(() => null),
-        fetch('/api/git/connections')
-          .then((r) =>
-            r.ok ? (r.json() as Promise<{ configured: string[]; connections: Array<{ provider: string }> }>) : null,
-          )
-          .catch(() => null),
-      ]);
+      const connections = await fetch('/api/git/connections')
+        .then((r) =>
+          r.ok ? (r.json() as Promise<{ configured: string[]; connections: Array<{ provider: string }> }>) : null,
+        )
+        .catch(() => null);
 
       if (cancelled) {
         return;
-      }
-
-      if (project) {
-        setLinkedRepo(project.linkedRepo);
-        setLinkedBranch(project.linkedBranch);
-      } else {
-        toast.error('Could not load this project’s save settings. Close and try again.');
       }
 
       if (connections) {
@@ -172,39 +157,10 @@ export function GitHubSyncDialog({
     return () => {
       cancelled = true;
     };
-  }, [projectId, provider]);
-
-  /**
-   * One call to the sync route. No token — the server holds it (§4.5.4b).
-   *
-   * This used to `response.json()` unconditionally, so a 500 returning an HTML error page threw inside
-   * the caller's `try` with no catch: the spinner stopped and the user was told nothing at all. A save
-   * path may not fail quietly, so a non-JSON or non-OK response becomes a real message.
-   */
-  const call = async (body: Record<string, unknown>): Promise<SyncResponse> => {
-    let response: Response;
-
-    try {
-      response = await fetch(`/api/projects/${projectId}/github`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-    } catch {
-      return { ok: false, message: 'Could not reach the server. Check your connection and try again.' };
-    }
-
-    const payload = (await response.json().catch(() => null)) as SyncResponse | null;
-
-    if (!payload) {
-      return { ok: false, message: `The server returned an unexpected error (${response.status}).` };
-    }
-
-    return payload;
-  };
+  }, [provider]);
 
   /** Every failure path funnels through here, so none of them can end in silence. */
-  const reportFailure = (result: SyncResponse, fallback: string) => {
+  const reportFailure = (result: GitOutcomeBase, fallback: string) => {
     if (result.reconnect) {
       toast.error(`Your ${providerLabel} connection expired. Reconnecting…`);
       startConnect(provider);
@@ -224,16 +180,10 @@ export function GitHubSyncDialog({
     setBusy(true);
 
     try {
-      /*
-       * Through `linkProjectToRepo`, never an inline `call({op:'link'})` — that wrapper makes
-       * `provider` a REQUIRED argument precisely so this call site cannot fall back to the route's
-       * legacy `github` default and mislabel a GitLab repo. One writer for one fact (§4.5.4b).
-       */
+      // `provider` is always said: a GitLab repo recorded as GitHub pushes to the wrong host.
       const result = await linkProjectToRepo(projectId, { repo, branch, provider });
 
       if (result.ok) {
-        setLinkedRepo(repo);
-        setLinkedBranch(branch);
         toast.success('Linked. You can now push and pull.');
       } else {
         reportFailure(result, 'Could not link the repository.');
@@ -243,20 +193,13 @@ export function GitHubSyncDialog({
     }
   };
 
-  /**
-   * Push what is on screen.
-   *
-   * The files travel in the request body (§4.5.4b). This used to `createSnapshot(...)` first and let
-   * the server read the project back out of our own storage — which only worked while we kept a copy
-   * of every project, the exact thing repo-primary removes. The browser holds the only copy, so the
-   * browser is what sends it.
-   */
+  /** Push what is on screen. The files travel in the request body: the browser holds the only copy. */
   const push = async () => {
     setBusy(true);
 
     try {
       const files = await workbenchStore.serializeFiles();
-      const result = await call({ op: 'push', files });
+      const result = await saveProjectToRepo(projectId, { files, provider });
 
       if (result.ok) {
         toast.success(`Saved to ${providerLabel}.`);
@@ -272,98 +215,61 @@ export function GitHubSyncDialog({
   };
 
   /**
-   * Bring the repo's version down, or push to a new branch when the two have diverged.
+   * Put the repository's files in the project, through the one apply path every tree replacement uses (§4.13a
+   * T18): strict checkpoint first, then the restore, the reinstall and the narration.
    *
-   * ⚠️ The checkpoint before an overwrite is no longer taken HERE (§4.13a T18). It moved into
-   * `applyBranchTree`, along with the restore itself, so that a pull, a switch and a discard cannot
-   * drift into three behaviours — and it got STRICTER on the way: a lax serialize omits a binary it
-   * cannot read, and this is the only copy of what is about to be replaced.
-   *
-   * (This comment used to say the checkpoint happens here, which stayed true right up until it did
-   * not. A false claim in a doc comment is how the thing it describes survives review.)
+   * 🔴 CLOSE THE DIALOG FIRST, OR THE NARRATION NARRATES TO NOBODY. This dialog's overlay is far above
+   * `WorkspaceSplash`, which tells the user what those 30 seconds are for. Nothing is left to decide here: the
+   * server has already returned the tree.
    */
-  const pull = async (op: 'pull' | 'resolve', choice?: string) => {
+  const applyPulledFiles = async (files: SerializedFileMap) => {
+    onClose();
+
+    const applied = await applyBranchTree({
+      projectId,
+      files,
+      branch: gitLink?.branch ?? 'the linked branch',
+      operation: 'pull',
+      db,
+    });
+
+    if (!applied.ok) {
+      // The dialog is gone, so this toast is the whole report. It names the operation and stays.
+      toast.error(applied.reason, { autoClose: false });
+
+      return;
+    }
+
+    toast.success(`Updated from ${providerLabel}.`);
+  };
+
+  /** Bring the repository's version down. */
+  const pull = async () => {
     setBusy(true);
 
     try {
-      const body: Record<string, unknown> = choice ? { op, choice } : { op };
-
-      // Pushing to a new branch sends the local work; pulling sends nothing.
-      if (choice === 'push-to-new-branch') {
-        body.files = await workbenchStore.serializeFiles();
-      }
-
-      const result = await call(body);
+      const result = await pullFromRepo(projectId);
 
       if (result.ok && result.files) {
-        /*
-         * 🔴 ONE APPLY PATH FOR EVERY TREE REPLACEMENT (§4.13a T18, Open Question 2 — converge).
-         *
-         * This used to be its own four lines: a NON-strict checkpoint, a restore, a second snapshot,
-         * a toast. That is the same operation `applyBranchTree` performs for a switch and a discard,
-         * done differently — and "one underlying operation behaves differently depending on which
-         * door reached it" is the shape this codebase keeps rediscovering (`recordAgentWrite` vs
-         * `#recordRestoredFiles`, `prepareMountedProject` vs `mountedThisLoad`, clone vs pull).
-         *
-         * What a Pull gains by converging, each of which it silently lacked:
-         *   - a STRICT before-checkpoint (the lax one omits a binary it cannot read, so the undo net
-         *     for the thing being overwritten could quietly be missing `havok.wasm`);
-         *   - `resetAllFileModifications` + `clearDeletedPaths`, so the model is not shown baselines
-         *     for a tree that no longer exists and files are not suppressed from the map;
-         *   - `markSynced` + the server working copy, written together (§4.5.4c invariant 4);
-         *   - the reinstall, and the narration that makes it bearable.
-         *
-         * ⚠️ **The honest cost, stated rather than buried: a Pull now takes 30+ seconds** instead of
-         * finishing silently in two. That is an owner decision (taken 2026-08-22), not a tidiness
-         * one. The argument for it is requirement 22's: a Pull that leaves `node_modules` describing
-         * the PRE-pull tree is a latent broken project that fails silently and much later, where the
-         * install's cost is at least visible while it happens.
-         */
-        /*
-         * 🔴 CLOSE THE DIALOG FIRST, OR THE NARRATION NARRATES TO NOBODY.
-         *
-         * `WorkspaceSplash` is deliberately `z-50` (it must sit under the sidebar and header); this
-         * dialog's overlay is `z-[9999]` with a backdrop blur. Awaiting with the modal still open puts
-         * the whole 30-second story — "Updating from trunk", the file progress bar, the reinstall, the
-         * elapsed clock — nine thousand z-index levels beneath a blurred black scrim showing two
-         * buttons that read "Working…".
-         *
-         * That inverts this task's own justification for costing the user those seconds: the install
-         * is worth doing BECAUSE its cost is visible.
-         *
-         * Closing here is safe because the server call has already returned the tree — the decision is
-         * made, and everything that follows is local work narrated by the full-page splash. ⚠️ If it
-         * FAILS there is no panel to fall back to (see the refusal branch below): the persistent toast
-         * is the whole report, which is why it names the operation and does not auto-dismiss.
-         */
-        onClose();
+        await applyPulledFiles(result.files);
+      } else {
+        reportFailure(result, `Could not sync with ${providerLabel}.`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
 
-        const applied = await applyBranchTree({
-          projectId,
-          files: result.files,
-          branch: linkedBranch ?? 'the linked branch',
-          operation: 'pull',
-          db,
-        });
+  /** Answer a divergence. Pushing to a new branch sends the local work; pulling sends nothing. */
+  const resolve = async (choice: DivergenceChoice) => {
+    setBusy(true);
 
-        if (!applied.ok) {
-          /*
-           * 🔴 THE DIALOG IS GONE, SO THIS TOAST IS THE WHOLE REPORT — hence `autoClose: false`.
-           *
-           * There is no failure panel on this path (a comment here used to claim one; a review found
-           * by rendering that `WorkspaceSplash` draws nothing for `failed` and `BootFailurePanel` is
-           * reachable only from the `!ready` boot screen). At the default 5 seconds this was the
-           * entire explanation for a possibly half-replaced tree, and then it was gone.
-           *
-           * `applied.reason` names the operation and the branch (`failureFor`), so the sentence is
-           * actionable on its own: the user can press Sync again.
-           */
-          toast.error(applied.reason, { autoClose: false });
+    try {
+      const files = choice === 'push-to-new-branch' ? await workbenchStore.serializeFiles() : undefined;
+      const result = await resolveDivergence(projectId, choice, { files });
 
-          return;
-        }
-
-        toast.success(`Updated from ${providerLabel}.`);
+      if (result.ok && result.files) {
+        await applyPulledFiles(result.files);
       } else if (result.ok && result.branch) {
         toast.success(`Saved your changes to a new branch: ${result.branch}`);
         setDiverged(false);
@@ -374,21 +280,6 @@ export function GitHubSyncDialog({
       setBusy(false);
     }
   };
-
-  /*
-   * 🔴 THE BEFORE-CHECKPOINT MOVED, IT DID NOT DISAPPEAR (§4.13a T18).
-   *
-   * This file used to own a `checkpointBeforeOverwrite` + `snapshotLocally` pair that took a
-   * NON-strict `serializeFiles()` photograph before a pull replaced the tree. `applyBranchTree` now
-   * takes that checkpoint, and takes it STRICT — which is the upgrade, not a side effect of tidying:
-   * a lax serialize silently omits a binary it cannot read, so the undo net for the very files being
-   * overwritten could be missing `havok.wasm` with nothing saying so (§4.12's poisoned-checkpoint
-   * case). A strict failure ABORTS the pull instead, leaving the project untouched.
-   *
-   * Deleted rather than left dormant: two components taking two different checkpoints of one moment
-   * is the two-writers drift this codebase keeps rediscovering, and a dead helper is how the second
-   * one comes back.
-   */
 
   return (
     <DialogRoot open onOpenChange={(o) => !o && onClose()}>
@@ -425,7 +316,12 @@ export function GitHubSyncDialog({
                 Connect {providerLabel}
               </DialogButton>
             </div>
-          ) : !linkedRepo ? (
+          ) : !isFolderOpen ? (
+            <div className="rounded-lg border border-bolt-elements-borderColor p-3 text-sm text-bolt-elements-textSecondary">
+              Your project folder is not open, so where this project is saved could not be read. Connect your projects
+              folder and try again.
+            </div>
+          ) : !gitLink ? (
             <div className="flex flex-col gap-3">
               <label className="flex flex-col gap-1 text-sm text-bolt-elements-textSecondary">
                 Repository (owner/name)
@@ -456,10 +352,10 @@ export function GitHubSyncDialog({
                 The repo has changed since you last synced. Choose how to resolve — we never merge automatically.
               </div>
               <div className="flex flex-col gap-2">
-                <DialogButton type="secondary" onClick={() => pull('resolve', 'pull-overwrite')} disabled={busy}>
+                <DialogButton type="secondary" onClick={() => resolve('pull-overwrite')} disabled={busy}>
                   Pull (overwrite this project — a checkpoint is saved first)
                 </DialogButton>
-                <DialogButton type="secondary" onClick={() => pull('resolve', 'push-to-new-branch')} disabled={busy}>
+                <DialogButton type="secondary" onClick={() => resolve('push-to-new-branch')} disabled={busy}>
                   Push my changes to a new branch instead
                 </DialogButton>
               </div>
@@ -467,11 +363,11 @@ export function GitHubSyncDialog({
           ) : (
             <div className="flex flex-col gap-3">
               <div className="text-sm text-bolt-elements-textSecondary">
-                Linked to <span className="text-bolt-elements-textPrimary font-medium">{linkedRepo}</span>
-                {linkedBranch ? ` (${linkedBranch})` : ''}.
+                Linked to <span className="text-bolt-elements-textPrimary font-medium">{gitLink.repository}</span> (
+                {gitLink.branch}).
               </div>
               <div className="flex gap-2 justify-end">
-                <DialogButton type="secondary" onClick={() => pull('pull')} disabled={busy}>
+                <DialogButton type="secondary" onClick={pull} disabled={busy}>
                   {busy ? 'Working…' : `Sync from ${providerLabel}`}
                 </DialogButton>
                 <DialogButton type="primary" onClick={push} disabled={busy}>

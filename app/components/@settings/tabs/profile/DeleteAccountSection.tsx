@@ -10,9 +10,8 @@
  *   (The server re-checks it against the session — see `decideAccountDeletion`. This field is the
  *   pause, not the wall.)
  * - **What will happen is listed BEFORE the field, in plain words**, including the two things people
- *   are most likely to be surprised by afterwards: published games stop working, and their code in
- *   their own GitHub repo is untouched (§4.5.4b — that is the whole point of repo-primary, and it is
- *   the one reassuring fact available at this moment).
+ *   are most likely to be surprised by afterwards: published games are deleted, and their projects are
+ *   not, because those are folders on their own computer (§4.5.4d) and code in their own repositories.
  *
  * Renders nothing unless there is a real account to delete: local mode has no accounts (§4.5), and a
  * dead danger zone that reports "not configured" is worse than no danger zone.
@@ -98,19 +97,16 @@ export function DeleteAccountSection() {
           <p className="text-sm font-medium text-gray-900 dark:text-gray-100 mb-2">This will immediately:</p>
 
           <ul className="text-sm text-gray-600 dark:text-gray-300 space-y-1 mb-4 list-disc pl-5">
-            <li>Delete every project in your account, along with its chats and files on our servers</li>
-            <li>Stop any game you have published — shared links will no longer work</li>
+            <li>Delete every game you have published — shared links will no longer work</li>
+            <li>Delete our records of your projects, and your sign-in</li>
             <li>Disconnect and delete your GitHub or GitLab connection</li>
             <li>Leave any remaining credits unusable — they are not refundable</li>
           </ul>
 
-          {/*
-           * The one piece of good news available here, and the reason repo-primary persistence exists
-           * (§4.5.4b). Someone deleting their account has usually already worried about their work.
-           */}
+          {/* The good news. Someone deleting their account has usually already worried about their work. */}
           <p className="text-sm text-gray-600 dark:text-gray-300 mb-4">
-            Any code you committed to your own GitHub or GitLab repository stays where it is — that is yours, and we do
-            not touch it.
+            We do not touch the project folders on your computer. Your projects and chats stay there, and so does
+            anything you saved to your own GitHub or GitLab account.
           </p>
 
           <label className="block text-sm text-gray-700 dark:text-gray-200 mb-2">

@@ -91,7 +91,7 @@ export function createFilesContext(files: FileMap, useRelativePath?: boolean) {
    *
    * The map is supposed to arrive with a single spelling per file (`toSandboxStoreKey`, one writer,
    * one rule), and since `recordAgentWrite` was rebased it does. But this map is CLIENT-SUPPLIED:
-   * a stale bundle, a working copy written before that fix, or a future ingest path can still hand
+   * a stale bundle, a checkpoint written before that fix, or a future ingest path can still hand
    * us `src/pages/Home.tsx` AND `/home/project/src/pages/Home.tsx`. Emitting both costs the bytes
    * TWICE at the 2× cache-write rate on every turn (measured on a real project: 14 files, ~22.5k
    * tokens) and shows the model two copies of one file, which it can edit one of.

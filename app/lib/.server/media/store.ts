@@ -1,15 +1,18 @@
 /**
  * Media task records (SPEC §4.16) — one JSON object per render, at a DERIVED key.
  *
- * `media/tasks/{projectId}/{mediaId}.json` in the ObjectStore — the seed-store rule (§4.8): the key
+ * `media/tasks/{projectId}/{mediaId}.json` in the ObjectStore. The key
  * is a pure function of ids the route has already ownership-checked (`requireOwnedProject`), so there
  * is no caller-supplied storage id to validate and no second wall to forget. This is TASK STATE
  * (status, KIE task id, result URL, refund flag) — the money anchor is a `generations` row and the
  * ledger rows, exactly like an LLM generation; and the BYTES land in the user's project, never here
  * (§4.5.4b: the platform stores no project files — a result URL is a pointer to KIE's expiring copy,
  * not a copy).
+ *
+ * The record also holds the prompt, which is the user's content: it is there only until the browser confirms
+ * the file is saved on the user's side (`confirmMediaDelivery`), then `clearUserWords` takes it out.
  */
-import type { ObjectStore } from '~/lib/.server/storage';
+import type { ObjectStore, StoredObject } from '~/lib/.server/storage';
 import type { MediaEndpoint, MediaProviderName, RetiredMediaProviderName } from './provider';
 
 /*
@@ -49,6 +52,7 @@ export interface MediaTaskRecord {
   /** The canonical priced model id (aliases resolved) — what the debit was computed from. */
   model: string;
 
+  /** The user's words. EMPTY once the file is saved on their side, or the record is too old to matter. */
   prompt: string;
   options: Record<string, string | number | boolean>;
   durationSeconds?: number;
@@ -97,14 +101,38 @@ export interface MediaTaskRecord {
   /** What the failure refund actually returned, when it was not the whole `credits` (a partial refund). */
   refundedCredits?: number;
 
+  /** When the browser confirmed the file is saved on the user's side. Absent = still owed to them. */
+  deliveredAt?: string;
+
   createdAt: string;
   updatedAt: string;
 }
 
-export function mediaTaskKey(projectId: string, mediaId: string): string {
-  const safe = (s: string) => s.replace(/[^a-zA-Z0-9._-]/g, '__');
+/** An id as one path segment of an object key. */
+const safeSegment = (id: string) => id.replace(/[^a-zA-Z0-9._-]/g, '__');
 
-  return `media/tasks/${safe(projectId)}/${safe(mediaId)}.json`;
+/** Where one project's task records live. */
+export function mediaTaskPrefix(projectId: string): string {
+  return `media/tasks/${safeSegment(projectId)}/`;
+}
+
+export function mediaTaskKey(projectId: string, mediaId: string): string {
+  return `${mediaTaskPrefix(projectId)}${safeSegment(mediaId)}.json`;
+}
+
+/** `med_<creation time, base 36>_<random>` — the shape `startMediaTask` mints. */
+const TASK_KEY_TIME = /\/med_([0-9a-z]{8})_[0-9a-z]+\.json$/;
+
+/**
+ * When a record was CREATED, in milliseconds, read from its key.
+ *
+ * Never the object's own date: clearing an old record's prompt rewrites it, and a list ordered by that date
+ * would push a render that is still pending off the page — and an unlisted pending render is never resumed.
+ */
+export function mediaTaskTime(object: StoredObject): number {
+  const stamp = TASK_KEY_TIME.exec(object.key)?.[1];
+
+  return stamp ? parseInt(stamp, 36) : Date.parse(object.lastModified ?? '') || 0;
 }
 
 export async function putMediaTask(store: ObjectStore, record: MediaTaskRecord): Promise<void> {
@@ -136,9 +164,9 @@ export async function getMediaTask(
 
 /** Recent tasks for a project — the Media panel's history list. Newest first, bounded. */
 export async function listMediaTasks(store: ObjectStore, projectId: string, limit = 20): Promise<MediaTaskRecord[]> {
-  const objects = await store.list(`media/tasks/${projectId.replace(/[^a-zA-Z0-9._-]/g, '__')}/`);
+  const objects = await store.list(mediaTaskPrefix(projectId));
   const newest = objects
-    .sort((a, b) => (b.lastModified ?? b.key).localeCompare(a.lastModified ?? a.key))
+    .sort((a, b) => mediaTaskTime(b) - mediaTaskTime(a) || b.key.localeCompare(a.key))
     .slice(0, limit);
 
   const records = await Promise.all(

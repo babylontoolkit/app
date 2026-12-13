@@ -4,8 +4,7 @@
  * These decide what one account may read out of a browser that another account has also used, and
  * every failure mode is silent — a too-permissive rule shows a stranger's conversation and throws
  * nothing, a too-strict one hides the user's own work and also throws nothing. So the tests below are
- * written against the DECISIONS rather than the shapes, and each of the three adoption branches has a
- * control proving the opposite input reaches the opposite answer.
+ * written against the DECISIONS rather than the shapes.
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -96,11 +95,10 @@ describe('filterOwnedRecords', () => {
     expect(filterOwnedRecords(records, bob).map((r) => r.id)).toEqual(['2']);
   });
 
-  it('returns nothing at all for an unresolved session — the offline-fallback hole', () => {
+  it('returns nothing at all for an unresolved session', () => {
     /*
-     * `localChatList` deliberately filters nothing, so this is the only thing standing between a 401
-     * (an expired session reaches the sidebar's catch as an ordinary error) and every chat on the
-     * machine being listed.
+     * An expired session is an unresolved one, and the store still holds every account's chats. This is the
+     * only thing standing between the two.
      */
     const records = [{ id: '1', ownerId: 'alice' }, { id: '2', ownerId: 'bob' }, { id: '3' }];
 
@@ -110,102 +108,30 @@ describe('filterOwnedRecords', () => {
 });
 
 describe('planAdoption', () => {
-  const base = { viewer: alice, unsyncedAdopted: false, serverAnswered: true };
+  const ownChatIds = new Set(['uuid-a']);
 
-  it('adopts a legacy chat the server confirms is the viewer’s', () => {
-    const plan = planAdoption({
-      ...base,
-      chats: [chat('1', { metadata: { serverChatId: 'uuid-a' } })],
-      ownedServerChatIds: new Set(['uuid-a']),
-    });
-
-    expect(plan.ownerId).toBe('alice');
-    expect(plan.chatIds).toEqual(['1']);
+  it('claims an old chat that is in one of the account’s own project folders', () => {
+    expect(planAdoption([chat('1', { metadata: { serverChatId: 'uuid-a' } })], ownChatIds, alice)).toEqual(['1']);
   });
 
-  it('leaves a legacy chat the server does NOT confirm — the cross-account case', () => {
-    // Bob's chat, sitting in the shared browser. Alice has no claim on it and never will.
-    const plan = planAdoption({
-      ...base,
-      chats: [chat('1', { metadata: { serverChatId: 'uuid-bob' } })],
-      ownedServerChatIds: new Set(['uuid-a']),
-    });
+  it('leaves every old chat nothing vouches for: another account’s, and one that was never saved', () => {
+    const chats = [chat('theirs', { metadata: { serverChatId: 'uuid-bob' } }), chat('unsaved')];
 
-    expect(plan.chatIds).toEqual([]);
-  });
-
-  it('adopts an unsynced legacy chat once, then never again for this browser', () => {
-    const chats = [chat('1')];
-
-    expect(planAdoption({ ...base, chats, ownedServerChatIds: new Set() }).chatIds).toEqual(['1']);
-
-    // The second account to sign in inherits nothing.
-    expect(
-      planAdoption({ ...base, viewer: bob, unsyncedAdopted: true, chats, ownedServerChatIds: new Set() }).chatIds,
-    ).toEqual([]);
+    expect(planAdoption(chats, ownChatIds, alice)).toEqual([]);
+    expect(planAdoption(chats, new Set(), alice)).toEqual([]);
   });
 
   it('never re-stamps a record that already has an owner', () => {
-    /*
-     * Ownership is decided once and is final. Re-attributing on a later sign-in would be the original
-     * leak with an audit trail — and note the server CONFIRMS this id, so only the `ownerId` guard
-     * stops it.
-     */
-    const plan = planAdoption({
-      ...base,
-      viewer: bob,
-      chats: [chat('1', { ownerId: 'alice', metadata: { serverChatId: 'uuid-a' } })],
-      ownedServerChatIds: new Set(['uuid-a']),
-    });
+    // The folder vouches for this id, so only the owner it already has stops the claim.
+    const chats = [chat('1', { ownerId: 'alice', metadata: { serverChatId: 'uuid-a' } })];
 
-    expect(plan.chatIds).toEqual([]);
-  });
-
-  it('does nothing when the server did not answer, and does not burn the one-shot marker', () => {
-    /*
-     * A failed `/api/chats` yields an empty owned set, which is shaped exactly like "you own no
-     * chats". Acting on it would stamp nothing while closing the window, orphaning every legacy chat
-     * on the machine permanently — a silent, unrecoverable outcome.
-     */
-    const plan = planAdoption({
-      ...base,
-      serverAnswered: false,
-      chats: [chat('1'), chat('2', { metadata: { serverChatId: 'uuid-a' } })],
-      ownedServerChatIds: new Set(),
-    });
-
-    expect(plan).toEqual({ chatIds: [], markUnsyncedAdopted: false });
-    expect(plan.ownerId).toBeUndefined();
+    expect(planAdoption(chats, ownChatIds, bob)).toEqual([]);
   });
 
   it('does nothing for an unresolved or signed-out viewer', () => {
-    for (const viewer of [UNKNOWN_VIEWER, NO_VIEWER]) {
-      const plan = planAdoption({ ...base, viewer, chats: [chat('1')], ownedServerChatIds: new Set() });
+    const chats = [chat('1', { metadata: { serverChatId: 'uuid-a' } })];
 
-      expect(plan).toEqual({ chatIds: [], markUnsyncedAdopted: false });
-    }
-  });
-
-  it('closes the window even when there was nothing to adopt', () => {
-    // Leaving it open "until there is something to claim" leaves it open for the NEXT account.
-    const plan = planAdoption({ ...base, chats: [], ownedServerChatIds: new Set() });
-
-    expect(plan.chatIds).toEqual([]);
-    expect(plan.markUnsyncedAdopted).toBe(true);
-  });
-
-  it('mixes the three branches in one pass', () => {
-    const plan = planAdoption({
-      ...base,
-      chats: [
-        chat('mine-synced', { metadata: { serverChatId: 'uuid-a' } }),
-        chat('theirs-synced', { metadata: { serverChatId: 'uuid-bob' } }),
-        chat('unsynced'),
-        chat('already-owned', { ownerId: 'bob' }),
-      ],
-      ownedServerChatIds: new Set(['uuid-a']),
-    });
-
-    expect(plan.chatIds).toEqual(['mine-synced', 'unsynced']);
+    expect(planAdoption(chats, ownChatIds, UNKNOWN_VIEWER)).toEqual([]);
+    expect(planAdoption(chats, ownChatIds, NO_VIEWER)).toEqual([]);
   });
 });

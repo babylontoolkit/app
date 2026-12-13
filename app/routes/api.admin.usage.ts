@@ -3,6 +3,9 @@
  *
  *   GET /api/admin/usage?limit=500  → aggregated diagnostics over the most recent generations
  *
+ * Joined beside it: sandbox VM-hours (`vm`), CodeSandbox's live counters (`sandboxStatus`) and the
+ * WebContainer licence sessions per day and month (`webcontainer`) — each `null` when its source is down.
+ *
  * Admin-only (session `isAdmin`). Returns the `buildUsageReport` aggregation — the numbers that
  * DIAGNOSE spend (cache hit rate, failure rate, wasted-output tokens, per-model cost) rather than just
  * chart it (§4.10, spec/context-budget.md). This is a read; it never mutates anything.
@@ -15,6 +18,8 @@ import { getProviderBalance } from '~/lib/.server/billing/provider-balance';
 import { getSandboxUsageStore } from '~/lib/.server/sandbox/usage-store';
 import { getSandboxProviderStatus } from '~/lib/.server/sandbox/provider-status';
 import { buildVmReport } from '~/lib/.server/admin/vm-report';
+import { getWebContainerSessionStore } from '~/lib/.server/sandbox/webcontainer-session-store';
+import { buildWebContainerReport, type WebContainerSessionReport } from '~/lib/.server/admin/webcontainer-report';
 import { errorResponse } from '~/lib/.server/http';
 import { createScopedLogger } from '~/utils/logger';
 
@@ -28,6 +33,12 @@ const logger = createScopedLogger('api.admin.usage');
  * interval into hours that are never counted.
  */
 const MAX_VM_MARKS = 5000;
+
+/**
+ * How many WebContainer session rows the licence report reads (T3). A session is one row per project
+ * open, and the report covers twelve months, so the read is sized for a year of opens, not a page.
+ */
+const MAX_WEBCONTAINER_SESSIONS = 50_000;
 
 export async function loader({ request, context }: LoaderFunctionArgs) {
   try {
@@ -71,6 +82,21 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
      */
     const sandboxStatus = await getSandboxProviderStatus(context);
 
+    /*
+     * WebContainer sessions for the StackBlitz licence (T3, D5), joined like `vm`: one more panel, so
+     * a session-store outage renders "unavailable" there and nothing else.
+     */
+    let webcontainer: WebContainerSessionReport | null = null;
+
+    try {
+      webcontainer = buildWebContainerReport(
+        await getWebContainerSessionStore(context).list(MAX_WEBCONTAINER_SESSIONS),
+        Date.now(),
+      );
+    } catch (error) {
+      logger.warn(`WebContainer session report unavailable: ${(error as Error)?.message}`);
+    }
+
     const report = buildUsageReport(records);
 
     /*
@@ -80,7 +106,7 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
      * shrinks exactly when the platform is busiest, which is the wrong time for a number to lie. Both
      * are on the wire now, with `report.media.renders` as the difference's explanation.
      */
-    return json({ report, sampled: records.length, providerBalance, vm, sandboxStatus });
+    return json({ report, sampled: records.length, providerBalance, vm, sandboxStatus, webcontainer });
   } catch (error) {
     return errorResponse(error);
   }

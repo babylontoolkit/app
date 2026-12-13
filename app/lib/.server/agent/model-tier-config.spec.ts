@@ -1016,7 +1016,7 @@ const route = routeRaw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm,
 
 /*
  * The four end-of-turn annotations are BUILT in `turn-annotations.ts` (managed-agents-engine T10: the
- * managed engine's server-written transcript carries the same ones) and the route only writes them —
+ * managed engine's replies carry the same ones) and the route only writes them —
  * so the `agentMeta` scan reads the builder, and a separate assertion pins that the route builds them
  * from the GENERATION, the only thing the builder is handed.
  */

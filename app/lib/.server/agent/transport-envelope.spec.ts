@@ -15,7 +15,7 @@
  * normalization itself — and this fails if a second appears. The safe state is the one that needs no
  * judgement from whoever edits the file next.
  *
- * ⚠️ A scan that silently matches nothing reports a clean bill of health forever (`no-server-storage.spec.ts`
+ * ⚠️ A scan that silently matches nothing reports a clean bill of health forever (`no-project-content.spec.ts`
  * learned this), so the CONTROL below proves the scanner still sees what it is looking for.
  */
 import { describe, expect, it } from 'vitest';

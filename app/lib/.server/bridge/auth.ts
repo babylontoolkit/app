@@ -10,6 +10,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { env } from '~/lib/.server/env';
+import { configuredAppUrl } from '~/lib/.server/platform-urls';
 import { UnauthorizedError } from '~/lib/.server/supabase/auth';
 import { getBridgeStore, type BridgeDeviceRow } from './store';
 
@@ -42,7 +43,7 @@ export interface BridgeDeviceAuth {
 }
 
 const NOT_PAIRED =
-  'This computer is not paired with this Game Builder. Copy the install command from the Unity Bridge dialog again.';
+  'This computer is not paired with this Game Builder. Copy the install command from the Desktop Client Bridge dialog again.';
 
 function presentedToken(request: Request): string | null {
   const authorization = request.headers.get('authorization');
@@ -73,25 +74,36 @@ export async function requireBridgeDevice(request: Request, context: unknown): P
   return { device };
 }
 
-/** On unless `UNITY_BRIDGE_ENABLED` is exactly `"false"` (D43). */
+/**
+ * The flags that turn the Desktop Client Bridge off: the engine-neutral `DESKTOP_CLIENT_BRIDGE_ENABLED` and
+ * the original `UNITY_BRIDGE_ENABLED`, which existing deployments still set (D43, D-P10).
+ */
+const BRIDGE_ENABLED_FLAGS = ['DESKTOP_CLIENT_BRIDGE_ENABLED', 'UNITY_BRIDGE_ENABLED'] as const;
+
+/**
+ * Whether the Desktop Client Bridge is on for this server. It is on unless either flag in
+ * {@link BRIDGE_ENABLED_FLAGS} is exactly `"false"` (D43, D-P10).
+ * @param context - The Remix load context the env is read from.
+ * @returns False when either flag is `"false"`, true otherwise (unset flags enable).
+ */
 export function isBridgeEnabled(context: unknown): boolean {
-  return env(context, 'UNITY_BRIDGE_ENABLED') !== 'false';
+  return BRIDGE_ENABLED_FLAGS.every((flagName) => env(context, flagName) !== 'false');
 }
 
 /**
- * The production Game Builder origin — the origin of `APP_URL`, or null when it is unset or not an http(s)
- * URL (D55). The helper defaults to production, so the dialog's install command names a `--server` only
+ * The production Game Builder origin — the origin of `APP_URL` (the production default when
+ * unset there), or null in development without one, or when it is not an http(s) URL (D55). The helper defaults to production, so the dialog's install command names a `--server` only
  * when the page is not on this origin.
  */
 export function bridgeProductionOrigin(context: unknown): string | null {
-  const appUrl = env(context, 'APP_URL');
+  const appUrl = configuredAppUrl(context);
 
-  if (!appUrl || !appUrl.trim()) {
+  if (!appUrl) {
     return null;
   }
 
   try {
-    const url = new URL(appUrl.trim());
+    const url = new URL(appUrl);
     return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : null;
   } catch {
     return null;
@@ -101,5 +113,5 @@ export function bridgeProductionOrigin(context: unknown): string | null {
 /** The disabled answer every bridge route gives (except the project GET, which reports `enabled:false`). */
 export const BRIDGE_DISABLED_BODY = {
   error: true,
-  message: 'The Unity Bridge is not enabled on this server.',
+  message: 'The Desktop Client Bridge is not enabled on this server.',
 } as const;

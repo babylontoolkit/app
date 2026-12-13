@@ -2,10 +2,10 @@
  * T9b — `restoreFiles` reports into the file map SYNCHRONOUSLY, on every provider.
  *
  * 🔴 Why this file exists. `recordAgentWrite` closed the stale-serialize race for ARTIFACT writes
- * only. Every RESTORE door — checkpoint undo, working-copy restore, repo restore, git pull, snapshot
- * restore — wrote the disk and then left the map to the watcher. On WebContainer that lag is a
+ * only. Every RESTORE door — checkpoint undo, folder reload, repository import, git pull —
+ * wrote the disk and then left the map to the watcher. On WebContainer that lag is a
  * microtask; on a server provider it is an event plus an enrichment read PER FILE, each a round trip.
- * Anything that SERIALIZES the store inside that window (the §4.5.4c working copy, a checkpoint, a
+ * Anything that SERIALIZES the store inside that window (a checkpoint, an export, a
  * push) captures a mix of the old project and the new one — the exact measured second-session defect
  * (a generated `Home.tsx` beside the starter's `Home.css`), reached through the restore door.
  *
@@ -357,15 +357,15 @@ describe.each(WORKDIRS)('restoreFiles write-through (%s)', (_label, workdir) => 
  *
  * `describe.each` runs both provider shapes, but always with MATCHING keys: the payload was built
  * from the same `workdir` the store had. That is coverage over the case that cannot fail. In
- * production the incoming map routinely carries ANOTHER provider's root — a §4.5.4c working copy or a
- * checkpoint written under WebContainer (`/home/project/…`) restored into a CodeSandbox project
+ * production the incoming map routinely carries ANOTHER provider's root — a checkpoint
+ * written under WebContainer (`/home/project/…`) restored into a CodeSandbox project
  * (`/project/workspace/…`) — which is precisely why `SANDBOX_ROOTS` is a LIST and not a constant
  * (`app/lib/common/sandbox-paths.ts` names this exact scenario).
  *
  * The disk write rebases (the provider's `resolveInWorkdir` rescues a foreign root), so a map keyed
  * off the RAW incoming path points at files that do not exist under that key. Consequences, all
- * silent until they are not: `serializeFiles({ strict: true })` — the working-copy save and every
- * checkpoint — THROWS on the first binary it cannot read; and once the watcher catches up the project
+ * silent until they are not: `serializeFiles({ strict: true })` — every checkpoint, export and
+ * push — THROWS on the first binary it cannot read; and once the watcher catches up the project
  * is in the map TWICE (doubled model context, doubled ZIP/push, and phantom keys the next restore's
  * `planRestore` schedules for DELETION).
  */
@@ -394,7 +394,7 @@ describe('restoreFiles rebases FOREIGN-root keys onto the provider workdir', () 
       .sort();
   }
 
-  it('a WebContainer-era working copy restored into a CodeSandbox project lands under /project/workspace', async () => {
+  it('a WebContainer-era saved copy restored into a CodeSandbox project lands under /project/workspace', async () => {
     const workdir = '/project/workspace';
     const { store, disk } = newStore(workdir);
 
@@ -421,7 +421,7 @@ describe('restoreFiles rebases FOREIGN-root keys onto the provider workdir', () 
     await store.restoreFiles(payloadUnder('/home/project'), { protect: () => false });
 
     /*
-     * `strict: true` is what the working copy and the checkpoint pass (a quietly incomplete map
+     * `strict: true` is what a checkpoint passes (a quietly incomplete map
      * becomes a restore source that DELETES files). With a raw-keyed map, the binary read misses and
      * this throws `IncompleteSerializationError` — every save after a cross-root restore, refused.
      */
@@ -458,7 +458,7 @@ describe('restoreFiles rebases FOREIGN-root keys onto the provider workdir', () 
   it('an already-RELATIVE key (no root at all) still lands under the workdir', async () => {
     /*
      * Serialized maps of unknown provenance are the norm here (repo trees, hand-built envelopes,
-     * older working copies). `toProjectRelativePath` is idempotent, so a rootless key must not be
+     * older saved copies). `toProjectRelativePath` is idempotent, so a rootless key must not be
      * left rootless in the map — a bare `src/main.ts` key matches nothing the rest of the product
      * looks up, and reads to `planRestore` as a file to delete.
      */
@@ -680,8 +680,8 @@ describe('restoreFiles: inherited behaviours (pre-existing, not fixed in T9b)', 
  * `restoreFiles` used to record the whole incoming map regardless, which leaves a map key with no file
  * behind it. Nothing notices immediately — and then EVERY later `serializeFiles({ strict: true })`
  * reads that key off disk, gets ENOENT, and throws. Strict serialize is exactly what
- * `checkpointProject` runs, and it returns before `createLocalSnapshot` AND before `saveWorkingCopy`,
- * so the project silently keeps no local checkpoint and no recovery copy on every turn thereafter.
+ * `checkpointProject` runs, and it returns before `createLocalSnapshot`, so the project silently keeps no
+ * local checkpoint on every turn thereafter.
  * Because the phantom is re-recorded from the same incoming map on each mount, it never clears.
  *
  * MEASURED on a repo-mounted project (2026-08-09): four consecutive file-writing turns, two of them
@@ -733,7 +733,7 @@ describe('restoreFiles — a write that FAILED is not recorded as present', () =
 
   /*
    * THE MONEY ASSERTION. This is the state `checkpointProject` is in on the very next turn: with the
-   * phantom recorded, strict serialize throws and no checkpoint and no working copy are ever written.
+   * phantom recorded, strict serialize throws and no checkpoint is ever written.
    */
   it('leaves a STRICT serialize working, so the next checkpoint can still be taken', async () => {
     const { store } = storeRefusingWrites(/babylon\.png$/);

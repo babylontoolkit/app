@@ -32,6 +32,7 @@
  */
 import type { SandboxDirectoryNode, SandboxFileNode, SandboxFileTree } from '~/lib/sandbox';
 import type { TemplateFile } from '~/types/template';
+import { detectPlatformFromFiles, platformOrDefault } from './platforms';
 
 /**
  * Framework-required runtime assets (SPEC §4.4). The preloader ESM-imports the bundled copies under
@@ -41,14 +42,21 @@ import type { TemplateFile } from '~/types/template';
 const FRAMEWORK_PUBLIC_ASSETS = ['babylon.png', 'spinner.png'];
 
 /**
- * Ensure `public/{babylon,spinner}.png` exist by copying the bundled `src/babylon/assets/` binaries.
+ * Ensure `public/{babylon,spinner}.png` exist by copying the bundled `<framework_dir>/assets/` binaries.
  *
  * Pure and separate from the mount so the copy rule is testable on its own: a missing `public/` asset
  * produces a project whose preloader 404s, the class of bug the binary layer exists to prevent. If the
  * copy is already present it is left alone; if the source cannot be found the asset is skipped (the
- * caller logs it) rather than fabricated.
+ * caller logs it) rather than fabricated — which is the normal case for a starter whose framework
+ * ships no such assets (ThreeJS, Unreal Engine, Unity Engine).
+ * @param files - The project's files.
+ * @param frameworkDir - The game platform's framework folder; read from the files' own layout when omitted.
+ * @returns The files, plus any `public/` copies made.
  */
-export function withFrameworkPublicAssets(files: TemplateFile[]): TemplateFile[] {
+export function withFrameworkPublicAssets(
+  files: TemplateFile[],
+  frameworkDir: string = platformOrDefault(detectPlatformFromFiles(files.map((file) => file.path))).framework_dir,
+): TemplateFile[] {
   const additions: TemplateFile[] = [];
 
   for (const name of FRAMEWORK_PUBLIC_ASSETS) {
@@ -59,7 +67,7 @@ export function withFrameworkPublicAssets(files: TemplateFile[]): TemplateFile[]
     }
 
     const source =
-      files.find((file) => file.isBinary && file.path === `src/babylon/assets/${name}`) ??
+      files.find((file) => file.isBinary && file.path === `${frameworkDir}/assets/${name}`) ??
       files.find((file) => file.isBinary && file.path.endsWith(`/assets/${name}`));
 
     if (!source) {

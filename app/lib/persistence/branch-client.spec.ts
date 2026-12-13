@@ -34,6 +34,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
+import type { LocalGitLink, LocalProjectData } from '~/lib/local-project/project-format';
 import {
   createBranch,
   deleteBranch,
@@ -42,12 +43,35 @@ import {
   listCommits,
   readBranchTree,
   switchBranch,
-  type BranchOutcomeBase,
+  type GitOutcomeBase,
   type BranchTreeOutcome,
 } from './projects';
 
+/** The project's folder, which holds the link every request carries. */
+const folder = vi.hoisted(() => ({ facts: {} as Partial<LocalProjectData>, isOpen: true }));
+
+vi.mock('~/lib/local-project', () => ({
+  readProjectFacts: async () => {
+    if (!folder.isOpen) {
+      throw new Error('Your projects folder is not open.');
+    }
+
+    return folder.facts;
+  },
+  saveProjectFacts: async (_projectId: string, patch: Partial<LocalProjectData>) => {
+    if (!folder.isOpen) {
+      throw new Error('Your projects folder is not open.');
+    }
+
+    folder.facts = { ...folder.facts, ...patch };
+
+    return folder.facts;
+  },
+}));
+
 const PROJECT = 'proj-42';
 const HEAD = 'a'.repeat(40);
+const LINK: LocalGitLink = { provider: 'github', repository: 'octocat/my-game', branch: 'main' };
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -71,6 +95,8 @@ function htmlResponse(status: number): Response {
 let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
+  folder.facts = { gitLink: LINK };
+  folder.isOpen = true;
   fetchMock = vi.fn();
   vi.stubGlobal('fetch', fetchMock);
 });
@@ -98,9 +124,9 @@ const RELATIVE_TREE: SerializedFileMap = { 'src/main.ts': dirent('export const m
 
 interface HelperCase {
   label: string;
-  invoke: () => Promise<BranchOutcomeBase>;
+  invoke: () => Promise<GitOutcomeBase>;
 
-  /** The COMPLETE serialized body this call must produce. */
+  /** The COMPLETE serialized body this call must produce, but for the link every one of them carries. */
   body: Record<string, unknown>;
 
   /** A success payload of this helper's own wire shape. */
@@ -168,7 +194,15 @@ describe('the request each helper sends', () => {
 
     await invoke();
 
-    expect(sentBody()).toEqual(body);
+    expect(sentBody()).toEqual({ ...body, link: LINK });
+  });
+
+  /** Read as "no link", an unreadable folder would send a request about a repository the project does not have. */
+  it.each(HELPERS)('$label refuses, and asks nothing, when the folder cannot be read', async ({ invoke }) => {
+    folder.isOpen = false;
+
+    await expect(invoke()).resolves.toMatchObject({ ok: false, retryable: true });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('POSTs to the project git route with the session cookie', async () => {
@@ -194,7 +228,7 @@ describe('the request each helper sends', () => {
 
     await listCommits(PROJECT);
 
-    expect(sentBody()).toEqual({ op: 'commits' });
+    expect(sentBody()).toEqual({ op: 'commits', link: LINK });
   });
 
   it('readBranchTree sends the op alone when the caller names no branch', async () => {
@@ -202,7 +236,7 @@ describe('the request each helper sends', () => {
 
     await readBranchTree(PROJECT);
 
-    expect(sentBody()).toEqual({ op: 'tree' });
+    expect(sentBody()).toEqual({ op: 'tree', link: LINK });
   });
 });
 
@@ -277,10 +311,10 @@ describe('failures are values, never throws', () => {
     // The control: had it thrown, this is what we would be looking at.
     expect(outcome).not.toBe('THREW');
     expect(outcome).toMatchObject({ ok: false, message: 'That branch is protected.' });
-    expect((outcome as BranchOutcomeBase).ok).toBe(false);
+    expect((outcome as GitOutcomeBase).ok).toBe(false);
 
     // A refused branch name is not worth retrying, and nothing may invent that it is.
-    expect((outcome as BranchOutcomeBase).retryable).toBeFalsy();
+    expect((outcome as GitOutcomeBase).retryable).toBeFalsy();
   });
 
   it.each(HELPERS)('$label turns a 400 refusal into ok:false', async ({ invoke }) => {
@@ -313,7 +347,7 @@ describe('failures are values, never throws', () => {
 
     expect(outcome).not.toBe('THREW');
     expect(outcome).toMatchObject({ ok: false, retryable: true });
-    expect((outcome as BranchOutcomeBase).message).toBeTruthy();
+    expect((outcome as GitOutcomeBase).message).toBeTruthy();
   });
 
   /**

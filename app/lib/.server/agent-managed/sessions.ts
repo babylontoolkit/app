@@ -12,7 +12,7 @@
  * one thing the caller names on top of that, so every function here checks the chat's row belongs to
  * that project and answers a chat of another project exactly like a chat that does not exist: 404,
  * "Chat not found." — never a different sentence, which would confirm the id is real. Migration 0026's
- * trigger closes the remaining door (a row re-homed into the caller's project loses its session).
+ * trigger closes the remaining door (a row moved into the caller's project would lose its session).
  *
  * ## Races
  *
@@ -103,6 +103,8 @@ export async function getOrCreateManagedSession(input: GetOrCreateManagedSession
   }
 
   if (existing?.managedSessionId) {
+    await noteActivity(input, chatId);
+
     return { sessionId: existing.managedSessionId, created: false };
   }
 
@@ -134,6 +136,19 @@ export async function getOrCreateManagedSession(input: GetOrCreateManagedSession
   }
 
   return { sessionId, created: true };
+}
+
+/** Keep the chat in the billing sweep's window. A turn is never refused over it: the turn settles itself. */
+async function noteActivity(input: GetOrCreateManagedSessionInput, chatId: string): Promise<void> {
+  try {
+    await getChatIndex(input.context).markActive({
+      id: chatId,
+      projectId: input.projectId,
+      now: new Date().toISOString(),
+    });
+  } catch (error) {
+    logger.warn(`Could not record that chat ${chatId} is active: ${(error as Error)?.message}`);
+  }
 }
 
 async function discardQuietly(input: GetOrCreateManagedSessionInput, sessionId: string): Promise<void> {

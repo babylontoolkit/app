@@ -156,6 +156,19 @@ describe('web_search tool — billing', () => {
     expect(append.mock.calls[1][0]).toMatchObject({ delta: 10, reason: 'refund' });
   });
 
+  /* The ledger cannot be edited, so a search the user typed would stay in it for ever. */
+  it('the words searched for are in neither the debit nor the refund', async () => {
+    webSearch.mockResolvedValue({ ok: false, error: 'SerpApi returned 401' });
+
+    await exec(createWebSearchTool({ userId: 'u1' }), { query: 'my secret kart' });
+
+    expect(append.mock.calls.map(([entry]) => entry.note)).toEqual([
+      'web_search',
+      'web_search refund: SerpApi returned 401',
+    ]);
+    expect(JSON.stringify(append.mock.calls)).not.toContain('secret kart');
+  });
+
   it('keeps the toll on a timeout — the vendor may have served (and billed) it', async () => {
     webSearch.mockResolvedValue({ ok: false, error: 'Search timed out.', maybeCharged: true });
 

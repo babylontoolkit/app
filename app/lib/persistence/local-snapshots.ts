@@ -69,13 +69,8 @@ export const MAX_CHECKPOINTS_PER_PROJECT = 20;
  * before a single credit of generation is spent, where the project is a known-good stock starter. That
  * is the one state a user can always be returned to.
  *
- * It has been written since 2026-07-29 — but as a SIDE EFFECT. The call was added to fix a
- * CONVERSATION problem (a created-but-unbuilt project uploaded no transcript, so `/api/chats` returned
- * `[]` and the sidebar read "No previous conversations" beside an open chat), and it reused
- * `checkpointProject`, which happens to write files too. Nothing named it, nothing asserted it, and the
- * comment at the call site talks only about the transcript. An optimisation that made creation upload
- * just the chat would have removed the baseline with nothing failing — the exact shape this codebase
- * keeps rediscovering.
+ * `checkpointProject` writes the conversation and the files together, so an optimisation that made creation save
+ * only the chat would remove this baseline with nothing failing.
  *
  * A constant rather than a literal because two places must agree about it forever: the writer and the
  * test that proves the writer still runs. A re-typed string is how the two drift.
@@ -129,9 +124,8 @@ interface ProjectStateRow {
   /**
    * The seq of the checkpoint that was current the last time this browser pushed to the repo.
    *
-   * This is what makes "you have unsaved work" answerable (§4.5.4b, `mount-source.ts`). A checkpoint
-   * newer than this exists in this browser and nowhere else — which is the whole reason the LINKED
-   * indicator, the nudges, and the beforeunload warning can tell the truth rather than guess.
+   * This is what makes "your repository does not have this yet" answerable (§4.5.4b, `mount-source.ts`):
+   * a checkpoint newer than this is work that was never pushed.
    */
   syncedSeq?: number;
 }

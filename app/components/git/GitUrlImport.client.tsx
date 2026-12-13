@@ -20,22 +20,29 @@
  * `getDefaultBranch` exists for — a link to a `master` repository used to produce "branch not found",
  * which reads to a user as "that template does not exist".
  *
- * The bespoke `LoadingOverlay` is gone too. The wait is narrated by the shared boot surface, through the
- * `cloning` → `files` → `settling` phases the module drives (§4.4a: every door that puts files in the
- * workspace is covered by the same surface, and this was the fourth one still drawing its own spinner).
+ * The wait is narrated by the shared boot surface, through the `cloning` → `files` → `settling` phases the
+ * module drives (§4.4a: every door that puts files in the workspace is covered by the same surface).
+ *
+ * The page ASKS first (`RepositoryQuestion`): which repository, and where its files will go. A link must never
+ * create a project by itself, whoever sent it.
  */
 import { useSearchParams } from '@remix-run/react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ClientOnly } from 'remix-utils/client-only';
 import { BaseChat } from '~/components/chat/BaseChat';
 import { Chat } from '~/components/chat/Chat.client';
+import { RepositoryQuestion } from './RepositoryQuestion';
 import { useChatHistory } from '~/lib/persistence';
-import { importRepositoryIntoWorkspace } from '~/lib/git/import-repository';
+import { importRepositoryIntoWorkspace, projectNameFromRepo } from '~/lib/git/import-repository';
 import { toast } from 'react-toastify';
 
 export function GitUrlImport() {
   const [searchParams] = useSearchParams();
+  const url = searchParams.get('url');
   const { ready: historyReady, importChat } = useChatHistory();
+
+  /** The user said yes. Only then may anything be registered, downloaded or written. */
+  const [isConfirmed, setIsConfirmed] = useState(false);
 
   /*
    * A REF, not state: this must be set synchronously so a second run of the effect (React strict mode,
@@ -46,14 +53,12 @@ export function GitUrlImport() {
   const started = useRef(false);
 
   useEffect(() => {
-    if (!historyReady || !importChat || started.current) {
+    if (!url) {
+      window.location.href = '/';
       return;
     }
 
-    const url = searchParams.get('url');
-
-    if (!url) {
-      window.location.href = '/';
+    if (!isConfirmed || !historyReady || !importChat || started.current) {
       return;
     }
 
@@ -77,7 +82,24 @@ export function GitUrlImport() {
        */
       toast.error(result.message ?? 'The repository could not be imported.');
     });
-  }, [searchParams, historyReady, importChat]);
+  }, [url, isConfirmed, historyReady, importChat]);
+
+  if (url && !isConfirmed) {
+    return (
+      <main className="flex-1 flex items-center justify-center overflow-auto px-6 py-10">
+        <RepositoryQuestion
+          intent="import"
+          heading="Import this repository"
+          projectName={projectNameFromRepo(url)}
+          repositoryUrl={url}
+          note="Its files become a new project of yours, linked to that repository. It is free."
+          confirmLabel="Import it"
+          onConfirm={() => setIsConfirmed(true)}
+          cancel={{ href: '/', label: 'Cancel' }}
+        />
+      </main>
+    );
+  }
 
   return <ClientOnly fallback={<BaseChat />}>{() => <Chat />}</ClientOnly>;
 }

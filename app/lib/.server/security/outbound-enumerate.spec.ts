@@ -135,6 +135,15 @@ describe('every api route is walled or explicitly public (enumerated from disk, 
     );
   });
 
+  it('the missed-reply route has both walls and can only read (local-project-creator T2)', () => {
+    /* It returns a whole conversation turn, so a session alone is not enough: the project must be the caller's. */
+    const reply = routes.find((r) => r.file === 'api.agent.managed.reply.ts');
+
+    expect(reply?.source).toMatch(/await requireVerifiedUser\(/);
+    expect(reply?.source).toMatch(/await requireOwnedProject\(/);
+    expect(reply?.source).not.toMatch(/export\s+(?:async\s+function|const|function)\s+action\b/);
+  });
+
   it('the public-by-design list has no stale entries', () => {
     /* An entry for a route that no longer exists is a licence nobody is watching. */
     const onDisk = new Set(routes.map((r) => r.file));

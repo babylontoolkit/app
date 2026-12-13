@@ -32,6 +32,8 @@ import {
 import { isSandboxGoneError } from './lifecycle';
 import { recordSandboxMark, type SandboxLifecycleEvent } from './usage-store';
 import { createScopedLogger } from '~/utils/logger';
+import { LEGACY_GAME_PLATFORM, platformOrDefault } from '~/lib/registry/platforms';
+import type { GamePlatform } from '~/types/game-registry';
 
 const logger = createScopedLogger('sandbox-service');
 
@@ -185,8 +187,8 @@ export async function createSandboxForProject(
  * Resume covers three provider states and only the third loses anything: a warm memory snapshot
  * (1–3s), an archived one (10–60s, state retained), or an expired one (CLEAN — setup re-runs and the
  * files are template state). Callers must READ `bootupType`: a `CLEAN` answer means the project's
- * files are gone and the §4.5.4c working copy has to refill them. Treating resume as always-restoring
- * is how a user gets an empty project with no error.
+ * files are gone from the VM and the browser has to refill them from the project's folder (§4.5.4d).
+ * Treating resume as always-restoring is how a user gets an empty project with no error.
  */
 export async function resumeSandbox(
   sandboxId: string,
@@ -339,16 +341,26 @@ export async function createPreviewAccess(sandboxId: string, port: number, conte
  *
  * SENTINELS, never a count — the same rule `waitForMountVisible` records. A count is a guess that
  * moves the moment the starter gains a file, and it would start refusing valid promotions with a
- * message about the wrong thing. These four say "this is a Babylon Toolkit project, and its shape is
- * the one `src/scripts/` and the play contract assume".
+ * message about the wrong thing. They say "this is a starter for this game platform, and its shape
+ * is the one `src/scripts/` and the play contract assume": the shared app shell (`package.json`,
+ * `vite.config.ts`, `src/pages`) plus the platform's own sentinel files from the platform table.
  *
  * ⚠️ Stored PROJECT-RELATIVE and resolved against `client.workspacePath` at the call site. MEASURED
  * (`spec/sandbox-codesandbox.md`): `batchWrite` takes relative paths and **everything else is
  * absolute** — the SDK forwards the string to the VM agent verbatim, so a bare `package.json` would
  * be looked for at the filesystem root. Every sentinel would then be "missing", every promotion would
  * 422, and the message would blame the template for a path bug.
+ * @param platform - The game platform the template is a starter for.
+ * @returns The project-relative paths that must exist, shell first.
  */
-export const TEMPLATE_SENTINEL_FILES = ['package.json', 'vite.config.ts', 'src/babylon/globals.ts', 'src/pages'];
+export function templateSentinelFiles(platform: GamePlatform): string[] {
+  const sentinels = ['package.json', 'vite.config.ts', ...platform.sentinel_files, 'src/pages'];
+
+  return [...new Set(sentinels)];
+}
+
+/** The BabylonJS (AppTemplate) sentinels — what a promotion that names no platform is checked against. */
+export const TEMPLATE_SENTINEL_FILES = templateSentinelFiles(platformOrDefault(LEGACY_GAME_PLATFORM));
 
 export interface TemplateValidation {
   ok: boolean;
@@ -370,7 +382,7 @@ export interface TemplateValidation {
  *
  * It costs one VM for a few seconds, on an ADMIN action, once per promotion. That is the cheapest
  * honest answer available: the alternative is asking CodeSandbox whether an id exists, which says
- * nothing about whether the thing behind it boots or contains a Babylon project.
+ * nothing about whether the thing behind it boots or contains a game platform starter.
  *
  * The probe id is returned rather than reaped here so the caller reaps it on BOTH paths — a validation
  * that leaks a VM when it refuses would make refusing more expensive than accepting.
@@ -380,7 +392,11 @@ export interface TemplateValidation {
  * 60-second hibernation timeout. Counting it would let a few promotions lock the admin out of the
  * control they use to fix a bad template — the cap refusing the repair, at the moment of the repair.
  */
-export async function validateSandboxTemplate(target: string, context?: unknown): Promise<TemplateValidation> {
+export async function validateSandboxTemplate(
+  target: string,
+  context?: unknown,
+  platform: GamePlatform = platformOrDefault(LEGACY_GAME_PLATFORM),
+): Promise<TemplateValidation> {
   let probeSandboxId: string | undefined;
 
   try {
@@ -411,7 +427,7 @@ export async function validateSandboxTemplate(target: string, context?: unknown)
        */
       const root = client.workspacePath.replace(/\/+$/, '');
 
-      for (const path of TEMPLATE_SENTINEL_FILES) {
+      for (const path of templateSentinelFiles(platform)) {
         try {
           await client.fs.stat(`${root}/${path}`);
         } catch {
@@ -422,7 +438,7 @@ export async function validateSandboxTemplate(target: string, context?: unknown)
       if (missing.length > 0) {
         return {
           ok: false,
-          reason: `it booted, but it is not a Babylon Toolkit starter — missing ${missing.join(', ')}`,
+          reason: `it booted, but it is not a ${platform.label} starter — missing ${missing.join(', ')}`,
           probeSandboxId,
         };
       }

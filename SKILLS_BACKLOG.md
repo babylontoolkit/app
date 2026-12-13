@@ -1,6 +1,6 @@
 # SKILLS_BACKLOG.md — Wizard-Backing Skills To Author
 
-**Destination: `github.com/babylontoolkit/skills` (NOT the app-builder repo).** This is content work, unblocked today — no platform code required. Each skill below backs one or more wizard checkboxes (spec/wizard-config.md); authoring it upgrades that checkbox from "agent improvises" to "agent loads the proven pattern."
+**Destination: `github.com/codewrxai/skills` (NOT the app-builder repo).** This is content work, unblocked today — no platform code required. Each skill below backs one or more wizard checkboxes (spec/wizard-config.md); authoring it upgrades that checkbox from "agent improvises" to "agent loads the proven pattern."
 
 Format: agentskills.io bundles — folder + `SKILL.md` with `name`/`description` frontmatter + body (≤ ~5,000 tokens) + optional `references/`. **The `description` is the trigger** — the model decides to load a skill from it alone, so descriptions state what it does AND when to use it. Draft frontmatter below is a starting point; tune after watching real trigger behavior (`generations.skills_loaded`).
 

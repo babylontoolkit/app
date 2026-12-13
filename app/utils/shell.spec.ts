@@ -414,4 +414,53 @@ describe('BoltShell — one reader, every signal routed to every wait', () => {
       await expect(bounded(exitWait, 'the exit wait')).resolves.toBeDefined();
     });
   });
+
+  describe('which command is running', () => {
+    const BEGIN = '\x1b]654;begin\x07';
+
+    /** Lets the shell's output reach the part that reads its signals. */
+    const delivered = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    it('names a command the user typed, and forgets it when it ends', async () => {
+      const h = await bashShell();
+      expect(h.shell.runningCommandId).toBeUndefined();
+
+      h.push(BEGIN);
+      await delivered();
+
+      const firstCommand = h.shell.runningCommandId;
+      expect(firstCommand).toBeDefined();
+
+      h.push(ctrlCChunk(130));
+      await delivered();
+      expect(h.shell.runningCommandId).toBeUndefined();
+
+      h.push(BEGIN);
+      await delivered();
+      expect(h.shell.runningCommandId).toBeDefined();
+      expect(h.shell.runningCommandId).not.toBe(firstCommand);
+    });
+
+    it('reads a start signal that arrives in two pieces', async () => {
+      const h = await bashShell();
+      h.push(BEGIN.slice(0, 6));
+      h.push(BEGIN.slice(6));
+      await delivered();
+
+      expect(h.shell.runningCommandId).toBeDefined();
+    });
+
+    it('knows only the commands it sent itself when the shell does not report a start', async () => {
+      const h = harness({});
+      h.push('$ ');
+      await bounded(h.ready, 'init');
+      expect(h.shell.runningCommandId).toBeUndefined();
+
+      h.shell.executionState.set({ sessionId: 'dev-1', active: true });
+      expect(h.shell.runningCommandId).toBe('dev-1');
+
+      h.shell.executionState.set({ sessionId: 'dev-1', active: false });
+      expect(h.shell.runningCommandId).toBeUndefined();
+    });
+  });
 });

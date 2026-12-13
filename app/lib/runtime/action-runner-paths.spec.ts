@@ -183,8 +183,8 @@ describe('ActionRunner path resolution — the model emits PROJECT-RELATIVE path
   });
 
   /*
-   * A map key written under the OTHER provider's root (a working copy restored across a provider
-   * change, §4.5.4c) must rebase rather than traverse.
+   * A map key written under the OTHER provider's root (a saved copy restored across a provider
+   * change) must rebase rather than traverse.
    */
   it('rebases a path carrying a foreign sandbox root', async () => {
     const { runner, files } = createRunner({ 'SPEC.md': '- _(Seed placeholder.)_\n' });

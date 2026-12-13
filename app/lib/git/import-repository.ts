@@ -14,7 +14,7 @@
  *
  * ## The shape, and what each step is for
  *
- *   register the project → clone (server-side) → write the bytes → settle → checkpoint → hand off
+ *   register the project → its folder → clone (server-side) → write the bytes to both → settle → link → hand off
  *
  * 🔴 **The files land by DIRECT WRITE, not by artifact replay.** Upstream delivered a clone as a
  * `<boltArtifact>` full of `<boltAction type="file">` bodies that the message parser replayed after the
@@ -24,11 +24,9 @@
  * highest-variance ingest this platform has. The bytes now go straight to the sandbox as bytes, and the
  * artifact is a DESCRIPTION: what was imported, and the commands to run it.
  *
- * ⚠️ That is also why a local checkpoint is written before the hand-off. `importChat` ends in a full
- * page load, and on a tab-local sandbox the runtime holding those bytes does not survive it. The
- * checkpoint is what the reload mounts from (`selectMountSource` → `local`) — it works offline, it
- * works whether or not the link in T9 succeeded, and it is the same IndexedDB copy every other door
- * relies on. Under the old replay design the artifact was doing this job by accident, badly.
+ * ⚠️ That is also why the project's folder holds every file before the hand-off. `importChat` ends in a full page load,
+ * and a tab-local sandbox does not survive it: the folder is what the reload mounts from (`selectMountSource` →
+ * `disk`). A local checkpoint is taken beside it, as the first undo point and the fallback when the disk refuses.
  *
  * ## What it does not do
  *
@@ -37,12 +35,15 @@
  * connected GitHub is simply not asked again — which was the entire complaint.
  */
 import type { Message } from 'ai';
+import { toast } from 'react-toastify';
 import { generateId } from '~/utils/fileUtils';
 import { cloneRepoIntoProject, linkProjectToRepo } from '~/lib/persistence/projects';
 import { markSynced } from '~/lib/persistence/local-snapshots';
 import { checkpointImportedProject } from '~/lib/persistence/import-checkpoint';
 import { db } from '~/lib/persistence/useChatHistory';
-import { openImportWorkspace } from '~/lib/registry/import-project';
+import { ensureFolderForProject } from '~/lib/local-project';
+import { projectFilesFromMap } from '~/lib/local-project/project-files';
+import { openImportWorkspace, recordImportPlatform } from '~/lib/registry/import-project';
 import { settleAfterCreation, IMPORT_SETTLE_OPTIONS } from '~/lib/registry/settle';
 import { bootProgress, endBootPhase, reportBootFailure } from '~/lib/stores/boot-progress';
 import { workbenchStore } from '~/lib/stores/workbench';
@@ -84,6 +85,11 @@ export function projectNameFromRepo(repo: string): string {
   const last = cleaned.split('/').filter(Boolean).pop() ?? '';
 
   return last || 'Imported project';
+}
+
+/** The address without a name or password someone typed into it: it is kept on disk until the import is complete. */
+export function withoutCredentials(repo: string): string {
+  return repo.trim().replace(/\/\/[^/@]*@/, '//');
 }
 
 /**
@@ -128,6 +134,14 @@ function describeImport(input: { repo: string; branch: string; fileCount: number
   };
 }
 
+/** The import worked and its address was not kept: the user has to link it again, so they are told. */
+function reportMissingLink(repository: string, reason: string | undefined): void {
+  logger.error(`Imported ${repository} but could not record the link: ${reason}`);
+  toast.warn(
+    `Your project was imported, but it is not linked to ${repository}: ${reason ?? 'the link could not be saved'}`,
+  );
+}
+
 /**
  * Import a repository into a workspace, narrating the whole operation on the shared boot surface.
  *
@@ -144,8 +158,8 @@ export async function importRepositoryIntoWorkspace(input: {
   const name = projectNameFromRepo(input.repo);
 
   /*
-   * Phase FIRST, before the project is registered — registration is a server round trip and a credit
-   * charge, and it is already part of the wait the user is looking at. Setting the phase afterwards
+   * Phase FIRST, before the project is registered — registration is a server round trip,
+   * and it is already part of the wait the user is looking at. Setting the phase afterwards
    * leaves the first seconds of the operation uncovered, which is precisely the class of gap §4.4a's
    * "the splash covers every door" rule was rewritten twice to close.
    */
@@ -154,7 +168,15 @@ export async function importRepositoryIntoWorkspace(input: {
   let workspace: Awaited<ReturnType<typeof openImportWorkspace>> | undefined;
 
   try {
-    workspace = await openImportWorkspace({ name });
+    workspace = await openImportWorkspace({
+      name,
+      source: {
+        from: 'repository',
+        repository: withoutCredentials(input.repo),
+        branch: input.branch,
+        provider: input.provider,
+      },
+    });
 
     /*
      * The clone is project-scoped — both walls, and the token is resolved from the session against the
@@ -184,6 +206,21 @@ export async function importRepositoryIntoWorkspace(input: {
     }
 
     /*
+     * The project was registered before the clone, so it was recorded as BabylonJS; the repo's tree is
+     * now known, so set the platform its framework folder shows. The repo REPLACES the project's files,
+     * so its folders are the project's platform even on an import into an open project. Never throws —
+     * a failed update is a wrong label, never a failed (and rolled back) import.
+     */
+    const platform = await recordImportPlatform(workspace.projectId, Object.keys(cloned.files));
+
+    /*
+     * The project's own folder first, which the hand-off's page load mounts from: a tab closed during the rest of
+     * the import leaves a project with all its files. An import into an open project has its folder already.
+     */
+    await workspace.folder?.update({ platform });
+    await workspace.folder?.write(projectFilesFromMap(cloned.files));
+
+    /*
      * `protectForRepoRestore` — the repo map is authoritative about everything EXCEPT the secret family,
      * which `isSecretPath` kept out of it. Treating it as the whole truth would delete a `.env` the user
      * had already put in the workspace (§4.5.4b's restore rule; the same call the pull path makes).
@@ -205,16 +242,13 @@ export async function importRepositoryIntoWorkspace(input: {
       readCount: () => Object.keys(workbenchStore.files.get()).length,
     });
 
+    // From here on every change in the workspace reaches the folder. Never throws; a disk that refuses says so.
+    await ensureFolderForProject(workspace.projectId);
+
     /*
-     * The copy that survives the hand-off's full page load — see `import-checkpoint.ts`, which is
-     * shared with the folder door so that "an import checkpoints itself, loudly" is one rule rather
-     * than a habit each door happens to have. Best-effort: a failed checkpoint must not fail an import
-     * whose files are already correctly on disk.
-     *
-     * The clone's own tree is handed in because it IS the project — the server read the whole thing
-     * before a byte was written, so there is nothing to re-read out of the sandbox. No server recovery
-     * copy: this project is about to be linked, and a linked browser with no local checkpoint mounts
-     * from the repo (`selectMountSource` → `repo`, which never ranks the working copy against it).
+     * The first undo point (`import-checkpoint.ts`), shared with the folder door. Best-effort: a failed
+     * checkpoint must not fail an import whose files are already correctly on disk. The clone's own tree is
+     * handed in because it IS the project, so there is nothing to re-read out of the sandbox.
      */
     await checkpointImportedProject({
       projectId: workspace.projectId,
@@ -228,13 +262,11 @@ export async function importRepositoryIntoWorkspace(input: {
      * The documented lifecycle is UNLINKED → SAVE = LINK → LINKED, and an import is a fourth entry
      * point into it: this project's code demonstrably already lives in a repository — we just read it
      * from there — so calling it UNLINKED would be false, and would ask the user to "save" a game that
-     * is saved. It also means the reload after the hand-off can mount from the repo
-     * (`selectMountSource` → `repo`), on any device.
+     * is saved.
      *
-     * ⚠️ Best-effort, and the ORDER is why: the files are already correct on disk and already
-     * checkpointed, so a link failure is a missing pointer, not lost work. It is reported and the
-     * project stays honestly unlinked — a half-written link would be refused by the database anyway
-     * (`projects_link_complete_check`), which is the point of writing all three fields at once.
+     * ⚠️ Best-effort, and the ORDER is why: the files are already correct on disk and already checkpointed, so
+     * a link failure is a missing address, not lost work. It is reported and the project stays honestly
+     * unlinked.
      *
      * The provider is sent EXPLICITLY. A GitLab import that let the route's `github` default stand
      * would record a project whose every later push resolves the wrong token against the wrong host.
@@ -264,7 +296,7 @@ export async function importRepositoryIntoWorkspace(input: {
         });
 
         if (!linked.ok) {
-          logger.error(`Imported ${cloned.repo} but could not record the link: ${linked.message}`);
+          reportMissingLink(cloned.repo, linked.message);
         } else if (db && cloned.head) {
           /*
            * The checkpoint written above IS the repo's bytes, so it is not unsaved work.
@@ -287,9 +319,12 @@ export async function importRepositoryIntoWorkspace(input: {
           }
         }
       } catch (error) {
-        logger.error(`Imported ${cloned.repo} but could not record the link`, error);
+        reportMissingLink(cloned.repo, (error as Error).message);
       }
     }
+
+    // After the link, so a tab closed before it gets the link when the project is opened again.
+    await workspace.folder?.markComplete();
 
     const commands = await detectProjectCommands(textFilesFor(cloned.files), {
       nativeAddons: await runtimeSupportsNativeAddons(),

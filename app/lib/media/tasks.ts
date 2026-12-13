@@ -12,11 +12,15 @@
  * navigation. Everything here is best-effort UI work — the money is already settled server-side
  * (debit up-front, auto-refund on failure), so a closed tab costs nothing; the task can be polled
  * again from the Media panel's history.
+ *
+ * Writing the file is not the end of it: `saved-renders.ts` then checks that it really reached the user's
+ * disk and tells the server, which forgets the prompt at that moment and not before.
  */
 import { atom } from 'nanostores';
 import { toast } from 'react-toastify';
 import { workbenchStore } from '~/lib/stores/workbench';
 import { refreshSavedCopiesSoon } from '~/lib/persistence/refresh-saved-copies';
+import { reportSavedRenders, type RenderToCheck } from './saved-renders';
 import { WORK_DIR } from '~/utils/constants';
 import { createScopedLogger } from '~/utils/logger';
 
@@ -233,11 +237,10 @@ async function deliverBytes(handle: MediaTaskHandle): Promise<void> {
     workbenchStore.refreshPreviews();
 
     /*
-     * And the same correction for BOTH SAVED COPIES (§4.5.4c, §4.12).
+     * And the same correction for the saved checkpoint (§4.12).
      *
-     * The generation checkpointed ~25s ago, before this render existed, so neither the local checkpoint
-     * nor the server working copy holds the asset — only the code that references it. That is not merely
-     * a recovery gap: the local checkpoint is restored with `protectNothing` on an ordinary reload, and
+     * The generation checkpointed ~25s ago, before this render existed, so the local checkpoint does not
+     * hold the asset — only the code that references it. That is not merely a gap in the undo history: the local checkpoint is restored with `protectNothing` on an ordinary reload, and
      * a `protectNothing` restore DELETES what the incoming map does not have. So the file the user just
      * watched appear was removed on their next refresh — the reported *"they were created and showing,
      * but a refresh LOSES them"*.
@@ -248,6 +251,11 @@ async function deliverBytes(handle: MediaTaskHandle): Promise<void> {
 
     toast.success(`Generated ${handle.kind} saved to ${handle.destPath}`);
     logger.info(`Media task ${handle.taskId} delivered ${bytes.byteLength} bytes → ${handle.destPath}`);
+
+    /* Not awaited: the disk copy lands a moment later, and the render itself is already done. */
+    void reportSavedRenders(handle.projectId, [
+      { taskId: handle.taskId, destPath: handle.destPath, byteSize: bytes.byteLength },
+    ]);
   } catch (error) {
     /*
      * The render EXISTS (and was paid for) — only the local write failed. Say so precisely; the
@@ -278,6 +286,9 @@ function sleep(ms: number): Promise<void> {
  *
  * So opening a project resumes its pending renders. Polling is idempotent server-side (per-task
  * serialised, terminal states sticky, refund latched), so a second tab doing the same is harmless.
+ *
+ * The same visit also finishes the other half: a render that was saved, but whose "it is saved" never reached
+ * the server (the tab closed first), is looked for on disk and reported now.
  * ================================================================================================
  */
 
@@ -291,6 +302,7 @@ interface ListedTask {
   destPath?: string;
   kind?: string;
   createdAt?: string;
+  deliveredAt?: string;
 }
 
 /** Which listed tasks to resume: pending, recent, well-formed, for THIS project. Pure. */
@@ -312,10 +324,23 @@ export function pendingTasksToResume(projectId: string, tasks: ListedTask[], now
     }));
 }
 
+/** Which listed renders finished but were never reported as saved. Pure. */
+export function unreportedRenders(projectId: string, tasks: ListedTask[]): RenderToCheck[] {
+  return tasks
+    .filter((task) => task.status === 'succeeded' && !task.deliveredAt)
+    .filter((task) => task.projectId === undefined || task.projectId === projectId)
+    .flatMap(({ id, destPath }) => (id && destPath ? [{ taskId: id, destPath }] : []));
+}
+
 /** Resume this project's pending renders (fire-and-forget pollers). Returns how many. Never throws. */
 export async function resumePendingMediaTasks(
   projectId: string,
-  deps: { fetchImpl?: typeof fetch; track?: (handle: MediaTaskHandle) => Promise<void>; now?: number } = {},
+  deps: {
+    fetchImpl?: typeof fetch;
+    track?: (handle: MediaTaskHandle) => Promise<void>;
+    report?: (projectId: string, renders: RenderToCheck[]) => Promise<unknown>;
+    now?: number;
+  } = {},
 ): Promise<number> {
   try {
     const response = await (deps.fetchImpl ?? fetch)(`/api/projects/${projectId}/media`);
@@ -326,6 +351,8 @@ export async function resumePendingMediaTasks(
 
     const data = (await response.json()) as { tasks?: ListedTask[] };
     const handles = pendingTasksToResume(projectId, data.tasks ?? [], deps.now ?? Date.now());
+
+    void (deps.report ?? reportSavedRenders)(projectId, unreportedRenders(projectId, data.tasks ?? []));
 
     for (const handle of handles) {
       void (deps.track ?? trackMediaTask)(handle);

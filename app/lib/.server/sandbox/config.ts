@@ -171,7 +171,7 @@ export function sandboxHibernationSeconds(context?: unknown): number {
   /*
    * A nonsensical override must not disable hibernation — that is the difference between a sandbox
    * that costs nothing while idle and one that bills all night. Same "ignore a bad override rather
-   * than obey it" rule as the working-copy cap and the Unity price ladder.
+   * than obey it" rule as the build cap and the Unity price ladder.
    */
   return Number.isFinite(seconds) && seconds > 0 && seconds <= 86400 ? seconds : DEFAULT_SANDBOX_HIBERNATION_SECONDS;
 }

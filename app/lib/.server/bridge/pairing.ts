@@ -3,7 +3,7 @@
  *
  *   1. A signed-in user opens the Unity Bridge dialog, which mints an install code (`createInstallCode`).
  *      The dialog shows ONE command with the code built in:
- *        npx @babylonjs-toolkit/agent bridge --install-service --pair XXXX-XXXX
+ *        npx @codewrx/bolt-desktop-agent@latest bridge --install-service --pair XXXX-XXXX
  *   2. The helper claims it (`claimInstallCode`) and receives its device token ONCE.
  *
  * The direction is deliberate (owner, 2026-09-29: "if we use a service, how would we see the code?"): a
@@ -32,7 +32,7 @@ export const CLAIM_RATE_LIMIT = { windowMs: 3_600_000, max: 20 };
 export const PAIRING_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 export const INVALID_INSTALL_CODE =
-  'That install code is not valid or has expired. Copy a fresh command from the Unity Bridge dialog.';
+  'That install code is not valid or has expired. Copy a fresh command from the Desktop Client Bridge dialog.';
 
 const CODE_LENGTH = 8;
 
@@ -144,7 +144,7 @@ export async function claimInstallCode(input: {
 
     if (active.length - replaced.length >= MAX_ACTIVE_DEVICES) {
       throw new BridgeRefusedError(
-        `This account already has ${MAX_ACTIVE_DEVICES} Unity Bridge computers paired, which is the limit.`,
+        `This account already has ${MAX_ACTIVE_DEVICES} Desktop Client Bridge computers paired, which is the limit.`,
         409,
       );
     }

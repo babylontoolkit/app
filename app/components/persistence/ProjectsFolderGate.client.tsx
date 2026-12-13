@@ -9,33 +9,40 @@
  *
  * It is opaque and `z-max`, over the sidebar too, unlike `WorkspaceSplash` (which stays beneath it so a
  * stalled boot is never a trap). The difference is that nothing is stalling here: the user is being
- * asked a question and both ways out are on the panel — answer it, or leave the workspace unopened.
+ * asked a question and both ways out are on the panel — answer it, or leave the workspace unopened. On a
+ * browser that cannot keep projects there is nothing to answer, so it explains that instead.
  *
  * The buttons ARE the user gestures the browser demands: `showDirectoryPicker` and `requestPermission`
  * both refuse outside a click, which is why this can never be an automatic prompt.
  */
 import { useStore } from '@nanostores/react';
 import { useState } from 'react';
+import { UnsupportedBrowserNotice } from '~/components/projects/UnsupportedBrowserNotice';
+import { INTENT_PHRASES } from '~/lib/local-project/folder-gate';
 import {
   cancelFolderGate,
   chooseProjectsFolder,
   folderGateCopy,
   folderGateRequest,
   grantFolderAccess,
-  skipFolderGate,
   type FolderGateRequest,
 } from '~/lib/local-project';
+
+/** Opaque and above everything, the sidebar too. */
+const GATE_COVER = 'fixed inset-0 z-max flex items-center justify-center px-6 bg-bolt-elements-background-depth-1';
+
+const CANCEL_BUTTON =
+  'rounded-md px-4 py-2 text-sm text-bolt-elements-textTertiary hover:text-bolt-elements-textSecondary disabled:opacity-60';
 
 export interface FolderGatePanelProps {
   request: FolderGateRequest;
   onChoose: () => Promise<void>;
   onReconnect: () => Promise<void>;
-  onSkip: () => void;
   onCancel: () => void;
 }
 
 /** The surface, with every decision taken as a prop — so a test can draw each state without a browser. */
-export function FolderGatePanel({ request, onChoose, onReconnect, onSkip, onCancel }: FolderGatePanelProps) {
+export function FolderGatePanel({ request, onChoose, onReconnect, onCancel }: FolderGatePanelProps) {
   const copy = folderGateCopy(request);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
@@ -53,18 +60,31 @@ export function FolderGatePanel({ request, onChoose, onReconnect, onSkip, onCanc
     }
   };
 
+  if (request.gate === 'unsupported') {
+    return (
+      <div className={GATE_COVER} data-testid="projects-folder-gate" role="dialog" aria-modal="true">
+        <UnsupportedBrowserNotice goal={INTENT_PHRASES[request.intent]} onBack={onCancel} />
+      </div>
+    );
+  }
+
   return (
-    <div
-      className="fixed inset-0 z-max flex items-center justify-center px-6 bg-bolt-elements-background-depth-1"
-      data-testid="projects-folder-gate"
-    >
-      {request.gate === 'checking' ? (
-        <div className="flex flex-col items-center gap-4" role="status" aria-live="polite">
+    <div className={GATE_COVER} data-testid="projects-folder-gate">
+      {request.gate === 'checking' || request.gate === 'no-answer' ? (
+        <div className="flex max-w-md flex-col items-center gap-4 text-center" role="status" aria-live="polite">
           <div
             className="i-svg-spinners:90-ring-with-bg text-bolt-elements-loader-progress text-4xl"
             aria-hidden="true"
           />
-          <div className="text-lg font-medium text-bolt-elements-textPrimary">{copy.title}</div>
+          <div>
+            <div className="text-lg font-medium text-bolt-elements-textPrimary">{copy.title}</div>
+            {copy.detail && <div className="mt-1 text-sm text-bolt-elements-textSecondary">{copy.detail}</div>}
+          </div>
+          {copy.cancel && (
+            <button type="button" onClick={onCancel} className={CANCEL_BUTTON}>
+              {copy.cancel}
+            </button>
+          )}
         </div>
       ) : (
         <div className="flex max-w-md flex-col items-center gap-4 text-center" role="dialog" aria-modal="true">
@@ -92,24 +112,8 @@ export function FolderGatePanel({ request, onChoose, onReconnect, onSkip, onCanc
                 {copy.alternate}
               </button>
             )}
-            {/* Exactly one of these exists: `skip` opens the workspace anyway, `cancel` abandons it. */}
-            {copy.skip && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={onSkip}
-                className="rounded-md px-4 py-2 text-sm text-bolt-elements-textTertiary hover:text-bolt-elements-textSecondary disabled:opacity-60"
-              >
-                {copy.skip}
-              </button>
-            )}
             {copy.cancel && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={onCancel}
-                className="rounded-md px-4 py-2 text-sm text-bolt-elements-textTertiary hover:text-bolt-elements-textSecondary disabled:opacity-60"
-              >
+              <button type="button" disabled={busy} onClick={onCancel} className={CANCEL_BUTTON}>
                 {copy.cancel}
               </button>
             )}
@@ -149,7 +153,6 @@ export function ProjectsFolderGate() {
       onReconnect={async () => {
         await grantFolderAccess();
       }}
-      onSkip={skipFolderGate}
       onCancel={cancelFolderGate}
     />
   );

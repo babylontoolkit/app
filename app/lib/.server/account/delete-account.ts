@@ -8,10 +8,12 @@
  *
  * ## The order, and why it is that order
  *
- * 1. **Every project, through the shared reaper** (`purgeProject`). Published build, remix seed,
- *    conversation, working copy, VM, row.
- * 2. **Git tokens.** The one credential we hold on the user's behalf.
- * 3. **The auth user** — which cascades `profiles`, `entitlements` and `asset_entitlements`.
+ * 1. **Every project, through the shared reaper** (`purgeProject`): AI sessions, render records, VM, row.
+ * 2. **Every published game**: its files, then its record. Games outlive their projects (§4.8), so they are
+ *    found by account, never through the projects.
+ * 3. **Git tokens.** The one credential we hold on the user's behalf.
+ * 4. **Old uploads**, from when reference pictures were kept on the server. Nothing writes them now.
+ * 5. **The auth user** — which cascades `profiles`, `entitlements` and `asset_entitlements`.
  *
  * 🔴 **The identity goes LAST, and a failed purge ABORTS before it.** The user id is the only handle on
  * everything above: `projects.user_id` is how their projects are found, and each project id is how its
@@ -31,14 +33,15 @@
  * ## Not soft-delete
  *
  * §4.5.1 said "soft-deleted then purged on schedule". That was written when the platform stored
- * snapshots of everyone's projects; under repo-primary persistence (§4.5.4b) we hold a project row, a
- * conversation and one recovery buffer, so an immediate purge is both achievable and stronger. A
+ * snapshots of everyone's projects; now a project is a folder on the user's computer (§4.5.4d) and we hold
+ * a row and the AI sessions of its chats, so an immediate purge is both achievable and stronger. A
  * scheduled purger is machinery that has to exist, run, and be monitored — and a purge that silently
  * stops running looks exactly like a purge that worked. Deviation recorded in SPEC §4.5.1.
  */
 import { getProjectStore } from '~/lib/.server/projects/store';
-import { purgeProject } from '~/lib/.server/projects/purge';
+import { deleteEverythingUnder, purgeProject } from '~/lib/.server/projects/purge';
 import { getGitTokenStore } from '~/lib/.server/git/token-store';
+import { deleteGamesOfUser } from '~/lib/.server/share/publish';
 import { createAdminClient, isSupabaseConfigured } from '~/lib/.server/supabase/client';
 import { getMonitor } from '~/lib/.server/monitoring';
 import { createScopedLogger } from '~/utils/logger';
@@ -133,13 +136,14 @@ export async function deleteAccount(user: AuthUser, context?: unknown): Promise<
    * account. Slower is fine here — nothing is waiting on it but a confirmation dialog.
    */
   for (const project of projects) {
-    /*
-     * `refundCreation: false` — a refund credits a ledger belonging to a user who is about to stop
-     * existing. It moves no money anyone can spend, and it appends new rows to the financial record at
-     * the exact moment we are closing it.
-     */
-    await purgeProject(project, { userId: user.id, context, refundCreation: false });
+    await purgeProject(project, { userId: user.id, context });
   }
+
+  /*
+   * The games strangers can still play, including any staff took down. Not best-effort: the record cascades
+   * with the identity below, and then nothing could name the files it left behind.
+   */
+  await deleteGamesOfUser(user.id, context);
 
   /*
    * The credential. Before the identity, like everything else — but ALSO the one item here whose
@@ -151,6 +155,9 @@ export async function deleteAccount(user: AuthUser, context?: unknown): Promise<
   for (const record of await tokens.listByUser(user.id)) {
     await tokens.delete(user.id, record.provider);
   }
+
+  // The folder was named by the account, so nothing could find it once the identity is gone.
+  await deleteEverythingUnder(`assets/${user.id}/`, context);
 
   /*
    * Last. This cascades `profiles`, `entitlements` and `asset_entitlements`; migration 0017 detached

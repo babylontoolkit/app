@@ -2,6 +2,7 @@ import type { Message } from 'ai';
 import { generateId } from './fileUtils';
 import { detectProjectCommands, createCommandsMessage, escapeBoltTags } from './projectCommands';
 import { openImportWorkspace, type ImportWorkspace } from '~/lib/registry/import-project';
+import { ensureFolderForProject } from '~/lib/local-project';
 import { checkpointImportedProject } from '~/lib/persistence/import-checkpoint';
 import { settleAfterCreation, IMPORT_SETTLE_OPTIONS } from '~/lib/registry/settle';
 import { bootProgress, endBootPhase } from '~/lib/stores/boot-progress';
@@ -93,6 +94,31 @@ const writeFolderIntoWorkspace = async (
 };
 
 /**
+ * Put the whole import into a new project's own folder, before the workspace. The picked folder cannot be read again
+ * later, so nothing may depend on this tab staying open longer than needed.
+ * @throws When a file cannot be read or written: half an import is not a project.
+ */
+const writeNewProjectFolder = async (
+  workspace: ImportWorkspace,
+  textFiles: TextFile[],
+  binaryFiles: File[],
+): Promise<void> => {
+  if (!workspace.folder) {
+    return;
+  }
+
+  const binaries = await Promise.all(
+    binaryFiles.map(async (file) => ({
+      path: relativePathOf(file),
+      content: new Uint8Array(await file.arrayBuffer()),
+    })),
+  );
+
+  await workspace.folder.write({ files: [...textFiles, ...binaries], directories: [] });
+  await workspace.folder.markComplete();
+};
+
+/**
  * The message that RECORDS the import.
  *
  * No file bodies — the bytes are already on disk and correct, and the checkpoint is what carries them
@@ -166,8 +192,12 @@ export const createChatFromFolder = async (
    * A folder with no binaries still needs a workspace: with no project there is no sandbox for the
    * files to land in, so registering only when a binary happens to be present would make a text-only
    * import silently land nowhere (see `openImportWorkspace` for why the project comes before the bytes).
+   *
+   * The picked paths travel with it: a folder's files are known before registration, so the project is
+   * created with the game platform its framework folder shows (`src/three` → ThreeJS).
    */
-  const workspace = await openImportWorkspace({ name: folderName });
+  const filePaths = [...files, ...binaryFiles].map(relativePathOf);
+  const workspace = await openImportWorkspace({ name: folderName, filePaths, source: { from: 'folder' } });
 
   /*
    * 🔴 Everything below can still fail — a file that will not read, a write that is refused — and
@@ -214,6 +244,8 @@ const buildImportedFolder = async (
     }),
   );
 
+  await writeNewProjectFolder(workspace, textFiles, binaryFiles);
+
   const written = await writeFolderIntoWorkspace(workspace, textFiles, binaryFiles);
 
   if (workspace.projectId) {
@@ -230,13 +262,18 @@ const buildImportedFolder = async (
     });
 
     /*
-     * 🔴 The copy the hand-off's page load mounts from (`import-checkpoint.ts`). No map is handed in:
-     * this door ADDS files, so its own list is not the whole truth and a checkpoint that is not the
-     * whole truth is a deletion on the next restore. `serverCopy` because a folder import is born
-     * UNLINKED — there is no repository behind it, so this checkpoint plus the §4.5.4c recovery copy
-     * are the only places the project exists.
+     * Every change in the workspace reaches the project's folder from here, and an import into an open project is
+     * written there now. Awaited: the hand-off's page load mounts from that folder. Never throws; a disk that
+     * refuses says so on screen.
      */
-    await checkpointImportedProject({ projectId: workspace.projectId, name: folderName, serverCopy: true });
+    await ensureFolderForProject(workspace.projectId);
+
+    /*
+     * The first undo point (`import-checkpoint.ts`). No map is handed in: this door ADDS files, so its own
+     * list is not the whole truth, and a checkpoint that is not the whole truth is a deletion when it is
+     * restored.
+     */
+    await checkpointImportedProject({ projectId: workspace.projectId, name: folderName });
   }
 
   const commands = await detectProjectCommands(textFiles, {

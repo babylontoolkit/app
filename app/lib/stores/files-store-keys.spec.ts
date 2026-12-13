@@ -8,7 +8,7 @@
  * checked. So an artifact write did not OVERWRITE the watcher's entry, it created a SECOND one, and
  * every file the model wrote was in the map twice.
  *
- * Nothing threw. Measured on a real project's working copy: **14 duplicated files, 90,092 chars ≈
+ * Nothing threw. Measured on a real project's saved copy: **14 duplicated files, 90,092 chars ≈
  * 22.5k tokens** — `Home.tsx`, `Home.css`, four `src/scripts/kart/*.ts`, the mode class, five
  * `src/chrome/*`, `SPEC.md`, `DESIGN.md` — i.e. exactly the set the model had written. Those bytes
  * rode in the per-turn game-code cache entry, re-sent at the 2× cache-WRITE rate on every turn for the
@@ -84,7 +84,7 @@ describe('toSandboxStoreKey', () => {
 
   it('rebases a FOREIGN provider root onto this workdir', () => {
     /*
-     * A working copy written under WebContainer is restored into a CodeSandbox project. Recording the
+     * A saved copy written under WebContainer is restored into a CodeSandbox project. Recording the
      * raw key would file the entry under a root this sandbox does not have.
      */
     expect(toSandboxStoreKey('/home/project/src/main.ts', '/project/workspace')).toBe('/project/workspace/src/main.ts');
@@ -184,11 +184,11 @@ describe('recordAgentWrite keys the map the way the watcher does', () => {
 });
 
 describe('a map that ALREADY holds both spellings heals on restore', () => {
-  it('collapses a working copy carrying relative AND absolute keys for one file', async () => {
+  it('collapses a saved copy carrying relative AND absolute keys for one file', async () => {
     const store = newStore();
 
     /*
-     * Every project created before the fix has a persisted working copy in this shape, so the restore
+     * Every project created before the fix has a persisted saved copy in this shape, so the restore
      * door has to converge rather than faithfully reproduce the duplication. `#recordRestoredFiles`
      * already rebases; this pins that the two spellings land on ONE key rather than two.
      */

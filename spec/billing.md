@@ -212,7 +212,7 @@ DOWN reads as a cheaper turn). The mechanism, in brief:
 5. **R5** a media render the provider confirmed failed (refund exactly once).
 6. **R6** a cut-out stage that cannot start — refunds the cut-out's share only; the render stands.
 7. **R7** a web search the vendor definitely failed.
-8. **R8** the project-creation charge of a project deleted before any completed generation.
+8. **R8** retired 2026-12-12: the project-creation charge is never refunded.
 
 Plus the **cache-warmer** ops spend (no generations row, no ledger entry — by design), and managed
 **runtime-only** usage (session-hours with no model request) is never settled alone — it rides into the
@@ -432,8 +432,10 @@ doc-sync rules applied to money, mirroring the §4.4 template pin:
   unchanged. Quote and debit share ONE code path (`quoteMediaRequest`), so the price on the Generate
   button is the price in the ledger. Pinned by `media.spec.ts` + `ledger-sql.spec.ts`.
 - **Project-creation debits (§4.4a, migration 0015) are the `'media'` shape, and the reason they exist
-  is that there is no longer a creation TURN to price.** Ledger reason `'project_create'`, a flat
-  `PROJECT_CREATE_CREDITS` (default 150, `0` disables and writes no row at all — a zero-value entry is
+  is that there is no longer a creation TURN to price.** **Only a new project made from a platform template
+  pays it (owner, 2026-12-12); imports and remixes are free and write no row. Every door needs a verified
+  account with a balance above zero (`project-account.ts`).** Ledger reason `'project_create'`, a flat
+  `PROJECT_CREATE_CREDITS` (default 100, `0` disables and writes no row at all — a zero-value entry is
   noise, not an audit trail), **QUOTED before the project row exists and DEBITED after it**, in `POST /api/projects`
   (`quoteProjectCreate` → 402 → `store.create` → `debitProjectCreate`) — the refusal must leave no row
   behind, and the debit's audit note is the project id, which does not exist until the row does. Never
@@ -448,12 +450,9 @@ doc-sync rules applied to money, mirroring the §4.4 template pin:
   creation drained the balance between quote and debit) **rolls the project back and returns a
   retryable 402** — an unpaid project is worse than a refused one, because nothing downstream would
   ever notice it — and the rollback is reported by its RESULT, with an `UNPAID PROJECT` error log if
-  even that fails (never a `catch` that logs success). Refund
-  lives on the **server DELETE path**, when a project is deleted having never had a completed
-  generation — that is the observable definition of "creation did not deliver", and it correctly
-  declines to refund someone who built a game and then deleted it. It is deliberately NOT hung off
-  `rollbackRegisteredProject`, which is fire-and-forget and never rejects: a refund there is a refund
-  that can silently not happen. ⚠️ This is the ONE thing permitted to stop a project being created
+  even that fails (never a `catch` that logs success). **Never refunded (owner,
+  2026-12-12):** deleting the project, built or not, keeps the charge, because it paid for the private
+  starter's files and a refund let someone keep them for free. ⚠️ This is the ONE thing permitted to stop a project being created
   (§4.4a's "nothing else should be able to stop the project from getting created"), and it is allowed
   because it refuses BEFORE anything is provisioned — a clean, described 402 leaves nothing half-made,
   which is categorically different from a mid-creation failure. Pinned by `project-create.spec.ts` +

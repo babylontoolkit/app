@@ -70,7 +70,7 @@ export class IncompleteSerializationError extends Error {
  *
  * 🔴 `.codesandbox` is here because the map is the SOURCE for every egress path, and this directory is
  * the provider's, not the user's. Excluding it at the map layer removes it from the model's context,
- * the file tree, ZIP exports, working copies, checkpoints and git pushes in one move — and defuses a
+ * the file tree, ZIP exports, the project's folder, checkpoints and git pushes in one move — and defuses a
  * real data-loss hazard: `tasks.json` lives in it, no repo contains that path, so a repo restore
  * (`planRestore` + `protectForRepoRestore`) planned it for DELETION off the VM, and without it the
  * template's port task never starts (MEASURED: the build times out waiting for the port).
@@ -80,14 +80,19 @@ export class IncompleteSerializationError extends Error {
  *
  * 🔴 `dist` is here because a PUBLISH runs `npm run build` in the sandbox and the watcher then
  * streamed the whole build output into the map (MEASURED, T17c: 67 files → 113 after one publish —
- * ~25MB of minified bundles riding into the model's context, every checkpoint, the working copy,
- * ZIP exports, git pushes and the next publish's remix seed, forever). Build output is DERIVED —
+ * ~25MB of minified bundles riding into the model's context, every checkpoint, ZIP exports
+ * and git pushes, forever). Build output is DERIVED —
  * `readDist` and every deploy client read it straight off the sandbox FS, so nothing consumes it
  * from the map. Like the others this matches the directory NAME at any depth; a user directory
  * named `dist` inside `src/` would be excluded too, which is accepted — the name is reserved as
  * build output by the template's own Vite config.
+ *
+ * 🔴 `.btk` is here because it holds the project's CHATS and facts on the user's disk
+ * (`app/lib/local-project/project-format.ts`). `ProjectFolder` never hands it over, so this entry is
+ * for every other way in: an imported repo, ZIP or old checkpoint that carries one. It must never
+ * reach the model, a commit or an export.
  */
-export const MAP_EXCLUDED_DIRS = ['node_modules', '.git', '.codesandbox', 'dist'] as const;
+export const MAP_EXCLUDED_DIRS = ['node_modules', '.git', '.codesandbox', 'dist', '.btk'] as const;
 
 /**
  * The watcher's spelling of {@link MAP_EXCLUDED_DIRS}.
@@ -103,7 +108,7 @@ export const MAP_EXCLUDED_DIRS = ['node_modules', '.git', '.codesandbox', 'dist'
  * 3,600 req/hr cap. A spec asserts every excluded dir appears here, so the two lists cannot drift
  * even though one is not derived from the other.
  */
-export const MAP_EXCLUDE_GLOBS = ['**/node_modules', '.git', '.codesandbox', 'dist'];
+export const MAP_EXCLUDE_GLOBS = ['**/node_modules', '.git', '.codesandbox', 'dist', '**/.btk'];
 
 /** The walk's spelling of {@link MAP_EXCLUDED_DIRS}: a predicate over a single directory name. */
 export function isMapExcludedDir(name: string): boolean {
@@ -680,8 +685,8 @@ export class FilesStore {
    * the watcher reports a write almost instantly, with content in the event; on a server provider it
    * is a network round trip per file (event, then an enrichment read), so for a moment after a
    * generation the map holds a STALE PREFIX of what the artifact wrote. Everything that serializes
-   * the map — the §4.5.4c working copy, local checkpoints — captures that prefix, and a later mount
-   * restores it over the correct files (MEASURED live: a working copy holding the generated
+   * the map — a local checkpoint, a git push — captures that prefix, and a later restore
+   * writes it over the correct files (MEASURED live: a saved copy holding the generated
    * `Home.tsx` beside the STARTER's `Home.css`, which then reverted the landing page on reopen).
    * Same contract as `saveFile` above: "immediately update the file and don't rely on the `change`
    * event"; the watcher's later event simply confirms what is already here.
@@ -1010,7 +1015,7 @@ export class FilesStore {
    * (`memory-volume.ts` `readFileSync` → `return inode.content`). A caller cannot tell which it has.
    *
    * So a caller that takes ownership must COPY first (`new Uint8Array(bytes)`). The one that did not
-   * was the working-copy writer, which transferred `bytes.buffer` to its encode worker: that detached
+   * was a writer since removed, which transferred `bytes.buffer` to its encode worker: that detached
    * the VFS's own storage for every binary in the project, and the next serialize — Save, Link to
    * GitHub, ZIP, deploy — failed on all of them at once with a detached-ArrayBuffer TypeError, until a
    * page refresh rebooted the pod. Invisible on two providers, destructive on the third, and nothing
@@ -1130,9 +1135,9 @@ export class FilesStore {
      * checkpoint of the mount itself, and a §4.12 undo would be followed four seconds later by a
      * checkpoint of the state the user just undid, which quietly makes the undo the newest state.
      *
-     * Here rather than at the callers: this is the ONE function all six restore doors pass through
-     * (mount, working-copy recovery, checkpoint undo, repo restore, git pull, remix seed), and a flag
-     * set per-door is a flag the seventh door forgets. It also has to cover schedules that were already
+     * Here rather than at the callers: this is the ONE function every restore door passes through
+     * (mount, folder reload, checkpoint undo, repository import, branch switch, git pull), and a flag
+     * set per-door is a flag the next door forgets. It also has to cover schedules that were already
      * PENDING when the restore began — a 4-second debounce armed by an editor save moments earlier has
      * no call site to thread a parameter through.
      */
@@ -1163,7 +1168,7 @@ export class FilesStore {
      * 🔴 Through the ONE root rule, so a FOREIGN root is rebased rather than passed through.
      *
      * This used to hand an unrecognised path to the provider verbatim. On CodeSandbox that happened
-     * to be rescued (`resolveInWorkdir` rebases), so a WebContainer-era working copy restored into a
+     * to be rescued (`resolveInWorkdir` rebases), so a WebContainer-era checkpoint restored into a
      * CodeSandbox project landed correctly — but the WebContainer adapter is a bare `container.fs`
      * with nothing to rescue it, so the same map going the other way (a rollback to WebContainer,
      * which is the documented way to revert the provider) would write OUTSIDE the project. Same rule
@@ -1172,7 +1177,7 @@ export class FilesStore {
     const toContainerPath = (filePath: string) => toProjectRelativePath(filePath);
 
     /*
-     * 🔴 The T9 excludes apply on the way IN, too (T17a). A checkpoint or working copy written before
+     * 🔴 The T9 excludes apply on the way IN, too (T17a). A checkpoint or project folder written before
      * `.codesandbox` joined `MAP_EXCLUDED_DIRS` still CARRIES those entries, and writing one over the
      * provider's live directory throws a raw `21: Os { … IsADirectory }` that used to kill the whole
      * mount. What the map layer refuses to hold, a restore must refuse to write.
@@ -1213,9 +1218,8 @@ export class FilesStore {
      * entry anyway (this used to pass `restorable` wholesale) creates a phantom: a map key with no
      * file behind it. Every later `serializeFiles({ strict: true })` then reads that key off disk,
      * gets ENOENT, and throws `IncompleteSerializationError` — and strict serialize is what
-     * `checkpointProject` runs, so it returns before `createLocalSnapshot` AND before
-     * `saveWorkingCopy`. The result is a project that silently keeps NO local checkpoint and NO
-     * recovery copy, on every turn, for as long as the phantom survives — and because the phantom is
+     * `checkpointProject` runs, so it returns before `createLocalSnapshot`. The
+     * result is a project that silently keeps NO local checkpoint, on every turn, for as long as the phantom survives — and because the phantom is
      * re-recorded from the same incoming map on every mount, it survives forever.
      *
      * That is not hypothetical. MEASURED on a repo-mounted project (2026-08-09): four consecutive
@@ -1238,23 +1242,23 @@ export class FilesStore {
      *
      * The disk is now correct; the map is not, and on a server provider it will not be for a while
      * (an event per file, then an enrichment read, each a round trip). Anything that SERIALIZES the
-     * store in that window — the §4.5.4c working copy, a checkpoint, a push — captures a stale mix of
+     * store in that window — a checkpoint, a ZIP export, a push — captures a stale mix of
      * the old project and the new one, and a later mount restores that mix over correct files. That
      * is exactly the measured second-session defect (a generated `Home.tsx` beside the starter's
      * `Home.css`), reached through the restore door instead of the artifact door: checkpoint undo,
-     * working-copy restore, repo restore and git pull all land here.
+     * folder reload, repository import and git pull all land here.
      *
      * ⚠️ Binaries go in as METADATA ONLY (`isBinary` + `size`, empty content — SPEC §1.3 principle
      * 10). The incoming map holds base64, which is a WIRE format: putting it in `content` would put
      * binary bytes in the editor's text map and in the model's context.
      *
      * 🔴 And it is keyed off THIS sandbox's workdir, never the incoming path. An incoming map may
-     * carry a FOREIGN root — that is the whole reason `SANDBOX_ROOTS` is a list: a working copy
+     * carry a FOREIGN root — that is the whole reason `SANDBOX_ROOTS` is a list: a checkpoint
      * written under WebContainer (`/home/project/...`) is restored into a CodeSandbox project
      * (`/project/workspace/...`), which is precisely the cutover this plan performs. The disk write
      * above rebases (via the provider's `resolveInWorkdir`), so keying the map on the raw path would
      * record entries that exist on disk under a DIFFERENT key: a strict serialize then fails to read
-     * them (the working-copy save and every checkpoint), and once the watcher catches up every
+     * them (every checkpoint, export and push), and once the watcher catches up every
      * restored file is in the map twice — doubled context, doubled exports, and phantom keys that the
      * next restore plans for deletion.
      */

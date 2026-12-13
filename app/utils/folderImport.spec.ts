@@ -109,7 +109,13 @@ describe('the workspace comes first', () => {
     const result = await createChatFromFolder([fakeFile('my-game/src/main.ts', 'export {}')], [], 'my-game');
 
     expect(openImportWorkspace).toHaveBeenCalledTimes(1);
-    expect(openImportWorkspace).toHaveBeenCalledWith({ name: 'my-game' });
+
+    // The picked paths ride along (folder name stripped) so the project is created on the right game platform.
+    expect(openImportWorkspace).toHaveBeenCalledWith({
+      name: 'my-game',
+      filePaths: ['src/main.ts'],
+      source: { from: 'folder' },
+    });
     expect(result.projectId).toBe('prj_import');
   });
 
@@ -127,6 +133,26 @@ describe('the workspace comes first', () => {
     await createChatFromFolder([], [fakeFile('my-game/public/player.png')], 'my-game');
 
     expect(openImportWorkspace.mock.invocationCallOrder[0]).toBeLessThan(writeFile.mock.invocationCallOrder[0]);
+  });
+
+  /* The picked folder cannot be read again later, so the project's folder has it all before anything slower starts. */
+  it("fills a new project's folder before the workspace, and only then calls it complete", async () => {
+    const folder = { write: vi.fn(), markComplete: vi.fn() };
+    openImportWorkspace.mockResolvedValue({ sandbox: SANDBOX, projectId: 'prj_import', rollback, folder });
+
+    await createChatFromFolder(
+      [fakeFile('my-game/src/main.ts', 'export {}')],
+      [fakeFile('my-game/public/player.png')],
+      'my-game',
+    );
+
+    const [written] = folder.write.mock.calls[0];
+    expect(written.files.map(({ path }: { path: string }) => path)).toEqual(['src/main.ts', 'public/player.png']);
+
+    const [filled] = folder.write.mock.invocationCallOrder;
+    const [completed] = folder.markComplete.mock.invocationCallOrder;
+    expect(filled).toBeLessThan(completed);
+    expect(completed).toBeLessThan(writeFile.mock.invocationCallOrder[0]);
   });
 
   /*
@@ -219,20 +245,11 @@ describe('every file lands on disk as itself', () => {
 });
 
 describe('the copy that survives the hand-off', () => {
-  it('checkpoints the imported project, and takes a server recovery copy', async () => {
+  it('takes the first undo point of the imported project', async () => {
     await createChatFromFolder([fakeFile('my-game/src/main.ts', 'export {}')], [], 'my-game');
 
     expect(checkpointImportedProject).toHaveBeenCalledTimes(1);
-    expect(checkpointImportedProject).toHaveBeenCalledWith({
-      projectId: 'prj_import',
-      name: 'my-game',
-
-      /*
-       * 🔴 A folder import is born UNLINKED — there is no repository behind it — so this checkpoint
-       * and the §4.5.4c recovery copy are the only places the project exists.
-       */
-      serverCopy: true,
-    });
+    expect(checkpointImportedProject).toHaveBeenCalledWith({ projectId: 'prj_import', name: 'my-game' });
   });
 
   /*
