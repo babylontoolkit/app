@@ -94,7 +94,6 @@
 - **Shell actions are allow-listed** (`npm install <pkg>`, `npm run <script>`), enforced client-side AND stripped server-side (SPEC §4.2, §5).
 - **No server-side execution of user code or skill scripts.** Ever (SPEC §5).
 - **Generations never depend on GitHub at runtime.** Docs and skills are consumed from synced, versioned snapshots (SPEC §4.3, §4.11).
-- **🔴 GAME SERVER LICENSING (SPEC §4.19, `app/lib/.server/game-servers/`): a Stripe failure is never reported as "not a subscriber"** — running game servers stop on a "no". It is `unavailable`, a 503 without a `code`. Never log a game server token, a lease or the signing key.
 - **Grant integrity:** signup grant once per user (partial unique index). **BYOK is honored only with a server-verified active Pro entitlement**, and its UI (key entry, provider/model pickers) must not render for non-Pro users at all — credits-mode UI contains zero provider machinery (SPEC §2.3, §4.1, §4.6.1).
 
 ## Known upstream defects (SPEC §2.1b — do not re-introduce)

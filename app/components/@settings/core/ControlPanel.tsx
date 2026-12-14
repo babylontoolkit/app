@@ -8,7 +8,6 @@ import { useNotifications } from '~/lib/hooks/useNotifications';
 import { useConnectionStatus } from '~/lib/hooks/useConnectionStatus';
 import { tabConfigurationStore, resetTabConfiguration } from '~/lib/stores/settings';
 import { profileStore } from '~/lib/stores/profile';
-import { creditsPanelOpenStore } from '~/lib/stores/credits-panel';
 import type { TabType, Profile, UserTabConfig } from './types';
 import { TAB_LABELS, DEFAULT_TAB_CONFIG, TAB_DESCRIPTIONS } from './constants';
 import { DialogTitle } from '~/components/ui/Dialog';
@@ -26,7 +25,6 @@ import GitHubTab from '~/components/@settings/tabs/github/GitHubTab';
 import GitLabTab from '~/components/@settings/tabs/gitlab/GitLabTab';
 import { useByokUnlocked } from '~/lib/hooks/useSession';
 import SupabaseTab from '~/components/@settings/tabs/supabase/SupabaseTab';
-import GameServersTab from '~/components/@settings/tabs/game-servers/GameServersTab';
 import VercelTab from '~/components/@settings/tabs/vercel/VercelTab';
 import NetlifyTab from '~/components/@settings/tabs/netlify/NetlifyTab';
 import CloudProvidersTab from '~/components/@settings/tabs/providers/cloud/CloudProvidersTab';
@@ -95,7 +93,8 @@ export const ControlPanel = ({ open, onClose }: ControlPanelProps) => {
     // Optimize user mode tab filtering
     return [...newTabs, ...tabConfiguration.userTabs]
       .filter((tab) => {
-        if (!tab?.id) {
+        // A saved configuration may also list a tab that no longer exists.
+        if (!tab?.id || !baseTabConfig.has(tab.id)) {
           return false;
         }
 
@@ -142,12 +141,6 @@ export const ControlPanel = ({ open, onClose }: ControlPanelProps) => {
     onClose();
   };
 
-  /** Leads from a settings tab to the plans, which are listed in the header's credits panel. */
-  const handleViewPlans = () => {
-    handleClose();
-    creditsPanelOpenStore.set(true);
-  };
-
   // Handlers
   const handleBack = () => {
     if (showTabManagement) {
@@ -179,8 +172,6 @@ export const ControlPanel = ({ open, onClose }: ControlPanelProps) => {
         return <GitLabTab />;
       case 'supabase':
         return <SupabaseTab />;
-      case 'game-servers':
-        return <GameServersTab onViewPlans={handleViewPlans} />;
       case 'vercel':
         return <VercelTab />;
       case 'netlify':

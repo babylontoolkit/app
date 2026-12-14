@@ -39,7 +39,6 @@ const ALLOWED_WRITES: Record<string, string[]> = {
   'lib/.server/projects/store.ts': ['row'],
   'lib/.server/projects/chat-index.ts': ['created', 'updated', 'rest', '{…}'],
   'lib/.server/bridge/store.ts': ['next', 'updated', 'row', 'reportedJob(row, reportedAt)', '{…}'],
-  'lib/.server/game-servers/token-store.ts': ['row', 'change(row)'],
   'lib/.server/git/token-store.ts': ['{…}'],
   'lib/.server/git/resolve.ts': ['updated'],
   'routes/api.git.callback.$provider.ts': ['{…}'],

@@ -1,19 +1,5 @@
 import type { TabType } from './types';
-import {
-  User,
-  Settings,
-  Bell,
-  Star,
-  Database,
-  Cloud,
-  Laptop,
-  Github,
-  Wrench,
-  List,
-  Box,
-  Sliders,
-  Server,
-} from 'lucide-react';
+import { User, Settings, Bell, Star, Database, Cloud, Laptop, Github, Wrench, List, Box, Sliders } from 'lucide-react';
 
 // GitLab icon component
 const GitLabIcon = () => (
@@ -65,7 +51,6 @@ export const TAB_ICONS: Record<TabType, React.ComponentType<{ className?: string
   netlify: () => <NetlifyIcon />,
   vercel: () => <VercelIcon />,
   supabase: () => <SupabaseIcon />,
-  'game-servers': Server,
   'event-logs': List,
   mcp: Wrench,
   assets: Box,
@@ -85,7 +70,6 @@ export const TAB_LABELS: Record<TabType, string> = {
   netlify: 'Netlify',
   vercel: 'Vercel',
   supabase: 'Game Backend',
-  'game-servers': 'Game Servers',
   'event-logs': 'Event Logs',
   mcp: 'MCP Servers',
   assets: 'Assets',
@@ -105,7 +89,6 @@ export const TAB_DESCRIPTIONS: Record<TabType, string> = {
   netlify: 'Configure Netlify deployment settings',
   vercel: 'Manage Vercel projects and deployments',
   supabase: 'Connect your own Supabase project as a Game Backend (leaderboards, saves, profiles)',
-  'game-servers': 'Tokens for running your own multiplayer servers',
   'event-logs': 'View system events and logs',
   mcp: 'Configure MCP (Model Context Protocol) servers',
   assets: 'Browse the asset store and manage your uploaded models, textures, and audio',
@@ -123,14 +106,13 @@ export const DEFAULT_TAB_CONFIG = [
   { id: 'netlify', visible: true, window: 'user' as const, order: 6 },
   { id: 'vercel', visible: true, window: 'user' as const, order: 7 },
   { id: 'supabase', visible: true, window: 'user' as const, order: 8 },
-  { id: 'game-servers', visible: true, window: 'user' as const, order: 9 },
-  { id: 'notifications', visible: true, window: 'user' as const, order: 10 },
-  { id: 'event-logs', visible: true, window: 'user' as const, order: 11 },
-  { id: 'mcp', visible: true, window: 'user' as const, order: 12 },
-  { id: 'assets', visible: true, window: 'user' as const, order: 13 },
+  { id: 'notifications', visible: true, window: 'user' as const, order: 9 },
+  { id: 'event-logs', visible: true, window: 'user' as const, order: 10 },
+  { id: 'mcp', visible: true, window: 'user' as const, order: 11 },
+  { id: 'assets', visible: true, window: 'user' as const, order: 12 },
 
   // Admin — visible by default; the tab itself gates its content on the caller being an admin.
-  { id: 'admin', visible: true, window: 'user' as const, order: 14 },
+  { id: 'admin', visible: true, window: 'user' as const, order: 13 },
 
   // User Window Tabs (In dropdown, initially hidden)
 ];
