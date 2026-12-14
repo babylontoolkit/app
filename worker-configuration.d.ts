@@ -158,6 +158,7 @@ interface Env {
   UNITY_BRIDGE_ENABLED: string;
   BRIDGE_GRANT_PRIVATE_KEY: string;
   BRIDGE_GRANT_TTL_HOURS: string;
+  GAME_SERVER_LICENSE_PRIVATE_KEY: string;
 
   /*
    * Read by the app but missing from this file until 2026-10-03 — so in production each one was

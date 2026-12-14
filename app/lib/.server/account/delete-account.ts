@@ -12,8 +12,9 @@
  * 2. **Every published game**: its files, then its record. Games outlive their projects (§4.8), so they are
  *    found by account, never through the projects.
  * 3. **Git tokens.** The one credential we hold on the user's behalf.
- * 4. **Old uploads**, from when reference pictures were kept on the server. Nothing writes them now.
- * 5. **The auth user** — which cascades `profiles`, `entitlements` and `asset_entitlements`.
+ * 4. **Game server tokens**, so the servers the user still runs get a clear "no" at their next check.
+ * 5. **Old uploads**, from when reference pictures were kept on the server. Nothing writes them now.
+ * 6. **The auth user** — which cascades `profiles`, `entitlements` and `asset_entitlements`.
  *
  * 🔴 **The identity goes LAST, and a failed purge ABORTS before it.** The user id is the only handle on
  * everything above: `projects.user_id` is how their projects are found, and each project id is how its
@@ -40,6 +41,7 @@
  */
 import { getProjectStore } from '~/lib/.server/projects/store';
 import { deleteEverythingUnder, purgeProject } from '~/lib/.server/projects/purge';
+import { getGameServerTokenStore } from '~/lib/.server/game-servers/token-store';
 import { getGitTokenStore } from '~/lib/.server/git/token-store';
 import { deleteGamesOfUser } from '~/lib/.server/share/publish';
 import { createAdminClient, isSupabaseConfigured } from '~/lib/.server/supabase/client';
@@ -155,6 +157,8 @@ export async function deleteAccount(user: AuthUser, context?: unknown): Promise<
   for (const record of await tokens.listByUser(user.id)) {
     await tokens.delete(user.id, record.provider);
   }
+
+  await getGameServerTokenStore(context).deleteTokensOfUser(user.id);
 
   // The folder was named by the account, so nothing could find it once the identity is gone.
   await deleteEverythingUnder(`assets/${user.id}/`, context);

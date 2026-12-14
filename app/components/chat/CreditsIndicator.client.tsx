@@ -13,6 +13,7 @@ import { useEffect, useState } from 'react';
 import { toast } from 'react-toastify';
 import { classNames } from '~/utils/classNames';
 import { sessionStore } from '~/lib/stores/session';
+import { creditsPanelOpenStore } from '~/lib/stores/credits-panel';
 import { compactAge, describeLedgerEntry, formatSavings, type LedgerTone } from '~/lib/billing/ledger-display';
 
 interface MySubscription {
@@ -64,10 +65,13 @@ const TONE_CLASS: Record<LedgerTone, string> = {
 export function CreditsIndicator() {
   const session = useStore(sessionStore);
   const [busy, setBusy] = useState(false);
-  const [open, setOpen] = useState(false);
+  const open = useStore(creditsPanelOpenStore);
   const [subscription, setSubscription] = useState<MySubscription | null>(null);
   const [history, setHistory] = useState<LedgerHistoryRow[] | null>(null);
   const [savings, setSavings] = useState<LedgerSavings | null>(null);
+
+  // The header mounts a new indicator when a chat starts. The panel starts closed there.
+  useEffect(() => () => creditsPanelOpenStore.set(false), []);
 
   /*
    * Resolved only when the panel is actually opened. "Am I subscribed?" costs a Stripe API call, so it
@@ -163,7 +167,7 @@ export function CreditsIndicator() {
   return (
     <div className="relative">
       <button
-        onClick={() => setOpen(!open)}
+        onClick={() => creditsPanelOpenStore.set(!open)}
         className={classNames(
           'flex items-center gap-1.5 px-2 py-1 rounded-md text-xs transition-colors',
           'hover:bg-bolt-elements-item-backgroundActive',

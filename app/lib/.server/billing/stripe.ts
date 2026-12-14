@@ -24,6 +24,7 @@ import { DuplicatePaymentError, getLedger } from './ledger';
 import { getBillingConfig } from './rates';
 import { findCatalogItem } from '~/lib/.server/assets/catalog';
 import { getAssetEntitlementStore } from '~/lib/.server/assets/entitlements';
+import { isActiveSubscriptionStatus } from '~/lib/.server/licensing/subscription-access';
 
 const logger = createScopedLogger('stripe');
 
@@ -349,6 +350,42 @@ export async function findActiveSubscription(userId: string, context?: unknown):
     status: sub.status,
     cancelAtPeriodEnd: sub.cancel_at_period_end === true,
   };
+}
+
+/** How many subscriptions one search page may return. Stripe allows at most 100. */
+const SUBSCRIPTION_SEARCH_PAGE_SIZE = 100;
+
+/**
+ * Whether a user has a monthly plan right now (an `isActiveSubscriptionStatus` status).
+ *
+ * Unlike `findActiveSubscription` it reads EVERY subscription the user ever had: someone who cancelled and
+ * subscribed again has two, and the old one may come first. Search can take about a minute to show a new
+ * subscription.
+ *
+ * @param userId - Our own user id, stamped on the subscription at checkout.
+ * @param context - The Remix load context.
+ * @throws When Stripe fails or is not configured. "We could not ask" must never read as "no plan".
+ */
+export async function hasLiveSubscription(userId: string, context?: unknown): Promise<boolean> {
+  const stripe = await getStripe(context);
+  const query = `metadata['userId']:'${userId.replace(/'/g, '')}'`;
+  let nextPage: string | undefined;
+
+  do {
+    const found = await stripe.subscriptions.search({
+      query,
+      limit: SUBSCRIPTION_SEARCH_PAGE_SIZE,
+      ...(nextPage ? { page: nextPage } : {}),
+    });
+
+    if (found.data.some((subscription) => isActiveSubscriptionStatus(subscription.status))) {
+      return true;
+    }
+
+    nextPage = found.has_more && found.next_page ? found.next_page : undefined;
+  } while (nextPage);
+
+  return false;
 }
 
 /**

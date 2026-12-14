@@ -16,6 +16,7 @@ export type TabType =
   | 'netlify'
   | 'vercel'
   | 'supabase'
+  | 'game-servers'
   | 'event-logs'
   | 'mcp'
   | 'assets'
@@ -81,6 +82,7 @@ export const TAB_LABELS: Record<TabType, string> = {
   netlify: 'Netlify',
   vercel: 'Vercel',
   supabase: 'Game Backend',
+  'game-servers': 'Game Servers',
   'event-logs': 'Event Logs',
   mcp: 'MCP Servers',
   assets: 'Assets',

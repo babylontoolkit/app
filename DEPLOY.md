@@ -34,6 +34,7 @@ Projects and chats are **files on the user's computer** (`<their folder>/<projec
 | Published games: title, description, optional public repository address, gallery state, size, dates; and the reports about them | `published_games`, `play_reports` |
 | GitHub / GitLab access tokens, encrypted with `GIT_TOKEN_ENCRYPTION_KEY` | `git_tokens` |
 | Desktop agent: paired computers and the list of jobs. A job's output is emptied once the chat has it | `bridge_devices`, `bridge_pairings`, `bridge_jobs` |
+| Game server tokens: name, SHA-256 hash, last four characters, and when and by which server version it was last used. Never the token itself | `game_server_tokens` |
 
 **Object storage (one private bucket, `S3_BUCKET`)**
 
@@ -106,6 +107,10 @@ aws ssm put-parameter --name /btk/staging/GITHUB_WEBHOOK_SECRET --type SecureStr
 # rate limit for reading public repos that people remix.
 # Encrypts every stored GitHub / GitLab token. Losing or changing it disconnects every user's account.
 aws ssm put-parameter --name /btk/staging/GIT_TOKEN_ENCRYPTION_KEY --type SecureString --value "$(openssl rand -hex 32)"
+# Signs the 72-hour leases subscribers' own game servers need to run. `node scripts/game-server-license-key.mjs generate`
+# prints both halves: the private one goes here, the public one into the game server package. Without it no game server can
+# start. Changing it stops every server whose package does not hold the new public key, so publish that package first.
+aws ssm put-parameter --name /btk/staging/GAME_SERVER_LICENSE_PRIVATE_KEY --type SecureString --value '<base64 private key>'
 aws ssm put-parameter --name /btk/staging/GITHUB_API_KEY --type SecureString --value "<github token>"
 aws ssm put-parameter --name /btk/staging/S3_BUCKET --type String --value 'btk-storage-staging'
 aws ssm put-parameter --name /btk/staging/S3_REGION --type String --value 'us-west-2'
@@ -271,6 +276,7 @@ Create `deployment-staging.json` (CI renders this template with SSM values):
         "S3_BUCKET": "btk-storage-staging",
         "S3_REGION": "us-west-2",
         "GIT_TOKEN_ENCRYPTION_KEY": "<from SSM>",
+        "GAME_SERVER_LICENSE_PRIVATE_KEY": "<from SSM>",
         "BILLING_ENFORCED": "false",
         "CODESANDBOX_API_KEY": "<from SSM>"
       }

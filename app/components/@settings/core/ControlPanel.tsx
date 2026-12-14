@@ -8,7 +8,8 @@ import { useNotifications } from '~/lib/hooks/useNotifications';
 import { useConnectionStatus } from '~/lib/hooks/useConnectionStatus';
 import { tabConfigurationStore, resetTabConfiguration } from '~/lib/stores/settings';
 import { profileStore } from '~/lib/stores/profile';
-import type { TabType, Profile } from './types';
+import { creditsPanelOpenStore } from '~/lib/stores/credits-panel';
+import type { TabType, Profile, UserTabConfig } from './types';
 import { TAB_LABELS, DEFAULT_TAB_CONFIG, TAB_DESCRIPTIONS } from './constants';
 import { DialogTitle } from '~/components/ui/Dialog';
 import { AvatarDropdown } from './AvatarDropdown';
@@ -25,6 +26,7 @@ import GitHubTab from '~/components/@settings/tabs/github/GitHubTab';
 import GitLabTab from '~/components/@settings/tabs/gitlab/GitLabTab';
 import { useByokUnlocked } from '~/lib/hooks/useSession';
 import SupabaseTab from '~/components/@settings/tabs/supabase/SupabaseTab';
+import GameServersTab from '~/components/@settings/tabs/game-servers/GameServersTab';
 import VercelTab from '~/components/@settings/tabs/vercel/VercelTab';
 import NetlifyTab from '~/components/@settings/tabs/netlify/NetlifyTab';
 import CloudProvidersTab from '~/components/@settings/tabs/providers/cloud/CloudProvidersTab';
@@ -67,7 +69,8 @@ export const ControlPanel = ({ open, onClose }: ControlPanelProps) => {
 
   // Memoize the base tab configurations to avoid recalculation
   const baseTabConfig = useMemo(() => {
-    return new Map(DEFAULT_TAB_CONFIG.map((tab) => [tab.id, tab]));
+    const defaultTabs = DEFAULT_TAB_CONFIG.filter((tab): tab is UserTabConfig => tab.window === 'user');
+    return new Map(defaultTabs.map((tab) => [tab.id, tab]));
   }, []);
 
   // Add visibleTabs logic using useMemo with optimized calculations
@@ -81,8 +84,16 @@ export const ControlPanel = ({ open, onClose }: ControlPanelProps) => {
 
     const notificationsDisabled = profile?.preferences?.notifications === false;
 
+    /*
+     * A configuration saved in this browser before a tab existed does not list it, so it would stay missing for
+     * good. A tab the user hid is listed, with `visible: false`, and stays hidden. New tabs go first: the sort
+     * below keeps that order on a tie, so they land where the defaults put them.
+     */
+    const savedTabIds = new Set(tabConfiguration.userTabs.map((tab) => tab?.id));
+    const newTabs = [...baseTabConfig.values()].filter((tab) => !savedTabIds.has(tab.id));
+
     // Optimize user mode tab filtering
-    return tabConfiguration.userTabs
+    return [...newTabs, ...tabConfiguration.userTabs]
       .filter((tab) => {
         if (!tab?.id) {
           return false;
@@ -131,6 +142,12 @@ export const ControlPanel = ({ open, onClose }: ControlPanelProps) => {
     onClose();
   };
 
+  /** Leads from a settings tab to the plans, which are listed in the header's credits panel. */
+  const handleViewPlans = () => {
+    handleClose();
+    creditsPanelOpenStore.set(true);
+  };
+
   // Handlers
   const handleBack = () => {
     if (showTabManagement) {
@@ -162,6 +179,8 @@ export const ControlPanel = ({ open, onClose }: ControlPanelProps) => {
         return <GitLabTab />;
       case 'supabase':
         return <SupabaseTab />;
+      case 'game-servers':
+        return <GameServersTab onViewPlans={handleViewPlans} />;
       case 'vercel':
         return <VercelTab />;
       case 'netlify':
@@ -258,7 +277,7 @@ export const ControlPanel = ({ open, onClose }: ControlPanelProps) => {
           >
             <div
               className={classNames(
-                'w-[1200px] h-[90vh]',
+                'w-[1200px] max-w-[95vw] h-[90vh]',
                 'bg-bolt-elements-background-depth-1',
                 'rounded-2xl shadow-2xl',
                 'border border-bolt-elements-borderColor',
