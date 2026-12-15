@@ -51,7 +51,8 @@ Primary: **every request that reaches KIE** — LLM generations (`/api/agent`, i
 continuations, the unproductive rescue, paid model tiers), the enhancer (`/api/enhancer`), and media
 renders (§4.16, both stages of a cut-out). Binding equally: every other ledger debit — the full
 `LedgerReason` set is `grant | purchase | generation | media | search | project_create |
-refund | promo | adjustment` (`billing/ledger.ts`; `license` was removed with §4.18 on 2026-08-30), and
+refund | promo | adjustment | expiry | payment_reversal` (`billing/ledger.ts`; `license` was removed with
+§4.18 on 2026-08-30; `expiry` and `payment_reversal` came with migration 0036 and charge for no work), and
 the debiting members (`generation`, `media`, `search`, `project_create`) all carry this
 contract. Unity Bridge operations (§4.17) are not billed separately; the model turn that drives
 Unity/Blender is billed like any generation (owner, 2026-09-29), so a bridge job has no ledger row

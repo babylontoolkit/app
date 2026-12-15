@@ -1,35 +1,44 @@
 /**
- * Start a credit-pack purchase (SPEC §4.6).
+ * Buy an extra pack of credits (SPEC §4.6).
  *
- * The client picks a PACK ID, never a price. Everything about what is being sold — the credit amount
- * and the amount charged — is looked up server-side from `CREDIT_PACKS`. A client-supplied
- * `credits` or `priceCents` would let anyone buy 40,000 credits for one cent.
+ *   POST /api/checkout  { packId }  → { url, orderId }
+ *
+ * The client picks a PACK ID and nothing else. The price and the credits come from our own list
+ * (`billing/catalog.ts`), the user from the session and the company from the user's plan, so a body that also
+ * names a price, credits or a country changes nothing. Packs are for subscribers only.
  */
-import { json, type ActionFunctionArgs } from '@remix-run/cloudflare';
-import { requireVerifiedUser } from '~/lib/.server/supabase/auth';
-import { createCheckoutSession } from '~/lib/.server/billing/stripe';
-import { appUrlForRequest } from '~/lib/.server/platform-urls';
+import type { ActionFunctionArgs } from '@remix-run/cloudflare';
 import { errorResponse } from '~/lib/.server/http';
+import { readClientAddress } from '~/lib/.server/net/client-address';
+import { startPurchase } from '~/lib/.server/payments/purchase';
+import {
+  answerPurchaseStart,
+  enforceBillingRateLimit,
+  readBodyFields,
+  readIdField,
+} from '~/lib/.server/payments/route-helpers';
+import { appUrlForRequest } from '~/lib/.server/platform-urls';
+import { requireVerifiedUser } from '~/lib/.server/supabase/auth';
 
 export async function action({ request, context }: ActionFunctionArgs) {
   try {
     const user = await requireVerifiedUser(request, context);
-    const body = await request.json<{ packId: string }>();
+    await enforceBillingRateLimit(user.id);
 
-    const appUrl = appUrlForRequest(request, context);
+    const { packId } = await readBodyFields(request);
 
-    const { url } = await createCheckoutSession({
-      // Server-asserted. The webhook credits THIS id, so a payment can never land on another account.
-      userId: user.id,
-      userEmail: user.email,
-
-      packId: body.packId,
-      successUrl: `${appUrl}/settings/credits?purchase=success`,
-      cancelUrl: `${appUrl}/settings/credits?purchase=cancelled`,
+    const start = await startPurchase(
+      {
+        // Server-asserted, and kept on our order. A payment can never land on another account.
+        user: { id: user.id, email: user.email },
+        item: { kind: 'pack', packId: readIdField(packId) },
+        appUrl: appUrlForRequest(request, context),
+        buyerAddress: readClientAddress(request),
+      },
       context,
-    });
+    );
 
-    return json({ url });
+    return answerPurchaseStart(start);
   } catch (error) {
     return errorResponse(error);
   }

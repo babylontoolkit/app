@@ -5,7 +5,6 @@ import { workbenchStore } from '~/lib/stores/workbench';
 import { sandbox } from '~/lib/sandbox';
 import { path } from '~/utils/path';
 import { buildOutputCandidates } from '~/lib/sandbox/build-output';
-import { toProjectRelativePath } from '~/lib/common/sandbox-paths';
 import { useState } from 'react';
 import type { ActionCallbackData } from '~/lib/runtime/message-parser';
 import { chatId } from '~/lib/persistence/useChatHistory';
@@ -158,45 +157,6 @@ export function useVercelDeploy() {
 
       const fileContents = await getAllFiles(finalBuildPath);
 
-      // Get all source project files for framework detection
-      const allProjectFiles: Record<string, string> = {};
-
-      async function getAllProjectFiles(dirPath: string): Promise<void> {
-        const entries = await container.fs.readdir(dirPath, { withFileTypes: true });
-
-        for (const entry of entries) {
-          const fullPath = path.join(dirPath, entry.name);
-
-          if (entry.isFile()) {
-            try {
-              const content = await container.fs.readFile(fullPath, 'utf-8');
-
-              /*
-               * Store with a path relative to the project root. `toProjectRelativePath` handles every
-               * provider root and is idempotent on an already-relative path, so the only case left to
-               * strip by hand is the `./` this walk introduces itself (it starts at `'.'`).
-               */
-              const relativePath = toProjectRelativePath(fullPath.replace(/^\.\//, ''));
-
-              allProjectFiles[relativePath] = content;
-            } catch (error) {
-              // Skip binary files or files that can't be read as text
-              console.log(`Skipping file ${entry.name}: ${error}`);
-            }
-          } else if (entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules') {
-            await getAllProjectFiles(fullPath);
-          }
-        }
-      }
-
-      // Try to read from the current directory first
-      try {
-        await getAllProjectFiles('.');
-      } catch {
-        // Fallback to the sandbox's own workdir if the current directory does not resolve.
-        await getAllProjectFiles(container.workdir);
-      }
-
       // Use chatId instead of artifact.id
       const existingProjectId = localStorage.getItem(`vercel-project-${currentChatId}`);
 
@@ -208,7 +168,6 @@ export function useVercelDeploy() {
         body: JSON.stringify({
           projectId: existingProjectId || undefined,
           files: fileContents,
-          sourceFiles: allProjectFiles,
           token: vercelConn.token,
           chatId: currentChatId,
         }),

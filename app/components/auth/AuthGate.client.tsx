@@ -14,14 +14,25 @@
  */
 import { useStore } from '@nanostores/react';
 import { authGate, dismissSignIn } from '~/lib/stores/auth-gate';
+import { sessionStore } from '~/lib/stores/session';
 import { AuthDialog } from './AuthDialog.client';
 
+/** Renders the sign-in dialog while a door holds the gate open, telling it whether the closed beta is on. */
 export function AuthGate() {
   const gate = useStore(authGate);
+  const session = useStore(sessionStore);
 
   if (!gate) {
     return null;
   }
 
-  return <AuthDialog open onClose={dismissSignIn} reason={gate.reason} redirectTo={gate.redirectTo} />;
+  return (
+    <AuthDialog
+      open
+      onClose={dismissSignIn}
+      reason={gate.reason}
+      redirectTo={gate.redirectTo}
+      closedBetaEnabled={session.closedBeta.enabled}
+    />
+  );
 }

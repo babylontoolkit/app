@@ -3,12 +3,15 @@
 ## Decision
 
 - **App (`codewrx.ai`): AWS Lightsail Container Service**, deploying the fork's Docker image (bolt.diy ships a Dockerfile). Rationale: the server agent proxy holds long SSE streams through multi-round tool loops (minutes per generation) — an always-on container has no function-duration limits. Lightsail chosen over ECS Fargate to avoid the mandatory ALB cost/ceremony at this scale; migration path to ECS exists if scale demands it. WebContainers are unaffected by host choice (they run in the user's browser).
-- **Files: S3 (existing account)** — one private bucket for published games and the platform's own files. No project of a user is in it: projects are on their own computers (SPEC §4.5.4d). Supabase is **Postgres + Auth + RLS only**; Supabase Storage is not used.
-- **Share domain (SPEC §5 isolation requirement): a SEPARATE registrable WILDCARD domain** — `SHARE_DOMAIN`, **`codewrx.games`** (owner, 2026-12-12; the production default). Separate domain, not a subdomain of the app's, so user-authored game HTML can never touch app cookies/sessions. **Each published project gets its own label** (`arcade-racer-k7m2p9qx4nrt.<domain>`), which additionally means one published game cannot read another's `localStorage`/`IndexedDB` — a boundary a single flat play origin could not offer. Needs wildcard DNS `*.<domain>` and a wildcard TLS certificate (ACM is free and auto-renewing; a wildcard covers exactly ONE label, which is why the slug and id share one).
+- **Two AWS accounts (2026-12-14, SPEC §8o).**
+  - **The App Builder's account (existing):** Lightsail, SSM, and one private S3 bucket (`S3_BUCKET`) for the platform's own files — prompt, skills, starters, prices, media in transit. **It holds no game.** No project of a user is in it either: projects are on their own computers (SPEC §4.5.4d).
+  - **The codewrx.games account (its own, own bill):** a hosting service for shared games, the way Netlify and Vercel are services — one private S3 bucket (`builds/<shareId>/…`, `errors/not-found.html`), one CloudFront distribution for `*.codewrx.games`, a CloudFront Function that maps a game's address to its files, the user `<stack>-publisher`, and a monthly budget alert. All of it is one CloudFormation file, `infra/codewrx-games/template.yaml`, which the owner creates by following `infra/codewrx-games/README.md`. The App Builder is a customer of it: it sends a finished build there once, and no player ever reaches the App Builder.
+- Supabase is **Postgres + Auth + RLS only**; Supabase Storage is not used.
+- **Share domain (SPEC §5 isolation requirement): a SEPARATE registrable WILDCARD domain** — `SHARE_DOMAIN`, **`codewrx.games`** (owner, 2026-12-12; the production default). Separate domain, not a subdomain of the app's, so user-authored game HTML can never touch app cookies/sessions. **Each shared game gets its own label** (`arcade-racer-k7m2p9qx4nrt.<domain>`), which additionally means one shared game cannot read another's `localStorage`/`IndexedDB` — a boundary a single flat play origin could not offer. Needs wildcard DNS `*.<domain>` and a wildcard TLS certificate (ACM is free and auto-renewing; a wildcard covers exactly ONE label, which is why the slug and id share one).
   - The readable half is `published_games.slug`, and it is **decoration with no unique constraint**: identity is the trailing 12-char `share_id`, recovered with `label.slice(-12)`. That is what removes the whole naming problem — fifty "Arcade Racer" games all get working URLs, with no reservation queue, no squatting policy, no reserved-word deny list, and no link that breaks when a game is renamed.
-  - Start by pointing the wildcard at the Lightsail app and letting the existing `ObjectStore` path serve the bytes — it reuses everything and needs no edge function. CloudFront-over-S3 is a later optimisation; `storage/index.ts` uses ONE bucket with a `builds/` prefix, so a distribution would need an origin path of `/builds`.
+  - **CloudFront is how games are served, not a later improvement (2026-12-14).** The wildcard points at the codewrx.games distribution, never at the App Builder. Its viewer-request function takes the share id from the address (the last 12 characters of the first label, the same rule as `shareIdFromHost`) and sends a path with a file ending to that file and every other path to `index.html` (the same rule as `resolvePlayRequest`), under `/builds/<shareId>`; an address that holds no share id, or a path with `..`, gets 404. A missing file is answered with 404 and `errors/not-found.html` (*This game is no longer available.*). Only AWS's ready-made policies are used (`CachingOptimized`, `SecurityHeadersPolicy`), so the distribution fits the flat-rate Pro plan as well as pay as you go.
   - `PLAY_URL` is RETIRED and refused loudly if set (`resolveShareDomain`) — it named a single flat origin and cannot be reinterpreted as a wildcard base.
-- **DNS:** `codewrx.ai` → ALIAS to the Lightsail container endpoint (a bare domain cannot have a CNAME, so its DNS host must support alias records). `*.codewrx.games` → the same app. `www.codewrx.games` keeps its own record for the marketing site, which must never hold a login: published games share that registrable domain.
+- **DNS:** `codewrx.ai` → ALIAS to the Lightsail container endpoint (a bare domain cannot have a CNAME, so its DNS host must support alias records). `*.codewrx.games` → CNAME to the codewrx.games CloudFront distribution (at Porkbun, with the certificate's validation record), **never to the App Builder**. The bare `codewrx.games` and `www.codewrx.games` keep their own records for the marketing site at Vercel, which must never hold a login: shared games share that registrable domain.
 - **AVOID for this app:** Amplify Hosting / Lambda SSR and App Runner — Lambda duration limits and App Runner response-buffering behavior are poor fits for multi-minute SSE. Do not migrate the agent proxy onto them.
 
 ## Environments
@@ -21,10 +24,10 @@
 ## AWS resources checklist
 
 - Lightsail Container Service per env (power: nano→small as needed; scale = bump POWER; the node count stays **1** — the §4.14 MCP relay and the §4.17 Desktop Client Bridge job registry live in process memory, so a second node would strand parked tool calls and helper polls on the wrong instance).
-- S3: one private bucket per env (`S3_BUCKET`, `S3_REGION`), reached only by the app. Never public, never listable.
-- CloudFront (optional, later): distribution per env over the bucket, wildcard custom domain (separate registrable domain), origin path `/builds`. Host→path routing lives at the server entry (`functions/[[path]].ts` in production, `vite.config.ts`'s `shareHostPlugin` in dev), never in a route — a Remix route cannot decide it should have been a different route, and putting the check in the loader silently served the app's landing page on every vanity host (measured 2026-08-03).
-- IAM: one deploy user/role for CI (ECR-less Lightsail push permissions) and one runtime role/credentials for the app (scoped: get, put, delete and list on that bucket only). Long-term: least-privilege policies; never account-root keys.
-- SSM Parameter Store (or Lightsail container env vars) for secrets: `ANTHROPIC_API_KEY`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `LICENSE_SERVICE_URL`, `LICENSE_SERVICE_SECRET`, `SESSION_SECRET`, `GIT_TOKEN_ENCRYPTION_KEY`, `GITHUB_API_KEY`, `S3_BUCKET`, `S3_REGION`, GitHub webhook secret, admin allowlist.
+- S3: one private bucket per env (`S3_BUCKET`, `S3_REGION`), reached only by the app. Never public, never listable. It holds no game.
+- **The codewrx.games service, in its own AWS account** (`infra/codewrx-games/`, `us-east-1`): a private bucket kept when the stack is deleted, a DNS-validated certificate for `*.<GamesDomain>`, a distribution for that wildcard only (origin access control, HTTPS only, `GET`/`HEAD`, HTTP/2 and HTTP/3, compression on), the address function, the publisher user and a monthly budget (`MonthlyBudgetDollars`, default 50, emails at 50, 80 and 100 percent). Staging is the same file run again with another domain. The App Builder reaches it only through its five `GAMES_*` settings (below). In production the App Builder's entry (`functions/[[path]].ts`) answers any host under the share domain with a plain 404, so a DNS mistake can never serve a game or the App Builder there; in development `vite.config.ts`'s `shareHostPlugin` still rewrites a game's host to `/app/<shareId>/` so sharing can be tried locally.
+- IAM: one deploy user/role for CI (ECR-less Lightsail push permissions) and one runtime role/credentials for the app (scoped: get, put, delete and list on that bucket only). In the codewrx.games account, the publisher user may read, write and delete under `builds/` in its bucket and clear its own distribution's cache, nothing else; its key is the App Builder's `GAMES_S3_*` pair. Long-term: least-privilege policies; never account-root keys.
+- SSM Parameter Store (or Lightsail container env vars) for secrets: `ANTHROPIC_API_KEY`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `LICENSE_SERVICE_URL`, `LICENSE_SERVICE_SECRET`, `SESSION_SECRET`, `GIT_TOKEN_ENCRYPTION_KEY`, `GITHUB_API_KEY`, `S3_BUCKET`, `S3_REGION`, GitHub webhook secret, admin allowlist; and for sharing, `SHARE_DOMAIN`, `ENABLE_PROJECT_SHARING` (optional, on by default), `GAMES_S3_BUCKET`, `GAMES_S3_REGION`, `GAMES_S3_ACCESS_KEY_ID`, `GAMES_S3_SECRET_ACCESS_KEY`, `GAMES_CLOUDFRONT_DISTRIBUTION_ID` (all five or none; never falling back to `S3_BUCKET` or the `AWS_*` keys).
 - CloudWatch alarms: container restarts, 5xx rate; logs shipped to the error-tracking stack (SPEC §5A).
 
 ## Deploy steps (Phase 2)
@@ -36,7 +39,7 @@
 5. Custom domain + TLS: Lightsail-managed certificate for `codewrx.ai`.
 6. Stripe webhook endpoints registered per env (staging = test mode).
 7. CI flow: PR → typecheck/tests; merge to `main` → deploy staging; tagged release → deploy prod. AWS creds as repo secrets (the CI IAM user).
-8. Play origin: the wildcard domain points at the app, which serves `builds/<shareId>/` from the bucket. A published game is live as soon as its record is written.
+8. Shared games: create the codewrx.games service (`infra/codewrx-games/README.md`), give the App Builder its five `GAMES_*` settings and `SHARE_DOMAIN`, and deploy again. Share appears by itself. Without them the App Builder goes live with Deploy only and `/healthz` says *codewrx.games is not set up*; with some but not all of them it does not start, and its log names what is missing.
 
 ## What production stores
 
@@ -49,32 +52,33 @@
 | Accounts | `auth.users`, `profiles` |
 | Money: credits, purchases, one row of numbers per AI request | `credit_ledger`, `generations`, `credit_packs`, entitlements |
 | That a project or a chat exists: ids, owner, platform, the first build's step numbers, the AI session a bill belongs to | `projects`, `chats` |
-| Published games and the reports about them | `published_games`, `play_reports` |
+| Shared games (their cards and Gallery state) and the reports about them | `published_games`, `play_reports` |
 | GitHub and GitLab tokens, encrypted | `git_tokens` |
 | Paired computers and desktop jobs | `bridge_devices`, `bridge_pairings`, `bridge_jobs` |
 
-**Object storage, one private bucket:**
+**Object storage, the App Builder's private bucket (`S3_BUCKET`):**
 
 | Prefix | What |
 |---|---|
-| `builds/<shareId>/` | The playable build of a published game. Public by design, served by the app |
 | `media/tasks/<projectId>/` | One record per render. Its words are cleared once the browser has the file |
 | `prompt/`, `skills/`, `templates/`, `assets/library/`, `sandbox/`, `pricing/` | The platform's own documents, starters, asset list and prices |
 
+**The codewrx.games bucket (its own account):** `builds/<shareId>/` holds the playable build of each shared game, public by design and served only by CloudFront; `errors/not-found.html` is the page of a game that is gone.
+
 **At Anthropic:** the conversation of a managed AI session, under Anthropic's own retention terms (SPEC §5A).
 
-**Deleting:** a published game's files and record go when its owner removes it, and the files go when staff remove it. A project's rows go when the project is deleted; its published game stays unless the owner takes it offline too. Deleting an account removes all of it except the ledger and the generation numbers, which no longer point at a person.
+**Deleting:** a shared game's files and record go when its owner takes it offline, and the files go when staff remove it or its owner's account is deleted; then CloudFront's copies of that game are cleared. A project's rows go when the project is deleted; its published game stays unless the owner takes it offline too. Deleting an account removes all of it except the ledger and the generation numbers, which no longer point at a person.
 
-**Local development:** with `S3_*` unset the storage layer uses the local filesystem, so no AWS account is needed. Dev AWS keys, when used, live in `.env.local` (gitignored) and point at a separate dev bucket, never staging or prod.
+**Local development:** with `S3_*` unset the storage layer uses the local filesystem, and with the five `GAMES_*` settings unset shared games go to that local folder too, so no AWS account is needed. Dev AWS keys, when used, live in `.env.local` (gitignored) and point at a separate dev bucket, never staging or prod.
 
-## How a game is published
+## How a game is shared
 
-1. The browser runs `npm run build` in the sandbox and sends the built files and the card to `POST /api/published-games`. No source file is sent.
-2. The server checks the account (verified), the size (`BUILD_MAX_MB`, `BUILD_MAX_FILES`; the request's own limit is derived from them), and the checklist. Source maps are dropped. A repository address is checked to be public.
-3. The files go to `builds/<shareId>/` with the right `ContentType`, and `ContentEncoding: gzip` for `.gz` assets. Then the record is written, and the game is live. The upload goes on when the tab is closed (`keepAlive`).
-4. The browser writes the share id into the project's folder, so the next publish updates the same game.
+1. The browser writes the Share window's repository address into the game's `src/config/codewrx.ts`, runs `npm run build` in the sandbox, and sends the built files and the card to `POST /api/published-games`. No source file is sent. With `ENABLE_PROJECT_SHARING` off, or on a live server without the codewrx.games service, the server refuses the build (403) and stores nothing.
+2. The server checks the account (verified), the size (`BUILD_MAX_MB`, `BUILD_MAX_FILES`; the request's own limit is derived from them), and the checklist. Source maps are dropped. A repository address is checked to be public. The card's title and description are written into the stored `index.html` for link previews.
+3. The files go **once** to the codewrx.games bucket, under `builds/<shareId>/`, through `share/game-host.ts` — the only module that knows where games live. Each file is stored ready to serve: its `ContentType`, its `CacheControl` (`cacheControlFor`: hashed files a year, every other file checked again after one second), and for `html`, `js`, `mjs`, `css`, `json`, `webmanifest`, `svg`, `gltf`, `txt` and `wasm` gzip-compressed bytes with `ContentEncoding: gzip`, because CloudFront compresses nothing over 10 MB; a `.gz.` file gets the header and no second compression. A write that fails puts the old files back. Then the record is written, and the game is live at its own address. The upload goes on when the tab is closed (`keepAlive`).
+4. The browser writes the share id into the project's folder, so the next share updates the same game. An update clears no cache; taking a game down deletes its files and clears `/builds/<shareId>/*` from CloudFront (a failure there is reported to monitoring and never fails the takedown).
 
-`@aws-sdk/client-s3` is used **server-side only** (`app/lib/.server/storage`). An AWS key in a client bundle is a critical bug.
+`@aws-sdk/client-s3` and `@aws-sdk/client-cloudfront` (the cache clearing, same version) are used **server-side only** (`app/lib/.server/storage`, `app/lib/.server/share/game-host.ts`). An AWS key in a client bundle is a critical bug.
 
 **Byte integrity:** a build travels as base64 in JSON, made from the real bytes and never from a UTF-8 string. A step that turns content into text corrupts PNG, GLB and WASM files silently.
 
@@ -94,7 +98,7 @@ A remix costs the platform bandwidth and no storage.
   - Local dev is unaffected: `ObjectStore` falls back to the filesystem, so the data simply moved from `.data/prompt` + `.data/skills` to `.data/storage/prompt` + `.data/storage/skills`. The old directories are dead and can be deleted.
 - Deploys restart containers: in-flight generations abort → client retry affordance. Billing survives it: every turn wrote a `running` generations row before spend and the billing sweep settles it from its last checkpoint after the restart (spec/billing.md §"No unbilled usage"). Deploy during low traffic.
 - 🔴 **The app runs under workerd (`wrangler pages dev`), which cancels a request's un-registered work when the client disconnects** (measured 2026-10-02: a settlement `finally` and every fire-and-forget tail stopped with the request — a closed tab billed nothing). Settlement is therefore registered with `waitUntil` (`keepAlive`), and `wrangler.toml` must keep the `enable_request_signal` compatibility flag — without it `request.signal` never fires, so a kept-alive turn runs a closed tab's whole turn to completion.
-- Cost ballpark at beta scale: Lightsail ~$7–15/mo per env + S3/CloudFront cents-to-dollars + Supabase free tier. Verify current AWS pricing before committing budgets.
+- Cost ballpark at beta scale: Lightsail ~$7–15/mo per env + S3 cents-to-dollars + Supabase free tier, plus the codewrx.games account: S3 storage (about $0.023 per GB a month) and CloudFront traffic, either pay as you go (1 TB and 10 million requests free each month, then about $0.085 per GB in the US) or the flat-rate Pro plan ($15 a month; ask AWS whether it accepts a wildcard address). Its budget alert emails before the bill surprises anyone. Verify current AWS pricing before committing budgets.
 - Migration path if outgrown: same image to ECS Fargate + ALB; storage/DB unchanged.
 
 ## Domain migration runbook (rebrand support — SPEC §2.5)

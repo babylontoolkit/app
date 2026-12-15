@@ -108,12 +108,6 @@ export interface Brand {
     favicon: string;
     ogImage: string;
   };
-
-  /** The badge on a shared game that cannot be remixed (§4.8). It opens the app. */
-  playBadgeAttribution: string;
-
-  /** The badge on a shared game that can be remixed, shown instead of the other one. */
-  playBadgeRemixLabel: string;
 }
 
 export const brand: Brand = {
@@ -174,8 +168,6 @@ export const brand: Brand = {
     favicon: '/favicon.ico?v=8',
     ogImage: '/logo-light-styled.png',
   },
-  playBadgeAttribution: 'Made with codewrx.ai',
-  playBadgeRemixLabel: 'Remix with codewrx.ai',
 };
 
 /**

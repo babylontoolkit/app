@@ -1,5 +1,7 @@
 /**
- * The gallery: what the public may see of it, and what staff may do with it (SPEC §4.8, §4.10, §5).
+ * The gallery: what the public may see of it, what a developer sees of their own games, and what staff may do
+ * with it (SPEC §4.8, §4.10, §5). The public list is approved games only, so a private game is never listed for
+ * anyone but its owner.
  *
  * Read from the published games only, never from `projects`: a game has no project on our side.
  *
@@ -10,7 +12,7 @@
 import { keepAlive } from '~/lib/.server/runtime/keep-alive';
 import { SHARE_ID_LENGTH, shareIdFromHost } from '~/lib/share-host';
 import type { GalleryDecision, StaffGame } from '~/types/gallery';
-import type { PublishedGame } from '~/types/published-game';
+import type { GalleryStatus, PublishedGame } from '~/types/published-game';
 import { removeGameByStaff } from './publish';
 import { getPublishedGameStore } from './published-games';
 import { listOpenReports, type PlayReport } from './reports';
@@ -30,6 +32,15 @@ export interface GalleryEntry {
   canRemix: boolean;
 }
 
+/**
+ * One of a developer's own games, for *Your games* in the Gallery (T1 7a). The public entry plus its state, and
+ * nothing else: only its owner ever receives it.
+ */
+export interface OwnGalleryEntry extends GalleryEntry {
+  /** Where it stands in our Gallery. `none` is Private (D17). */
+  galleryStatus: GalleryStatus;
+}
+
 export interface GalleryQuery {
   /** The most games to return. */
   limit: number;
@@ -44,12 +55,35 @@ const MAX_FILTERED_GAMES = 1000;
 function toEntry(game: PublishedGame, context?: unknown): GalleryEntry {
   return {
     shareId: game.shareId,
-    url: shareUrl({ shareId: game.shareId, shareSlug: game.slug }, context),
+    url: shareUrl({ shareId: game.shareId, shareSlug: game.slug, soloLaunch: game.soloLaunch }, context),
     title: game.title,
     description: game.description,
     publishedAt: game.publishedAt,
     canRemix: Boolean(game.repositoryUrl),
   };
+}
+
+/**
+ * The second allow-list, beside {@link toEntry}: the same public fields and the game's state.
+ * @param game - One of the caller's own games.
+ * @param context - The request's context.
+ * @returns The entry for its owner.
+ */
+function toOwnEntry(game: PublishedGame, context?: unknown): OwnGalleryEntry {
+  return { ...toEntry(game, context), galleryStatus: game.galleryStatus };
+}
+
+/**
+ * A developer's own games that are online, newest first, Private ones included (D15). Never call it with an id
+ * the request did not prove: it is how a private game reaches the page, and only its owner may see it listed.
+ * @param userId - The signed-in caller.
+ * @param context - The request's context.
+ * @returns Their games that are still online, staff-removed ones left out.
+ */
+export async function listOwnGames(userId: string, context?: unknown): Promise<OwnGalleryEntry[]> {
+  const owned = await getPublishedGameStore(context).listByOwner(userId);
+
+  return owned.filter((game) => !game.removedAt).map((game) => toOwnEntry(game, context));
 }
 
 /** The approved games that are still online, newest first. */
@@ -71,7 +105,7 @@ const MAX_COUNTED_REPORTS = 1000;
 function toStaffGame(game: PublishedGame, reports: PlayReport[], context?: unknown): StaffGame {
   return {
     shareId: game.shareId,
-    url: shareUrl({ shareId: game.shareId, shareSlug: game.slug }, context),
+    url: shareUrl({ shareId: game.shareId, shareSlug: game.slug, soloLaunch: game.soloLaunch }, context),
     title: game.title,
     description: game.description,
     repositoryUrl: game.repositoryUrl,

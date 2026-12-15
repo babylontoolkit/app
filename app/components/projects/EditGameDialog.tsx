@@ -1,10 +1,15 @@
-/** Edits a published game's card from the dashboard (SPEC §4.8). The build stays as it is. */
+/**
+ * Edits a shared game's card from the dashboard, Public or Private in our Gallery included (SPEC §4.8, D15). The
+ * build stays as it is.
+ */
 import { useState } from 'react';
+import { useStore } from '@nanostores/react';
 import { GameCardFields } from '~/components/share/GameCardFields';
 import { FailureNotice } from '~/components/share/ShareNotices';
 import { changedCard, draftOfGame, type CardDraft } from '~/components/share/game-card-form';
 import { Dialog, DialogButton, DialogDescription, DialogRoot, DialogTitle } from '~/components/ui/Dialog';
 import { PublishedGameError, updatePublishedGame } from '~/lib/share/published-games-client';
+import { sessionStore } from '~/lib/stores/session';
 import type { PublishedGameCard } from '~/types/published-game';
 import { useReturnFocus } from './use-return-focus';
 
@@ -32,6 +37,7 @@ function problemsOf(error: unknown): SaveProblems {
 }
 
 export function EditGameDialog({ game, onSaved, onClose }: EditGameDialogProps) {
+  const { sharingEnabled } = useStore(sessionStore);
   const [draft, setDraft] = useState<CardDraft>(() => draftOfGame(game));
   const [problems, setProblems] = useState<SaveProblems>({});
   const [isSaving, setIsSaving] = useState(false);
@@ -81,9 +87,9 @@ export function EditGameDialog({ game, onSaved, onClose }: EditGameDialogProps) 
         <div className="p-6 flex flex-col gap-4 max-h-[88vh] overflow-y-auto">
           <div>
             <DialogTitle>Edit game details</DialogTitle>
-            <DialogDescription>
-              To put a new version of the game online, open its project and press Share.
-            </DialogDescription>
+            {sharingEnabled && (
+              <DialogDescription>To share a new version, open its project and press Share.</DialogDescription>
+            )}
           </div>
           <GameCardFields
             draft={draft}

@@ -71,6 +71,22 @@ export const SAFE_ERRORS: ReadonlySet<string> = new Set([
    * Desktop Agent and the Unity Bridge dialog both show the sentence verbatim.
    */
   'BridgeRefusedError',
+
+  /*
+   * Buying and plan changes (§4.6). The first says why it is not allowed, the second that the payment
+   * company did not answer. The company's own words never reach the buyer.
+   */
+  'PurchaseRefusedError',
+  'PaymentProviderError',
+
+  /*
+   * The closed beta (`closed-beta-whitelist`, 2026-12-14). The first asks the caller to try again when
+   * the invite list cannot be read; the other two tell an admin which pasted entries were refused or that
+   * the list is full. A refusal of an unlisted email is a `ForbiddenError`, already above.
+   */
+  'WhitelistUnavailableError',
+  'WhitelistEntryError',
+  'WhitelistFullError',
 ]);
 
 export function errorResponse(error: unknown): Response {

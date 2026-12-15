@@ -10,7 +10,10 @@
  * easy to forget — `SUPABASE_*` and `STRIPE_SECRET_KEY`, because leaving those live would send these
  * tests at a real database and a real payment processor.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ACTIVE_SUBSCRIPTION_STATUSES,
   decideSubscriptionAccess,
@@ -26,6 +29,7 @@ import {
 import { checkSubscriptionByEmail } from './subscriber-status';
 import { LOCAL_USER, UnauthorizedError } from '~/lib/.server/supabase/auth';
 import { setLedger } from '~/lib/.server/billing/ledger';
+import { FsPaymentsStore, setPaymentsStore } from '~/lib/.server/payments/store';
 import { RateLimitedError, setUserRateLimitStore } from '~/lib/.server/security/user-rate-limit';
 import { errorResponse } from '~/lib/.server/http';
 
@@ -56,11 +60,22 @@ function requestWithKey(key?: string, extraHeaders: Record<string, string> = {})
   });
 }
 
-beforeEach(() => {
+let temporaryFolder: string;
+
+beforeEach(async () => {
   vi.unstubAllEnvs();
   scrubEnv();
   setLedger(undefined);
   setUserRateLimitStore(undefined);
+
+  // Without this the plan check reads the developer's real `.data/payments`.
+  temporaryFolder = await fs.mkdtemp(path.join(os.tmpdir(), 'unity-subscription-'));
+  setPaymentsStore(new FsPaymentsStore(path.join(temporaryFolder, 'payments')));
+});
+
+afterEach(async () => {
+  setPaymentsStore(undefined);
+  await fs.rm(temporaryFolder, { recursive: true, force: true });
 });
 
 describe('decideSubscriptionAccess', () => {

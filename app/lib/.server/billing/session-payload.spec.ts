@@ -32,6 +32,7 @@ import { invalidateMarketPricesCache, LLM_PRICE_PROVIDERS } from '~/lib/.server/
 import { BAKED_MARKET_PRICES } from '~/lib/.server/billing/baked-market-prices';
 import { DEFAULT_PREMIUM_MODEL } from '~/lib/.server/billing/model-tiers';
 import { DEFAULT_MODEL } from '~/utils/constants';
+import { canGenerate, refreshSession } from '~/lib/stores/session';
 import { loader as meLoader } from '~/routes/api.me';
 
 /*
@@ -166,6 +167,12 @@ const SESSION_ENV = [
   'ENABLE_MAX_EFFORT',
   'STRIPE_SECRET_KEY',
   'STRIPE_PUBLISHABLE_KEY',
+  'STRIPE_WEBHOOK_SECRET',
+  'XSOLLA_MERCHANT_ID',
+  'XSOLLA_PROJECT_ID',
+  'XSOLLA_API_KEY',
+  'XSOLLA_WEBHOOK_SECRET',
+  'CREDIT_EXPIRY_WARNING_DAYS',
   'SUPABASE_URL',
   'SUPABASE_ANON_KEY',
   'SUPABASE_SERVICE_ROLE_KEY',
@@ -211,6 +218,8 @@ interface SessionPayload {
   user?: Record<string, unknown>;
   credits?: {
     balance: number;
+    balanceKnown: boolean;
+    expiryNotice: { credits: number; firstExpiresAt: string; lastExpiresAt: string } | null;
     enforced: boolean;
     purchasable: boolean;
     packs: unknown[];
@@ -251,7 +260,7 @@ function signedIn(balance: number) {
     isAdmin: false,
     isLocal: false,
   });
-  doors.getLedger.mockReturnValue({ balance: vi.fn(async () => balance) });
+  doors.getLedger.mockReturnValue({ balance: vi.fn(async () => balance), listBatches: vi.fn(async () => []) });
 }
 
 beforeEach(() => {
@@ -991,5 +1000,92 @@ describe('the session payload carries no price, no key, and no server-only value
     };
 
     expect(() => assertNothingServerOnly(planted)).toThrow(/standardInputDollars/);
+  });
+});
+
+/* ============================================================ a ledger that cannot be read */
+
+describe('the ledger and the session (accounts-and-payments T13)', () => {
+  const outage = vi.fn(async () => {
+    throw new Error('the database is down');
+  });
+
+  it('a ledger that cannot be read, with starter credits on', async () => {
+    stubSessionEnv({ BILLING_ENFORCED: 'true', GRANTS_ENABLED: 'true', SIGNUP_GRANT_CREDITS: '100' });
+    doors.getLedger.mockReturnValue({ balance: outage, listBatches: outage });
+    doors.ensureSignupGrant.mockRejectedValue(new Error('the database is down'));
+
+    const { status, body, wire } = await callMe();
+
+    expect(doors.ensureSignupGrant).toHaveBeenCalled();
+    expect(status).toBe(200);
+    expect(body.authenticated).toBe(true);
+    expect(body.credits).toMatchObject({ balance: 0, balanceKnown: false, enforced: true, expiryNotice: null });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(wire)),
+    );
+
+    try {
+      const session = await refreshSession();
+
+      expect(session.credits.balanceKnown).toBe(false);
+      expect(canGenerate(session)).toEqual({ allowed: true });
+
+      const emptyAccount = { ...session, credits: { ...session.credits, balanceKnown: true } };
+      expect(canGenerate(emptyAccount).allowed).toBe(false);
+
+      const inDebt = { ...session, credits: { ...session.credits, balanceKnown: true, balance: -250 } };
+      expect(canGenerate(inDebt).reason).toContain('250 credits below zero');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('sends the notice, and loads without it when only the batches cannot be read', async () => {
+    stubSessionEnv();
+
+    const expiresAt = new Date(Date.now() + 3 * 24 * 60 * 60_000).toISOString();
+    const batch = {
+      id: 'b1',
+      source: 'plan',
+      remaining: 700,
+      createdAt: expiresAt,
+      expiresAt,
+      noticeDismissedAt: null,
+    };
+    doors.getLedger.mockReturnValue({ balance: async () => 700, listBatches: async () => [batch] });
+
+    expect((await callMe()).body.credits).toMatchObject({
+      balance: 700,
+      balanceKnown: true,
+      expiryNotice: { credits: 700, firstExpiresAt: expiresAt, lastExpiresAt: expiresAt },
+    });
+
+    doors.getLedger.mockReturnValue({ balance: async () => 700, listBatches: outage });
+    expect((await callMe()).body.credits).toMatchObject({ balance: 700, balanceKnown: true, expiryNotice: null });
+  });
+
+  it('a wrong age setting does not take the session down', async () => {
+    stubSessionEnv({ CREDIT_EXPIRY_WARNING_DAYS: 'two weeks' });
+
+    const { status, body } = await callMe();
+
+    expect(status).toBe(200);
+    expect(body.credits).toMatchObject({ balance: 10_000, balanceKnown: true, expiryNotice: null });
+  });
+
+  it('credits can be bought when either company has all its keys, and not with half of them', async () => {
+    const xsolla = { XSOLLA_MERCHANT_ID: '1', XSOLLA_PROJECT_ID: '2', XSOLLA_API_KEY: 'x', XSOLLA_WEBHOOK_SECRET: 'x' };
+
+    stubSessionEnv({ STRIPE_SECRET_KEY: 'sk_test_fake' });
+    expect((await callMe()).body.credits?.purchasable).toBe(false);
+
+    stubSessionEnv({ STRIPE_SECRET_KEY: 'sk_test_fake', STRIPE_WEBHOOK_SECRET: 'whsec_fake' });
+    expect((await callMe()).body.credits?.purchasable).toBe(true);
+
+    stubSessionEnv(xsolla);
+    expect((await callMe()).body.credits?.purchasable).toBe(true);
   });
 });

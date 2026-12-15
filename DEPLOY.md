@@ -1,6 +1,6 @@
 # DEPLOY.md — Deploying codewrx.ai to AWS
 
-Step-by-step runbook for deploying the Babylon Toolkit Game Builder (bolt.diy fork) to AWS per spec/hosting.md: **Lightsail Container Service** for the Remix app, **S3** for published games and the platform's own documents, **SSM Parameter Store** for secrets. Written for staging first; prod is the same steps with different names. Commands use AWS CLI v2 (`aws configure` with an admin profile for one-time setup; CI uses a scoped IAM user).
+Step-by-step runbook for deploying the Babylon Toolkit Game Builder (bolt.diy fork) to AWS per spec/hosting.md: **Lightsail Container Service** for the Remix app, **S3** for the platform's own documents, **SSM Parameter Store** for secrets. Shared games are not here: they live on **codewrx.games**, a hosting service of its own in a separate AWS account (§1.3, `infra/codewrx-games/README.md`). Written for staging first; prod is the same steps with different names. Commands use AWS CLI v2 (`aws configure` with an admin profile for one-time setup; CI uses a scoped IAM user).
 
 > Verify current AWS pricing/limits before committing budgets — numbers here are ballpark. Region examples use `us-west-2`; pick the region closest to your users and keep everything in it.
 
@@ -15,9 +15,9 @@ Step-by-step runbook for deploying the Babylon Toolkit Game Builder (bolt.diy fo
 - [ ] Docker installed locally (for first manual build) — CI does it thereafter
 - [ ] The fork builds locally: `pnpm install && pnpm run build`
 - [ ] Supabase project created per env (SPEC Appendix A.3) — you'll need URL + keys
-- [ ] Stripe test keys (staging) / live keys (prod, Phase 3)
-- [ ] Domain DNS access for codewrx.ai and codewrx.games (GoDaddy today)
-- [ ] A SECOND registrable domain for published games (SPEC §5 isolation — a different domain entirely, not a subdomain; e.g., register a cheap `*-play` domain)
+- [ ] Payment and email accounts: Stripe and/or Xsolla (test for staging, live for prod) and Resend — step by step in **ACCOUNTS-AND-PAYMENTS-SETUP.md**
+- [ ] Domain DNS access for codewrx.ai, and for codewrx.games (Porkbun) if sharing is to be on
+- [ ] For sharing: the codewrx.games service in its own AWS account (§1.3). A SECOND registrable domain for shared games (SPEC §5 isolation — a different domain entirely, not a subdomain); staging needs one of its own
 
 ---
 
@@ -29,17 +29,17 @@ Projects and chats are **files on the user's computer** (`<their folder>/<projec
 
 | What | Tables |
 |---|---|
-| Accounts, credits, purchases, usage per AI request (model, tokens, cost, time; no text) | `auth.users`, `profiles`, `credit_ledger`, `generations`, entitlements |
+| Accounts, credits, usage per AI request (model, tokens, cost, time; no text) | `auth.users`, `profiles`, `credit_ledger`, `credit_batches`, `generations`, entitlements |
+| Orders, plans, payments and refunds at Stripe or Xsolla (no card data), and the queue of credit emails | `payment_orders`, `payment_subscriptions`, `payments`, `payment_reversals`, `outgoing_emails` |
 | One small record per project and per chat: ids, platform, origin, first-build step numbers, billing. No names, files, messages or repository | `projects`, `chats` |
-| Published games: title, description, optional public repository address, gallery state, size, dates; and the reports about them | `published_games`, `play_reports` |
+| Shared games: title, description, optional public repository address, Gallery state (Private is `none`), size, dates; and the reports about them | `published_games`, `play_reports` |
 | GitHub / GitLab access tokens, encrypted with `GIT_TOKEN_ENCRYPTION_KEY` | `git_tokens` |
 | Desktop agent: paired computers and the list of jobs. A job's output is emptied once the chat has it | `bridge_devices`, `bridge_pairings`, `bridge_jobs` |
 
-**Object storage (one private bucket, `S3_BUCKET`)**
+**Object storage (one private bucket, `S3_BUCKET`). It holds no game:** the playable build of each shared game is in the codewrx.games bucket, in its own AWS account, under `builds/<shareId>/` (§1.3).
 
 | Prefix | What | User content? |
 |---|---|---|
-| `builds/<shareId>/` | The playable build of each published game | Yes, and it is public by design |
 | `media/tasks/<projectId>/` | One record per image, video or audio render. It holds the prompt until the browser confirms the file is saved | Yes, until delivered |
 | `prompt/`, `skills/`, `templates/`, `sandbox/`, `pricing/` | The platform's own documents, starters and price lists | No |
 
@@ -50,8 +50,10 @@ An undelivered prompt or job output older than 30 days is emptied the next time 
 - `S3_SNAPSHOTS_BUCKET` and `S3_PLAY_BUCKET` are not read by the app. Use `S3_BUCKET` and `S3_REGION`. `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` fall back to the `AWS_*` pair.
 - `WORKING_COPY_MAX_MB`, `REMIX_SEED_MAX_MB` and `PUBLISH_BODY_MAX_MB` are gone. Remove them. The publish limit comes from `BUILD_MAX_MB` (150) alone; `GIT_CLONE_MAX_MB` (256) also limits a repository that is checked for remixing.
 - `GITHUB_API_KEY` is also used to read **public** repositories for remixing, for its higher rate limit. A private repository read with it is refused, so the private starters are never handed out.
+- **Sharing (2026-12-14):** `ENABLE_PROJECT_SHARING` is new and on by default (only `false` or `0` turns it off). Games now live in the codewrx.games account, reached only through the five new `GAMES_*` settings (§1.3); `S3_BUCKET` no longer holds `builds/`. Nothing is deployed yet, so there are no games to move.
 - `SERVER_LOG_FILE`: leave it unset in production. The container's own output is the log.
 - Apply every file in `supabase/migrations/` in order. `0034_published_games.sql` moves the games that are already online to their own table and keeps their links. `0035_projects_hold_no_content.sql` then deletes the old project and chat content for good, and nothing can bring it back. Apply it together with the new build, because neither works without the other. It stops before changing anything if a shared game has no record of its own.
+- `0036_credit_batches.sql` (credits that expire) and `0037_payment_records.sql` (orders, plans, payments) must be applied **before** the new server runs: it cannot read a balance without them. Credits that people already hold keep no end date.
 - Web searches made by an older build left their words in the notes of `credit_ledger`. That table cannot be edited (by trigger), so those rows stay. New rows hold the amount and the reason only.
 
 **An environment that ran an older build** still has objects nothing reads: `working/`, `messages/`, `seeds/` and `assets/`. Delete them after the new build is live. Nothing is deployed yet, so a first deploy has nothing to clean.
@@ -75,19 +77,20 @@ Never use account-root keys anywhere.
 aws s3api create-bucket --bucket btk-storage-staging --region us-west-2 \
   --create-bucket-configuration LocationConstraint=us-west-2
 
-# Block ALL public access. Only the app reads this bucket; it serves published games itself.
+# Block ALL public access. Only the app reads this bucket. It holds no game: shared games are on codewrx.games (§1.3).
 aws s3api put-public-access-block --bucket btk-storage-staging \
   --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
 ```
 
-No lifecycle policy. The app deletes a game's files when it is taken offline, removed by staff, or its owner's account is deleted. An expiry rule would take games offline that should still play. The name is free; nothing in the app depends on it.
+No lifecycle policy: the bucket holds the platform's documents, starters and media in transit, and nothing in it should expire on a timer. The name is free; nothing in the app depends on it.
 
-### 1.3 Share domain (isolated from the app)
+### 1.3 Shared games: the codewrx.games service (its own AWS account)
 
-1. The separate share domain is **`codewrx.games`** in production. Give staging a different domain of its own. **Never use a codewrx.ai subdomain** — cookie isolation is the whole point.
-2. Every game has its own address under it (`<name>-<shareId>.<sharedomain>`), so the domain needs wildcard DNS `*.<sharedomain>` → this app, and a wildcard TLS certificate.
-3. Set `SHARE_DOMAIN`. The app reads the host name and serves the build from `builds/<shareId>/`.
-4. CloudFront is optional, for caching later. `spec/hosting.md` has the notes.
+Shared games are served by **codewrx.games**, a hosting service of its own, the way Netlify and Vercel are: a private S3 bucket and a CloudFront distribution for `*.codewrx.games` in **their own AWS account**, with their own bill. The App Builder only sends a finished build there once per Share; no player ever reaches the App Builder, and the App Builder serves no game file (a `*.codewrx.games` request that reaches it gets 404; `codewrx.ai/app/<shareId>` redirects to the game's own address).
+
+1. **Create the service by following `infra/codewrx-games/README.md`.** It makes the account, creates `infra/codewrx-games/template.yaml` in `us-east-1`, adds the certificate's CNAME and the `*` CNAME at Porkbun (the bare domain and `www` stay with the marketing site), uploads `not-found.html`, makes the publisher's key, and chooses the CloudFront price plan. Staging is the same file run again with a domain of its own. **Never use a codewrx.ai subdomain** — cookie isolation is the whole point.
+2. **Give the App Builder its settings** (§1.4): `SHARE_DOMAIN` and the five `GAMES_*` settings — `GAMES_S3_BUCKET`, `GAMES_S3_REGION`, `GAMES_S3_ACCESS_KEY_ID`, `GAMES_S3_SECRET_ACCESS_KEY`, `GAMES_CLOUDFRONT_DISTRIBUTION_ID`. They never fall back to `S3_BUCKET` or the `AWS_*` keys.
+3. **A live server offers Share once all five `GAMES_*` settings are there.** Sharing is on by default (`ENABLE_PROJECT_SHARING`; only `false` or `0` hides Share). With none of the five, the server goes live with Deploy only and `/healthz` says *codewrx.games is not set up*. With some but not all of them, it does not start, and its log names what is missing.
 
 ### 1.4 SSM Parameter Store (secrets, per env)
 
@@ -98,6 +101,20 @@ aws ssm put-parameter --name /btk/staging/SUPABASE_ANON_KEY --type SecureString 
 aws ssm put-parameter --name /btk/staging/SUPABASE_SERVICE_ROLE_KEY --type SecureString --value '...'
 aws ssm put-parameter --name /btk/staging/STRIPE_SECRET_KEY --type SecureString --value 'sk_test_...'
 aws ssm put-parameter --name /btk/staging/STRIPE_WEBHOOK_SECRET --type SecureString --value 'whsec_...'
+# Xsolla is optional. It is off until all four keys are set; Settings → Admin → Payments names the missing ones.
+aws ssm put-parameter --name /btk/staging/XSOLLA_MERCHANT_ID --type String --value '...'
+aws ssm put-parameter --name /btk/staging/XSOLLA_PROJECT_ID --type String --value '...'
+aws ssm put-parameter --name /btk/staging/XSOLLA_API_KEY --type SecureString --value '...'
+aws ssm put-parameter --name /btk/staging/XSOLLA_WEBHOOK_SECRET --type SecureString --value '...'
+aws ssm put-parameter --name /btk/staging/XSOLLA_SANDBOX --type String --value 'true'   # exactly 'false' takes real money
+# The email before credits expire, and how long credits last. All but the key have these values by default.
+aws ssm put-parameter --name /btk/staging/RESEND_API_KEY --type SecureString --value '...'
+aws ssm put-parameter --name /btk/staging/EMAIL_FROM --type String --value 'codewrx.ai <credits@codewrx.ai>'
+aws ssm put-parameter --name /btk/staging/EMAIL_DAILY_LIMIT --type String --value '80'
+aws ssm put-parameter --name /btk/staging/MAX_CREDIT_AGE_DAYS --type String --value '90'
+aws ssm put-parameter --name /btk/staging/MAX_PACK_CREDIT_AGE_DAYS --type String --value '365'
+aws ssm put-parameter --name /btk/staging/CREDIT_AGE_COUNTRY_LIMITS --type String --value 'CA:0,TW:0,JP:180'
+aws ssm put-parameter --name /btk/staging/CREDIT_EXPIRY_WARNING_DAYS --type String --value '14'
 aws ssm put-parameter --name /btk/staging/LICENSE_SERVICE_URL --type String --value 'https://...'
 aws ssm put-parameter --name /btk/staging/LICENSE_SERVICE_SECRET --type SecureString --value '...'
 aws ssm put-parameter --name /btk/staging/SESSION_SECRET --type SecureString --value "$(openssl rand -hex 32)"
@@ -110,7 +127,15 @@ aws ssm put-parameter --name /btk/staging/GITHUB_API_KEY --type SecureString --v
 aws ssm put-parameter --name /btk/staging/S3_BUCKET --type String --value 'btk-storage-staging'
 aws ssm put-parameter --name /btk/staging/S3_REGION --type String --value 'us-west-2'
 aws ssm put-parameter --name /btk/staging/APP_URL --type String --value 'https://staging.codewrx.ai'
-aws ssm put-parameter --name /btk/staging/SHARE_DOMAIN --type String --value '<sharedomain>'   # a staging-only domain, NOT codewrx.games — wildcard *.<sharedomain> must point here
+aws ssm put-parameter --name /btk/staging/SHARE_DOMAIN --type String --value '<sharedomain>'   # a staging-only domain, NOT codewrx.games — its * record points at the staging copy of the codewrx.games service
+# Sharing (§1.3): the codewrx.games service's five settings. All five or none; none = Deploy only.
+aws ssm put-parameter --name /btk/staging/GAMES_S3_BUCKET --type String --value '<BucketName output>'
+aws ssm put-parameter --name /btk/staging/GAMES_S3_REGION --type String --value 'us-east-1'
+aws ssm put-parameter --name /btk/staging/GAMES_S3_ACCESS_KEY_ID --type SecureString --value '<publisher key id>'
+aws ssm put-parameter --name /btk/staging/GAMES_S3_SECRET_ACCESS_KEY --type SecureString --value '<publisher secret>'
+aws ssm put-parameter --name /btk/staging/GAMES_CLOUDFRONT_DISTRIBUTION_ID --type String --value '<DistributionId output>'
+# Optional: Share is on by default. 'false' hides it; games already shared stay online.
+# aws ssm put-parameter --name /btk/staging/ENABLE_PROJECT_SHARING --type String --value 'false'
 
 # Sandbox provider (CodeSandbox). The KEY is a platform secret — server-only, never VITE_-prefixed.
 aws ssm put-parameter --name /btk/staging/CODESANDBOX_API_KEY --type SecureString --value 'csb_...'
@@ -126,7 +151,7 @@ other, which is why they are config and not constants.
 |---|---|---|
 | `CODESANDBOX_API_KEY` | — | **Required to serve the CodeSandbox provider.** Absent = "not configured": the app runs, the workbench reports it, nothing crashes. Mint at https://codesandbox.io/t/api with all five scopes. |
 | `CODESANDBOX_TEMPLATE` | `btk@starter` | The alias each new project forks. ⚠️ **A pin promoted in Settings → Admin → Sandbox template OUTRANKS this** (plan T14) — set it while a pin exists and it is silently ignored. |
-| `CODESANDBOX_VM_TIER` | `Nano` | VM size per project (raised from Pico 2026-07-28: `vite build` peaked at 1,958MB of Pico's 2,053MB). **It also sets the billing rate** — `vmUsdPerHourForTier` derives $/hr from this, so raising it is a margin decision, not just a capacity one (Nano $0.149/hr clears every pack and plan at 2.41× worst case; **Micro would put the Pro and Studio packs and ALL plans under the floor**). An unknown name is handled deliberately differently by the two subsystems: the sandbox PROVISIONS Pico (cheapest — the failure that matters is "silently ran everyone on XLarge") while billing PRICES it at the dearest measured tier (the failure that matters there is under-stating cost, which is invisible). Both are the conservative direction for their own side. |
+| `CODESANDBOX_VM_TIER` | `Nano` | VM size per project (raised from Pico 2026-07-28: `vite build` peaked at 1,958MB of Pico's 2,053MB). **It also sets the billing rate** — `vmUsdPerHourForTier` derives $/hr from this, so raising it is a margin decision, not just a capacity one (Nano $0.149/hr clears every pack and plan at 2.41× worst case; **Micro would put the Pro and Studio plans under the floor**). An unknown name is handled deliberately differently by the two subsystems: the sandbox PROVISIONS Pico (cheapest — the failure that matters is "silently ran everyone on XLarge") while billing PRICES it at the dearest measured tier (the failure that matters there is under-stating cost, which is invisible). Both are the conservative direction for their own side. |
 | `CODESANDBOX_HIBERNATION_SECONDS` | `300` | Idle seconds before the VM sleeps. **The main cost lever.** Must be 1–86400; anything else falls back, because obeying `0` would bill all night. |
 | `CODESANDBOX_HOST_TOKEN_MINUTES` | `60` | Preview-token life. Capped at 24h: the token is a bearer credential riding in an iframe URL, and expiry is its only mitigation — an operator typo (`60000`) would otherwise mint ~41-day tokens silently. |
 | `CODESANDBOX_MAX_CREATES_PER_HOUR` | `20` | Forks one account may start per hour. Bounds a platform-wide provider budget against one runaway loop. |
@@ -254,12 +279,29 @@ Create `deployment-staging.json` (CI renders this template with SSM values):
         "NODE_ENV": "production",
         "APP_URL": "https://staging.codewrx.ai",
         "SHARE_DOMAIN": "<sharedomain>",
+        "GAMES_S3_BUCKET": "<from SSM>",
+        "GAMES_S3_REGION": "us-east-1",
+        "GAMES_S3_ACCESS_KEY_ID": "<from SSM>",
+        "GAMES_S3_SECRET_ACCESS_KEY": "<from SSM>",
+        "GAMES_CLOUDFRONT_DISTRIBUTION_ID": "<from SSM>",
         "ANTHROPIC_API_KEY": "<from SSM>",
         "SUPABASE_URL": "<from SSM>",
         "SUPABASE_ANON_KEY": "<from SSM>",
         "SUPABASE_SERVICE_ROLE_KEY": "<from SSM>",
         "STRIPE_SECRET_KEY": "<from SSM>",
         "STRIPE_WEBHOOK_SECRET": "<from SSM>",
+        "XSOLLA_MERCHANT_ID": "<from SSM>",
+        "XSOLLA_PROJECT_ID": "<from SSM>",
+        "XSOLLA_API_KEY": "<from SSM>",
+        "XSOLLA_WEBHOOK_SECRET": "<from SSM>",
+        "XSOLLA_SANDBOX": "true",
+        "RESEND_API_KEY": "<from SSM>",
+        "EMAIL_FROM": "<from SSM>",
+        "EMAIL_DAILY_LIMIT": "80",
+        "MAX_CREDIT_AGE_DAYS": "90",
+        "MAX_PACK_CREDIT_AGE_DAYS": "365",
+        "CREDIT_AGE_COUNTRY_LIMITS": "CA:0,TW:0,JP:180",
+        "CREDIT_EXPIRY_WARNING_DAYS": "14",
         "LICENSE_SERVICE_URL": "<from SSM>",
         "LICENSE_SERVICE_SECRET": "<from SSM>",
         "SESSION_SECRET": "<from SSM>",
@@ -301,6 +343,12 @@ The service gets a URL like `https://btk-builder-staging.xxxx.us-west-2.cs.amazo
 > and `ready` is true only when every dependency THIS BUILD needs is wired — which is what §9a's
 > credential pass keys on. Reachability lives in the rate windows (`sandbox-rates.ts`,
 > `failure-rate.ts`), where a sustained failure is an alert instead of a restart.
+> `dependencies.payments` is `ok` when at least one of Stripe and Xsolla has all its keys (it replaced `stripe`).
+
+> **Two mistakes stop the server on purpose.** It refuses every request, the health check included, so such a
+> deployment never becomes ACTIVE: a credit age setting it cannot read (the message names the setting and what
+> it accepts), and `PAYMENTS_STAND_IN_URL` in production, which belongs to the tests. The message is in the
+> container's log.
 
 ### 2.4 Custom domain + TLS
 
@@ -333,8 +381,11 @@ DNS: CNAME `staging.codewrx.ai` → the Lightsail service hostname. (Prod: same 
 
 ## 3. Webhooks & external registrations (per env)
 
-- [ ] **Stripe:** Dashboard → Webhooks → add `https://staging.codewrx.ai/api/stripe-webhook` (test mode for staging; the route is `api.stripe-webhook` → `/api/stripe-webhook`, NOT `/api/stripe/webhook`) → copy signing secret into SSM → redeploy.
+- [ ] **Stripe:** add `https://staging.codewrx.ai/api/stripe-webhook` (test mode for staging; NOT `/api/stripe/webhook`) with the events listed in **ACCOUNTS-AND-PAYMENTS-SETUP.md** → copy signing secret into SSM → redeploy.
+- [ ] **Xsolla** (if used): webhook address `https://staging.codewrx.ai/api/xsolla-webhook` → copy its secret key into SSM → redeploy. The secret changes whenever that address changes.
+- [ ] After changing payment keys, look at **Settings → Admin → Payments**: with ALL keys of a company missing its messages are only logged and answered 500, with no alert. Partly set keys do alert.
 - [ ] **Supabase Auth:** set Site URL + redirect URLs to the env domain (and OAuth providers' consoles: Google/GitHub redirect URIs).
+- [ ] **Closed beta (invite list):** keep **"Confirm email" ON** in the platform's Supabase project (Authentication → Providers → Email) — the invite list trusts the email address, and only a confirmed address proves the person owns it. Set `WHITELIST_EMAILS` (SSM) to the owner's email, comma separated, so the first account can be created while the door is closed; those entries are always allowed. `WHITELIST_ENABLED` is only the switch's starting position: unset or `false` = off, any other value = on (`.env.example` ships `true`), and once **Settings → Admin → Closed beta** saves, the panel wins over it. The saved list is one object, `access/whitelist.json`, in the env's object store — no migration. Admins are always allowed. If the list cannot be read, non-admins are refused with a "try again" message; it never opens by accident.
 - [ ] **GitHub doc-sync webhook (Phase 3):** on `codewrxai/agent` and `/skills` repos → `https://.../api/admin/webhooks/github`, secret from SSM, push events only.
 - [x] **CodeSandbox commercial terms — CONFIRMED by owner 2026-07-29.** VM credits are pre-purchased
       and the plan covers embedding VM previews and reselling that VM time to users. (Original gate:
@@ -397,16 +448,17 @@ is a deliberate promotion, not an automatic one.
 - [ ] Error tracking (Sentry-class) DSN in env; verify a test event from staging.
 - [ ] Analytics events flowing from first deploy (SPEC §5A — the funnel history starts now).
 - [ ] Supabase backup schedule verified + one restore drill before Phase 3.
-- [ ] Uptime monitor on `https://staging.app.../healthz` and one published game.
+- [ ] Uptime monitor on `https://staging.app.../healthz` and one shared game.
 
 ---
 
 ## 6. Go-live checklist (prod, Phase 3 gate — SPEC A.6)
 
 - [ ] StackBlitz paid plan active + written terms on file (SPEC §6)
-- [ ] Stripe LIVE keys in SSM `/btk/prod/*`; live webhook registered
+- [ ] Stripe LIVE keys in SSM `/btk/prod/*`, live webhook registered; for Xsolla `XSOLLA_SANDBOX=false`. Settings → Admin → Payments says `Live` for each
 - [ ] ToS/Privacy text approved and `brand.legal` filled in (`/terms` and `/privacy` show "Draft" until `effectiveDate` is set); share-domain isolation verified (cookies from the app domain unreadable on the share domain)
 - [ ] `BILLING_ENFORCED=true` decision made; grants configured
+- [ ] Closed beta decided: `WHITELIST_ENABLED` / `WHITELIST_EMAILS` set in SSM `/btk/prod/*` (or the switch saved in Settings → Admin → Closed beta), and Supabase "Confirm email" ON
 - [ ] Anthropic Console spend caps set for prod key
 - [ ] Prompt + skills seeded in PROD (§4b) — `/healthz` reports `systemPrompt: ok`. The "generate" step below cannot pass without it.
 - [ ] DNS `codewrx.ai` → prod service; 200 from `/healthz`; full smoke: signup → verify → choose a projects folder (Chrome, Edge, Brave or Opera) → new project → generate → share → play on the share domain → take it offline → purchase (live-mode $1 test) → ledger row
@@ -417,4 +469,4 @@ is a deliberate promotion, not an automatic one.
 
 - **Bad deploy:** redeploy the previous image label (`aws lightsail create-container-service-deployment` with the prior `:...app.N` ref) — keep the last known-good label in the CI run log.
 - **Bad prompt/skills version:** admin rollback endpoint (SPEC §4.3) — no redeploy needed.
-- **Domain change (rebrand):** follow the runbook in spec/hosting.md — DNS/cert/env swap + the three tentacles (OAuth redirects, Stripe webhooks, GitHub webhook) + permanent 301.
+- **Domain change (rebrand):** follow the runbook in spec/hosting.md — DNS/cert/env swap + the three tentacles (OAuth redirects, Stripe and Xsolla webhooks, GitHub webhook) + permanent 301.

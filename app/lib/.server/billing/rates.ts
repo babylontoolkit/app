@@ -727,7 +727,6 @@ export interface BillingConfig {
   grantsEnabled: boolean;
 
   stripeSecretKey?: string;
-  stripeWebhookSecret?: string;
   stripePublishableKey?: string;
 }
 
@@ -848,7 +847,6 @@ export function getBillingConfig(context?: unknown): BillingConfig {
     projectCreateCredits: projectCreateCredits(context),
 
     stripeSecretKey: process.env.STRIPE_SECRET_KEY,
-    stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
     stripePublishableKey: process.env.STRIPE_PUBLISHABLE_KEY,
   };
 }

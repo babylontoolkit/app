@@ -1,5 +1,5 @@
 /**
- * The browser's door to published games (SPEC §4.8): the caller's own, and the files of one being remixed.
+ * The browser's door to shared games (SPEC §4.8): the caller's own, and the files of one being remixed.
  * Every call is `/api/published-games`.
  *
  * A request never carries project files: only the finished build, the card, and the id of the game it
@@ -7,11 +7,22 @@
  */
 import { atom } from 'nanostores';
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
-import type { PublishedGameCard, PublishedGamesResponse } from '~/types/published-game';
+import type { GalleryStatus, PublishedGameCard, PublishedGamesResponse } from '~/types/published-game';
 import type { ChecklistFinding } from '~/types/share';
 
 const GAMES_URL = '/api/published-games';
 const NOT_FOUND = 404;
+
+/**
+ * A shared game's state in our Gallery, in the words a user reads (D15, D17): `none` is Private.
+ * The dashboard's cards and *Your games* in the Gallery both use them.
+ */
+export const GALLERY_STATE_LABELS: Record<GalleryStatus, string> = {
+  none: 'Private',
+  pending: 'Waiting for review',
+  approved: 'In the Gallery',
+  rejected: 'Not accepted',
+};
 
 /** Goes up when this tab takes a game offline, wherever it does so, so a list on screen can read again. */
 export const offlineGamesCount = atom(0);
@@ -23,6 +34,8 @@ export interface GameCardFields {
 
   /** `null` removes the address, and with it the Remix button. */
   repositoryUrl?: string | null;
+
+  /** Public (`true`) or Private (`false`) in our Gallery. A new build without it is shared as Private. */
   submitToGallery?: boolean;
 }
 
@@ -66,12 +79,12 @@ async function refusalOf(response: Response, fallback: string): Promise<Publishe
   return new PublishedGameError(body?.message ?? fallback, response.status, body?.field);
 }
 
-/** The caller's own games, newest first, and the largest build that can be published. */
+/** The caller's own games, newest first, and the largest build that can be shared. */
 export async function listPublishedGames(): Promise<PublishedGamesResponse> {
   const response = await send(GAMES_URL);
 
   if (!response.ok) {
-    throw await refusalOf(response, 'Your published games could not be loaded. Please try again.');
+    throw await refusalOf(response, 'Your shared games could not be loaded. Please try again.');
   }
 
   return response.json();
@@ -110,7 +123,7 @@ export type PublishAnswer =
   /** A secret is in the build. A refusal, not a warning (§4.8). */
   | { status: 'blocked'; findings: ChecklistFinding[] }
 
-  /** The user must see these once, then may publish anyway. */
+  /** The user must see these once, then may share anyway. */
   | { status: 'needs-acknowledgement'; findings: ChecklistFinding[] };
 
 /**
@@ -133,7 +146,7 @@ export async function publishGame(request: PublishRequest): Promise<PublishAnswe
     return { status: body.needsAcknowledgement ? 'needs-acknowledgement' : 'blocked', findings: body.findings };
   }
 
-  throw await refusalOf(response, 'Publishing failed. Please try again.');
+  throw await refusalOf(response, 'Sharing failed. Please try again.');
 }
 
 /** Change a game's card without a new build. */

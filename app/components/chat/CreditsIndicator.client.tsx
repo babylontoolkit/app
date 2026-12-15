@@ -1,8 +1,8 @@
 /**
- * Credit balance + upsell (SPEC §4.6, §4.6.1).
+ * Credit balance and recent activity (SPEC §4.6, §4.6.1).
  *
- * The whole surface a credits user gets for "what is this costing me" — a balance, a history, and a
- * way to buy more. Deliberately NOT a model picker, a token counter, or a provider name: the promise
+ * The whole surface a credits user gets for "what is this costing me" — a balance, the plan, a history,
+ * and the way to the billing page, the one place that sells anything. Deliberately NOT a model picker, a token counter, or a provider name: the promise
  * of credits mode is that none of that is your problem (§4.1).
  *
  * Renders nothing at all when there is nothing to say (local dev with billing off), rather than
@@ -10,41 +10,14 @@
  */
 import { useStore } from '@nanostores/react';
 import { useEffect, useState } from 'react';
-import { toast } from 'react-toastify';
+import { formatCredits, formatDay } from '~/components/billing/format-billing';
 import { classNames } from '~/utils/classNames';
-import { sessionStore } from '~/lib/stores/session';
+import { isBlockedByClosedBeta, sessionStore } from '~/lib/stores/session';
+import { CLOSED_BETA_MESSAGE } from '~/lib/auth/closed-beta';
 import { creditsPanelOpenStore } from '~/lib/stores/credits-panel';
+import { describeCreditShortage } from '~/lib/billing/credit-shortage';
 import { compactAge, describeLedgerEntry, formatSavings, type LedgerTone } from '~/lib/billing/ledger-display';
-
-interface MySubscription {
-  planId: string;
-  status: string;
-  cancelAtPeriodEnd: boolean;
-  creditsPerMonth: number;
-}
-
-/** One `/api/credits` history row — the ledger as the server reports it, never recomputed here. */
-interface LedgerHistoryRow {
-  id: string;
-  delta: number;
-  reason: string;
-  balanceAfter: number;
-  note?: string;
-  createdAt: string;
-
-  /** `creation` | `edit` | `repair` | `plan` — what the turn WAS (`generations.status_kind`). */
-  kind?: string;
-
-  /**
-   * What this turn's gateway saved against Anthropic list, as a PERCENTAGE of the full price.
-   * Absent when there is nothing to claim.
-   *
-   * ⚠️ A percentage, not credits, and `0` is a MEANINGFUL value here (a saving that rounds below half
-   * a percent), so this is tested with `=== undefined` and never for truthiness — `entry.savedPercent ?`
-   * would silently drop exactly the rows `formatSavings`' `<1%` branch exists to render.
-   */
-  savedPercent?: number;
-}
+import type { BillingPageData, LedgerHistoryRow, SubscriptionView } from '~/types/billing';
 
 /** The headline savings figure and — inseparably — the scope it covers (`billing/ledger-view.ts`). */
 interface LedgerSavings {
@@ -62,11 +35,57 @@ const TONE_CLASS: Record<LedgerTone, string> = {
   neutral: 'text-bolt-elements-textTertiary',
 };
 
+/** What happens to the plan next, in a few words. `null` when its record holds no date. */
+function describePlanFuture(plan: SubscriptionView): string | null {
+  if (plan.status === 'unpaid' || plan.status === 'paused') {
+    return 'On hold';
+  }
+
+  if (plan.status === 'past_due') {
+    return 'Last payment failed';
+  }
+
+  if (!plan.currentPeriodEnd) {
+    return null;
+  }
+
+  const date = formatDay(plan.currentPeriodEnd);
+
+  // First: at one company a planned change also ends the current plan, and that is not a cancellation.
+  if (plan.nextPlanName) {
+    return `Changes to ${plan.nextPlanName} on ${date}`;
+  }
+
+  return `${plan.cancelAtPeriodEnd ? 'Ends' : 'Renews'} on ${date}`;
+}
+
+/** The plan on one line, or why it is not there. Nothing for someone without a plan. */
+function PlanSummary({ subscription }: Pick<BillingPageData, 'subscription'>) {
+  if (subscription === null) {
+    return null;
+  }
+
+  if (subscription === 'unavailable') {
+    return <p className="text-xs text-bolt-elements-textSecondary mb-2">Your plan could not be loaded.</p>;
+  }
+
+  const future = describePlanFuture(subscription);
+
+  return (
+    <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-xs mb-2">
+      <span className="text-bolt-elements-textPrimary">
+        {subscription.planName}, {formatCredits(subscription.creditsPerMonth)} a month
+      </span>
+      {future && <span className="text-bolt-elements-textSecondary">{future}</span>}
+    </div>
+  );
+}
+
+/** The balance in the header. Pressing it opens the plan, the way to the billing page and recent activity. */
 export function CreditsIndicator() {
   const session = useStore(sessionStore);
-  const [busy, setBusy] = useState(false);
   const open = useStore(creditsPanelOpenStore);
-  const [subscription, setSubscription] = useState<MySubscription | null>(null);
+  const [subscription, setSubscription] = useState<BillingPageData['subscription']>(null);
   const [history, setHistory] = useState<LedgerHistoryRow[] | null>(null);
   const [savings, setSavings] = useState<LedgerSavings | null>(null);
 
@@ -74,9 +93,8 @@ export function CreditsIndicator() {
   useEffect(() => () => creditsPanelOpenStore.set(false), []);
 
   /*
-   * Resolved only when the panel is actually opened. "Am I subscribed?" costs a Stripe API call, so it
-   * is not in the session — paying for it on every page load, for every user, to answer a question
-   * nobody asked, is exactly the kind of tax that never shows up in a profiler as one big number.
+   * Resolved only when the panel is actually opened: the plan and the history are not in the session, and
+   * reading them on every page load, for every user, would answer a question nobody asked.
    */
   useEffect(() => {
     if (!open) {
@@ -84,14 +102,14 @@ export function CreditsIndicator() {
     }
 
     fetch('/api/credits')
-      .then((r) => (r.ok ? r.json() : null))
+      .then((response) => (response.ok ? response.json() : null))
       .then((data) => {
         if (!data) {
           return;
         }
 
         const payload = data as {
-          subscription: MySubscription | null;
+          subscription: BillingPageData['subscription'];
           history?: LedgerHistoryRow[];
           savings?: LedgerSavings;
         };
@@ -132,60 +150,52 @@ export function CreditsIndicator() {
     );
   }
 
-  const { balance, enforced, purchasable, packs, plans } = session.credits;
-  const empty = balance <= 0;
+  const { balance, balanceKnown, enforced, purchasable } = session.credits;
 
-  /** Every payment path is the same shape: ask the server for a Stripe URL, then hand over the browser. */
-  const redirectToStripe = async (endpoint: string, body?: Record<string, string>) => {
-    setBusy(true);
+  /*
+   * Off the invite list (closed-beta-whitelist T4): the server refuses every purchase, so the panel says why instead
+   * of offering one. The way to billing stays, renamed: a plan already paid for must still be cancellable.
+   */
+  const closedBetaBlocked = isBlockedByClosedBeta(session);
 
-    try {
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body ?? {}),
-      });
+  // A balance that could not be read says nothing, so it never counts as "out of credits".
+  const shortage = enforced && balanceKnown && !closedBetaBlocked ? describeCreditShortage(balance) : null;
 
-      const data = (await response.json()) as { url?: string; message?: string };
-
-      if (!response.ok || !data.url) {
-        throw new Error(data.message || 'Could not reach Stripe.');
-      }
-
-      // Stripe Checkout/Portal is a full redirect — cards, Apple/Google Pay and Link come with it.
-      window.location.href = data.url;
-    } catch (error) {
-      toast.error((error as Error).message);
-      setBusy(false);
+  const describeButton = () => {
+    if (!balanceKnown) {
+      return 'Your balance could not be loaded';
     }
+
+    return enforced ? 'Credits remaining' : 'Usage (credits are not enforced on this server)';
   };
 
-  const buy = (packId: string) => redirectToStripe('/api/checkout', { packId });
-  const subscribe = (planId: string) => redirectToStripe('/api/subscribe', { planId });
-  const manage = () => redirectToStripe('/api/billing-portal');
-
+  /*
+   * On a phone the brand's band (`.header-brand::before`, 340 px wide) reaches under this button and hid the
+   * first digits of the balance. The same layer as the brand keeps the number whole. Only on a phone: anywhere
+   * else that layer would lift the button above the dialogs.
+   */
   return (
-    <div className="relative">
+    <div className="relative max-sm:z-[998]">
       <button
         onClick={() => creditsPanelOpenStore.set(!open)}
         className={classNames(
           'flex items-center gap-1.5 px-2 py-1 rounded-md text-xs transition-colors',
           'hover:bg-bolt-elements-item-backgroundActive',
-          empty && enforced
+          shortage
             ? 'text-bolt-elements-icon-error bg-bolt-elements-item-backgroundDanger'
             : 'text-bolt-elements-textSecondary',
         )}
-        title={enforced ? 'Credits remaining' : 'Usage (credits are not enforced on this server)'}
+        title={describeButton()}
       >
         <div className="i-ph:lightning-duotone text-sm" />
-        <span className="font-medium">{balance.toLocaleString()}</span>
+        <span className="font-medium">{balanceKnown ? formatCredits(balance) : '—'}</span>
       </button>
 
       {open && (
         <div className="absolute right-0 top-full mt-1 w-80 z-50 rounded-lg border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 shadow-lg p-3">
           <div className="flex items-baseline justify-between mb-2">
             <span className="text-sm font-medium text-bolt-elements-textPrimary">
-              {balance.toLocaleString()} credits
+              {balanceKnown ? `${formatCredits(balance)} credits` : 'Your balance could not be loaded'}
             </span>
             {!enforced && <span className="text-[10px] text-bolt-elements-textTertiary">not enforced</span>}
           </div>
@@ -218,88 +228,26 @@ export function CreditsIndicator() {
             </p>
           )}
 
-          {empty && enforced && (
-            <p className="text-xs text-bolt-elements-icon-error mb-2">
-              You are out of credits. Add more to keep building.
-            </p>
+          {shortage && <p className="text-xs text-bolt-elements-icon-error mb-2">{shortage}</p>}
+
+          <PlanSummary subscription={subscription} />
+
+          {closedBetaBlocked && <p className="text-xs text-bolt-elements-textSecondary mb-2">{CLOSED_BETA_MESSAGE}</p>}
+
+          {/* Not configured is a describable state, never a crash and never a dead button (§1.3). */}
+          {!purchasable && !closedBetaBlocked && (
+            <p className="text-xs text-bolt-elements-textTertiary mb-2">Purchasing is not configured on this server.</p>
           )}
 
-          {purchasable ? (
-            <div className="flex flex-col gap-1">
-              {/*
-               * A subscriber sees their plan and a way OUT of it — never another subscribe button. Making
-               * cancellation easy to find is not a concession; a plan you cannot see how to leave is the
-               * kind of thing that produces chargebacks instead of churn.
-               */}
-              {subscription ? (
-                <>
-                  <div className="flex items-center justify-between px-2 py-1.5 rounded text-xs bg-bolt-elements-background-depth-3">
-                    <span className="text-bolt-elements-textPrimary">
-                      {subscription.creditsPerMonth.toLocaleString()}/mo
-                    </span>
-                    <span className="text-bolt-elements-textSecondary">
-                      {subscription.cancelAtPeriodEnd ? 'ends this period' : subscription.status}
-                    </span>
-                  </div>
-                  <button
-                    disabled={busy}
-                    onClick={manage}
-                    className="px-2 py-1.5 rounded text-xs text-left
-                      bg-bolt-elements-background-depth-3 hover:bg-bolt-elements-item-backgroundActive
-                      text-bolt-elements-textSecondary disabled:opacity-50"
-                  >
-                    Manage subscription
-                  </button>
-                </>
-              ) : (
-                plans.length > 0 && (
-                  <>
-                    <p className="text-[10px] text-bolt-elements-textTertiary uppercase tracking-wide">Monthly</p>
-                    {plans.map((plan) => (
-                      <button
-                        key={plan.id}
-                        disabled={busy}
-                        onClick={() => subscribe(plan.id)}
-                        className="flex items-center justify-between px-2 py-1.5 rounded text-xs
-                          bg-bolt-elements-background-depth-3 hover:bg-bolt-elements-item-backgroundActive
-                          text-bolt-elements-textPrimary disabled:opacity-50"
-                      >
-                        <span>
-                          {plan.name} — {plan.creditsPerMonth.toLocaleString()}/mo
-                        </span>
-                        <span className="text-bolt-elements-textSecondary">
-                          ${(plan.priceCents / 100).toFixed(0)}/mo
-                        </span>
-                      </button>
-                    ))}
-                  </>
-                )
-              )}
-
-              <p className="text-[10px] text-bolt-elements-textTertiary uppercase tracking-wide mt-1">One-time</p>
-              {packs.map((pack) => (
-                <button
-                  key={pack.id}
-                  disabled={busy}
-                  onClick={() => buy(pack.id)}
-                  className="flex items-center justify-between px-2 py-1.5 rounded text-xs
-                    bg-bolt-elements-background-depth-3 hover:bg-bolt-elements-item-backgroundActive
-                    text-bolt-elements-textPrimary disabled:opacity-50"
-                >
-                  <span>
-                    {pack.name} — {pack.credits.toLocaleString()}
-                  </span>
-                  <span className="text-bolt-elements-textSecondary">${(pack.priceCents / 100).toFixed(0)}</span>
-                </button>
-              ))}
-              <p className="text-[10px] text-bolt-elements-textTertiary mt-1">Credits never expire.</p>
-            </div>
-          ) : (
-            <p className="text-xs text-bolt-elements-textTertiary">
-              {/* Not configured is a describable state, never a crash and never a dead button (§1.3). */}
-              Purchasing is not configured on this server.
-            </p>
-          )}
+          <a
+            href="/settings/credits"
+            className="flex items-center justify-between px-2 py-1.5 rounded text-xs
+              bg-bolt-elements-background-depth-3 hover:bg-bolt-elements-item-backgroundActive
+              text-bolt-elements-textPrimary"
+          >
+            {closedBetaBlocked ? 'Manage billing' : 'Credits and billing'}
+            <span className="i-ph:caret-right text-bolt-elements-textSecondary" />
+          </a>
 
           {/*
            * Recent activity — the ledger, verbatim (SPEC §4.6; `spec/fail-loud.md` rule 5).

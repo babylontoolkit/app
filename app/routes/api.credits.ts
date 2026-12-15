@@ -4,24 +4,22 @@
  * The user can always see exactly where their credits went — that is the payoff of an append-only
  * ledger, and the reason a mutable counter was never an option.
  */
-import { json, type LoaderFunctionArgs } from '@remix-run/cloudflare';
+import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from '@remix-run/cloudflare';
 import { requireUser } from '~/lib/.server/supabase/auth';
 import { getLedger } from '~/lib/.server/billing/ledger';
-import { getGenerationStore } from '~/lib/.server/billing/generations';
-import { buildLedgerView } from '~/lib/.server/billing/ledger-view';
 import { getBillingConfigSafe } from '~/lib/.server/billing/rates';
-import {
-  CREDIT_PACKS,
-  SUBSCRIPTION_PLANS,
-  findActiveSubscription,
-  isStripeConfigured,
-} from '~/lib/.server/billing/stripe';
+import { CREDIT_PACKS, SUBSCRIPTION_PLANS } from '~/lib/.server/billing/catalog';
 import { errorResponse } from '~/lib/.server/http';
+import { readActivity, readSubscriptionView } from '~/lib/.server/payments/billing-page';
+import { badRequest, readBodyFields } from '~/lib/.server/payments/route-helpers';
+import { availableProviders } from '~/lib/.server/payments/settings';
+
+/** Postgres keeps dates finer than a browser does, so a date that went there and back is a little too early. */
+const DATE_ROUNDING_MS = 1;
 
 export async function loader({ request, context }: LoaderFunctionArgs) {
   try {
     const user = await requireUser(request, context);
-    const ledger = getLedger(context);
 
     /*
      * A READ path: the balance and the ledger history are what this route exists for, and neither
@@ -33,45 +31,23 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
     const config = getBillingConfigSafe(context);
 
     /*
-     * The subscription lookup lives HERE, not in `/api/me`, because it is a Stripe API call and `/api/me`
-     * runs on every page load. This route is only hit when someone opens billing — the one moment the
-     * answer is worth a round trip. It NEVER fails the page: an unreachable or unconfigured Stripe means
-     * "no subscription shown", not a broken balance (§1.3 — a missing vendor degrades, never breaks).
+     * The plan comes from OUR record, like on the billing page. An unreadable record is `'unavailable'`, never
+     * `null`: the balance still shows, and nobody with a plan is told that they have none.
      */
-    const [balance, entries, subscription] = await Promise.all([
-      ledger.balance(user.id),
-      ledger.list(user.id, 100),
-      isStripeConfigured(context) ? findActiveSubscription(user.id, context).catch(() => null) : Promise.resolve(null),
+    const [balance, view, subscription] = await Promise.all([
+      getLedger(context).balance(user.id),
+      readActivity(user.id, context),
+      readSubscriptionView(user.id, context),
     ]);
-
-    /*
-     * Decorate the history — what each turn WAS, and what its gateway saved (§4.6).
-     *
-     * Best-effort by construction: `listByIds` returns [] on any failure and `buildLedgerView` renders
-     * every row it cannot decorate exactly as before. The balance and the history are what this route
-     * exists for and neither depends on this lookup succeeding.
-     */
-    const generationIds = entries.map((e) => e.generationId).filter((id): id is string => Boolean(id));
-    const generations = generationIds.length > 0 ? await getGenerationStore(context).listByIds(generationIds) : [];
-    const view = buildLedgerView(entries, generations);
 
     return json({
       balance,
       enforced: config?.enforced ?? true,
-      purchasable: isStripeConfigured(context),
+      purchasable: availableProviders(context).length > 0,
       packs: CREDIT_PACKS.filter((p) => p.isActive),
       plans: SUBSCRIPTION_PLANS.filter((p) => p.isActive),
 
-      // Stripe's status verbatim (active / trialing / past_due / canceled) — we never re-interpret it.
-      subscription: subscription
-        ? {
-            planId: subscription.planId,
-            status: subscription.status,
-            cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
-            creditsPerMonth: subscription.creditsPerMonth,
-          }
-        : null,
-
+      subscription,
       history: view.rows,
 
       /*
@@ -84,6 +60,30 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
        */
       savings: view.savings,
     });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+/** Close the expiry notice (`dismiss-expiry-notice`) for every credit that ends at or before `upTo`. */
+export async function action({ request, context }: ActionFunctionArgs) {
+  try {
+    const user = await requireUser(request, context);
+    const { action: requested, upTo } = await readBodyFields(request);
+
+    if (requested !== 'dismiss-expiry-notice') {
+      return badRequest('Unknown action.');
+    }
+
+    const lastExpiry = typeof upTo === 'string' ? Date.parse(upTo) : NaN;
+
+    if (Number.isNaN(lastExpiry)) {
+      return badRequest('That date is not valid.');
+    }
+
+    await getLedger(context).dismissExpiryNotice(user.id, new Date(lastExpiry + DATE_ROUNDING_MS).toISOString());
+
+    return json({ ok: true });
   } catch (error) {
     return errorResponse(error);
   }

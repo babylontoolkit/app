@@ -138,6 +138,7 @@ describe('provider traits', () => {
       const traits = SANDBOX_PROVIDER_TRAITS[id];
 
       expect(Object.keys(traits).sort()).toEqual([
+        'countsLicensedSessions',
         'needsCrossOriginIsolation',
         'outlivesSession',
         'previewServesSubresources',
@@ -154,20 +155,29 @@ describe('provider traits', () => {
     }
   });
 
-  it.each<[SandboxProviderId, string, boolean, boolean, boolean, boolean]>([
-    // id, workdir, outlivesSession, requiresProject, needsCrossOriginIsolation, previewServesSubresources
-    ['nodepod', '/home/project', false, false, true, true],
-    ['webcontainer', '/home/project', false, false, true, false],
-    ['codesandbox', '/project/workspace', true, true, false, true],
+  it.each<[SandboxProviderId, string, boolean, boolean, boolean, boolean, boolean]>([
+    // id, workdir, outlivesSession, requiresProject, needsCrossOriginIsolation, previewServesSubresources, countsLicensedSessions
+    ['nodepod', '/home/project', false, false, true, true, false],
+    ['webcontainer', '/home/project', false, false, true, false, true],
+    ['codesandbox', '/project/workspace', true, true, false, true, false],
   ])(
     'pins %s exactly',
-    (id, workdir, outlivesSession, requiresProject, needsCrossOriginIsolation, previewServesSubresources) => {
+    (
+      id,
+      workdir,
+      outlivesSession,
+      requiresProject,
+      needsCrossOriginIsolation,
+      previewServesSubresources,
+      countsLicensedSessions,
+    ) => {
       expect(SANDBOX_PROVIDER_TRAITS[id]).toEqual({
         workdir,
         outlivesSession,
         requiresProject,
         needsCrossOriginIsolation,
         previewServesSubresources,
+        countsLicensedSessions,
       });
     },
   );
@@ -201,15 +211,25 @@ describe('provider traits', () => {
   /*
    * The two browser-side runtimes must agree, because the save nudges (§4.5.4b) and the eager-boot
    * path both key off these. If they ever diverge it is a deliberate change, not a typo — and the one
-   * deliberate divergence is `previewServesSubresources`: a WebContainer preview file exists only
-   * behind StackBlitz's service worker, which answers a frame and never an element in the App Builder.
+   * deliberate divergences are `previewServesSubresources` (a WebContainer preview file exists only
+   * behind StackBlitz's service worker, which answers a frame and never an element in the App Builder)
+   * and `countsLicensedSessions` (only WebContainer is licensed per session).
    */
-  it('treats the two browser-side runtimes identically, except where a preview file can be embedded', () => {
-    const { previewServesSubresources: nodepodEmbeds, ...nodepod } = SANDBOX_PROVIDER_TRAITS.nodepod;
-    const { previewServesSubresources: webcontainerEmbeds, ...webcontainer } = SANDBOX_PROVIDER_TRAITS.webcontainer;
+  it('treats the two browser-side runtimes identically, except embedding and licensed sessions', () => {
+    const {
+      previewServesSubresources: nodepodEmbeds,
+      countsLicensedSessions: nodepodCounts,
+      ...nodepod
+    } = SANDBOX_PROVIDER_TRAITS.nodepod;
+    const {
+      previewServesSubresources: webcontainerEmbeds,
+      countsLicensedSessions: webcontainerCounts,
+      ...webcontainer
+    } = SANDBOX_PROVIDER_TRAITS.webcontainer;
 
     expect(nodepod).toEqual(webcontainer);
     expect([nodepodEmbeds, webcontainerEmbeds]).toEqual([true, false]);
+    expect([nodepodCounts, webcontainerCounts]).toEqual([false, true]);
   });
 
   /* A runtime whose files die with the tab cannot also be the project's durable home. */

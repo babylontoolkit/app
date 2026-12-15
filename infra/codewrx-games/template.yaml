@@ -1,0 +1,257 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  codewrx.games - the hosting service for shared games. One private S3 bucket, one CloudFront
+  distribution for *.<GamesDomain>, the user the App Builder sends builds with, and a monthly
+  spending alert. Create it in us-east-1 in the codewrx.games AWS account; README.md has every step.
+
+Parameters:
+  GamesDomain:
+    Type: String
+    Default: codewrx.games
+    Description: >-
+      The domain games are served under. Every game gets its own address, <name>-<shareId>.<GamesDomain>.
+      Use another domain for a staging copy of the service.
+    AllowedPattern: '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$'
+    ConstraintDescription: A lower-case domain name, such as codewrx.games.
+  AlertEmail:
+    Type: String
+    Description: The address the monthly spending alert emails.
+    AllowedPattern: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    ConstraintDescription: An email address.
+  MonthlyBudgetDollars:
+    Type: Number
+    Default: 50
+    MinValue: 1
+    Description: The monthly spending, in US dollars, the alert measures against (emails at 50, 80 and 100 percent).
+
+Rules:
+  NorthVirginiaOnly:
+    Assertions:
+      - Assert: !Equals [!Ref 'AWS::Region', us-east-1]
+        AssertDescription: CloudFront only accepts a certificate made in us-east-1, so create this stack there.
+
+Resources:
+  # The games themselves, under builds/<shareId>/, and the not-found page under errors/.
+  # Nobody reads it directly: only this stack's CloudFront distribution may, through origin access control.
+  GamesBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+          - Id: abort-unfinished-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+
+  # CloudFront, and only this distribution, may read the games and the not-found page.
+  GamesBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref GamesBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: CloudFrontReadsGamesAndErrorPage
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource:
+              - !Sub '${GamesBucket.Arn}/builds/*'
+              - !Sub '${GamesBucket.Arn}/errors/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${GamesDistribution}'
+
+  # The certificate for every game's address. The stack waits here until its CNAME is added at the DNS host.
+  GamesCertificate:
+    Type: AWS::CertificateManager::Certificate
+    Properties:
+      DomainName: !Sub '*.${GamesDomain}'
+      ValidationMethod: DNS
+
+  GamesOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${AWS::StackName}-games-bucket'
+        Description: Lets the games distribution read the private games bucket.
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # Turns a game's address into its files in the bucket. Its rules are the App Builder's own:
+  # shareIdFromHost (app/lib/share-host.ts) and resolvePlayRequest (app/lib/.server/share/serve.ts).
+  # The test .agents/specs/publish-or-deploy-switch/tests/game-address.spec.ts runs this code against them.
+  GameAddressFunction:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub '${AWS::StackName}-game-address'
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Maps <name>-<shareId>.<GamesDomain>/<path> to builds/<shareId>/<file> in the games bucket.
+        Runtime: cloudfront-js-2.0
+      FunctionCode: |
+        /** A share id: the last 12 characters of the first part of the address. */
+        const SHARE_ID_LENGTH = 12;
+        const SHARE_ID_PATTERN = /^[2-9a-hjkmnp-z]{12}$/;
+
+        /** A path that names a file. Every other path is a page of the game, which its index.html answers. */
+        const FILE_PATTERN = /\.[a-z0-9]+$/i;
+
+        /** Turns `arcade-racer-k7m2p9qx4nrt.codewrx.games/…` into the file of that game in the bucket. */
+        function handler(event) {
+          const request = event.request;
+          const gameName = request.headers.host.value.toLowerCase().split('.')[0];
+          const shareId = gameName.slice(-SHARE_ID_LENGTH);
+
+          if (!SHARE_ID_PATTERN.test(shareId) || request.uri.split('/').includes('..')) {
+            return { statusCode: 404, statusDescription: 'Not Found' };
+          }
+
+          const file = FILE_PATTERN.test(request.uri) ? request.uri : '/index.html';
+
+          request.uri = '/builds/' + shareId + file;
+
+          return request;
+        }
+
+  GamesDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: !Sub 'Shared games at *.${GamesDomain}'
+        Enabled: true
+        # Only the wildcard: the bare domain and www stay with the marketing site.
+        Aliases:
+          - !Sub '*.${GamesDomain}'
+        ViewerCertificate:
+          AcmCertificateArn: !Ref GamesCertificate
+          SslSupportMethod: sni-only
+          MinimumProtocolVersion: TLSv1.2_2021
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        Origins:
+          - Id: games-bucket
+            DomainName: !GetAtt GamesBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt GamesOriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+        DefaultCacheBehavior:
+          TargetOriginId: games-bucket
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          # AWS's ready-made policies only (they fit every CloudFront price plan):
+          # Managed-CachingOptimized and Managed-SecurityHeadersPolicy.
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+          ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt GameAddressFunction.FunctionMetadata.FunctionARN
+        # The bucket answers 403 for a file that is not there (CloudFront may not list it), so both mean
+        # "no such game": the not-found page, kept for 10 seconds so a new game shows up quickly.
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 404
+            ResponsePagePath: /errors/not-found.html
+            ErrorCachingMinTTL: 10
+          - ErrorCode: 404
+            ResponseCode: 404
+            ResponsePagePath: /errors/not-found.html
+            ErrorCachingMinTTL: 10
+
+  # The App Builder's only way in: read, write and delete games under builds/, and clear this
+  # distribution's copies after a takedown. Nothing else. Its access key is made by hand (README.md),
+  # so the key never appears in this stack's outputs or events.
+  PublisherUser:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: !Sub '${AWS::StackName}-publisher'
+      Policies:
+        - PolicyName: publish-games
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadWriteDeleteGameFiles
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource: !Sub '${GamesBucket.Arn}/builds/*'
+              - Sid: ListGameFiles
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt GamesBucket.Arn
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - builds/
+                      - builds/*
+              - Sid: ClearGameCache
+                Effect: Allow
+                Action: cloudfront:CreateInvalidation
+                Resource: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${GamesDistribution}'
+
+  # Budgets watch the whole account, which is why the service has an account of its own.
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub '${AWS::StackName}-monthly'
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyBudgetDollars
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 50
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+
+Outputs:
+  BucketName:
+    Description: GAMES_S3_BUCKET for the App Builder, and where not-found.html is uploaded.
+    Value: !Ref GamesBucket
+  DistributionId:
+    Description: GAMES_CLOUDFRONT_DISTRIBUTION_ID for the App Builder.
+    Value: !Ref GamesDistribution
+  DnsTarget:
+    Description: What the * CNAME record at the DNS host points to.
+    Value: !GetAtt GamesDistribution.DomainName
+  PublisherUserName:
+    Description: The user whose access key the App Builder holds (made by hand, see README.md).
+    Value: !Ref PublisherUser

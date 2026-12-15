@@ -12,8 +12,10 @@
  * request carries that build and the card. Nothing else is read from it: a project's files sent along with it
  * are ignored and never stored.
  *
- * `shareId` publishes a new version of a game the caller already owns; without it the build becomes a new game.
- * Publishing needs a VERIFIED user: an unverified account is the free-abuse vector (§5), and a public URL is
+ * `shareId` shares a new version of a game the caller already owns; without it the build becomes a new game.
+ * `submitToGallery` is Public (`true`) or Private (`false`, or absent) in our Gallery (D15).
+ * With `ENABLE_PROJECT_SHARING` off a build is refused with 403 and nothing is stored (D2); checking a repository
+ * still works. Sharing needs a VERIFIED user: an unverified account is the free-abuse vector (§5), and a public URL is
  * the most abusable thing here.
  */
 import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from '@remix-run/cloudflare';
@@ -30,6 +32,7 @@ import {
 } from '~/lib/.server/share/game-routes';
 import {
   GameRemovedError,
+  isSharingEnabled,
   maxBuildBytes,
   maxPublishBodyBytes,
   publishBuild,
@@ -71,7 +74,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
     // Cheap early reject: a request over the ceiling is never parsed into memory.
     if (Number(request.headers.get('content-length') || '0') > maxPublishBodyBytes(context)) {
       return json(
-        { error: true, message: `That build is too large to publish. The limit is ${maxBuildMb(context)} MB.` },
+        { error: true, message: `That build is too large to share. The limit is ${maxBuildMb(context)} MB.` },
         { status: 413 },
       );
     }
@@ -110,7 +113,19 @@ function refuseByChecklist(checklist: ChecklistResult, acknowledged: boolean): R
   return undefined;
 }
 
+/** The refusal while sharing is turned off (D2). Deploying to the user's own hosting is not affected. */
+const SHARING_OFF_MESSAGE =
+  'Sharing on codewrx.games is turned off. You can still deploy your game to your own hosting.';
+
+/**
+ * Store a build as a new game or a new version, after every check. With sharing turned off nothing is read
+ * or stored (D2); a direct call is refused exactly like the button would be.
+ */
 async function publish(user: AuthUser, body: Record<string, unknown>, context: unknown): Promise<Response> {
+  if (!isSharingEnabled(context)) {
+    return json({ error: true, message: SHARING_OFF_MESSAGE, isRetryable: false }, { status: 403 });
+  }
+
   const replaced = typeof body.shareId === 'string' ? await requireOwnedGame(user, body.shareId, context) : undefined;
 
   if (replaced?.removedAt) {
@@ -118,14 +133,14 @@ async function publish(user: AuthUser, body: Record<string, unknown>, context: u
   }
 
   if (!body.dist || typeof body.dist !== 'object') {
-    return json({ error: true, message: 'Publishing needs a built project (dist).' }, { status: 400 });
+    return json({ error: true, message: 'Sharing needs a built project (dist).' }, { status: 400 });
   }
 
   const dist = withoutSourceMaps(body.dist as SerializedFileMap);
 
   if (Object.keys(dist).length === 0) {
     return json(
-      { error: true, message: 'Your build produced no files, so there is nothing to publish.' },
+      { error: true, message: 'Your build produced no files, so there is nothing to share.' },
       { status: 400 },
     );
   }

@@ -14,6 +14,14 @@
  */
 import { atom } from 'nanostores';
 import { DEFAULT_MODEL } from '~/utils/constants';
+import { describeCreditShortage } from '~/lib/billing/credit-shortage';
+import {
+  CLOSED_BETA_MESSAGE,
+  CLOSED_BETA_OFF,
+  normalizeClosedBeta,
+  type ClosedBetaState,
+} from '~/lib/auth/closed-beta';
+import type { ExpiryNotice } from '~/types/billing';
 import type { ImageProviderName } from '~/lib/media/image-capabilities';
 import { DEFAULT_OFFERED_EFFORT_LEVELS, EFFORT_LEVELS, type EffortLevel } from '~/lib/modules/llm/capabilities';
 
@@ -186,8 +194,20 @@ export interface SessionState {
 
   user?: SessionUser;
 
+  /**
+   * The closed beta (closed-beta-whitelist T4) — a rendering hint, never an authority: every door re-checks the
+   * invite list on the server. Off unless the server says otherwise, so an older server changes nothing on screen.
+   */
+  closedBeta: ClosedBetaState;
+
   credits: {
     balance: number;
+
+    /** `false` when the server could not read the balance. `balance` is then 0 and means nothing. */
+    balanceKnown: boolean;
+
+    /** The credits that end soon, or `null` when there is nothing to warn about. */
+    expiryNotice: ExpiryNotice | null;
 
     /** Off = beta mode: usage recorded, nobody blocked (§4.6). Drives "out of credits" vs. a read-out. */
     enforced: boolean;
@@ -232,6 +252,13 @@ export interface SessionState {
    */
   effortLevels: readonly EffortLevel[];
 
+  /**
+   * Whether this server offers Share (D1) — a rendering hint for the toolbar, never an authority: the server
+   * refuses a build by itself when sharing is off. `false` until `/api/me` says otherwise, so a button that
+   * could not work is never drawn.
+   */
+  sharingEnabled: boolean;
+
   pro: {
     /** The master switch. Off (the default) means Pro/BYOK UI does not exist for ANYONE. */
     proFeaturesEnabled: boolean;
@@ -250,8 +277,11 @@ export const EMPTY_SESSION: SessionState = {
   loadFailed: false,
   authenticated: false,
   accountsEnabled: false,
+  closedBeta: CLOSED_BETA_OFF,
   credits: {
     balance: 0,
+    balanceKnown: true,
+    expiryNotice: null,
     enforced: false,
     purchasable: false,
     packs: [],
@@ -267,6 +297,7 @@ export const EMPTY_SESSION: SessionState = {
   media: { provider: null },
   agentEngine: 'legacy',
   effortLevels: DEFAULT_OFFERED_EFFORT_LEVELS,
+  sharingEnabled: false,
   pro: { proFeaturesEnabled: false, byokUnlocked: false, tier: null, status: null, subscriberEmail: null },
 };
 
@@ -308,6 +339,7 @@ export async function refreshSession(): Promise<SessionState> {
       authenticated: Boolean(data.authenticated),
       accountsEnabled: Boolean(data.accountsEnabled),
       user: data.user,
+      closedBeta: normalizeClosedBeta(data.closedBeta),
 
       /*
        * Merge over defaults so a field the server omits (e.g. `modelTiers` on an older deploy) is
@@ -322,6 +354,9 @@ export async function refreshSession(): Promise<SessionState> {
       media: data.media ?? EMPTY_SESSION.media,
       agentEngine: data.agentEngine === 'managed' ? 'managed' : 'legacy',
       effortLevels: normalizeEffortLevels(data.effortLevels),
+
+      // `=== true`: an answer without the field (an older server) reads as off.
+      sharingEnabled: data.sharingEnabled === true,
       pro: data.pro ?? EMPTY_SESSION.pro,
     };
 
@@ -351,7 +386,18 @@ export function applySettlement(balanceAfter: number | null) {
   }
 
   const current = sessionStore.get();
-  sessionStore.set({ ...current, credits: { ...current.credits, balance: balanceAfter } });
+  sessionStore.set({ ...current, credits: { ...current.credits, balance: balanceAfter, balanceKnown: true } });
+}
+
+/**
+ * Is this signed-in user kept out by the closed beta? Only when the server said the beta is on AND this account is
+ * not on the invite list; a signed-out visitor is asked to sign in first, which is a different sentence.
+ *
+ * @param session - The session to read.
+ * @returns `true` when building and buying must be refused with `CLOSED_BETA_MESSAGE`.
+ */
+export function isBlockedByClosedBeta(session: SessionState): boolean {
+  return session.authenticated && session.closedBeta.enabled && !session.closedBeta.allowed;
 }
 
 /** Can this user start a generation right now? Mirrors the server gate — but never replaces it. */
@@ -360,8 +406,13 @@ export function canGenerate(session: SessionState): { allowed: boolean; reason?:
     return { allowed: false, reason: 'Sign in to start building.' };
   }
 
+  // Before the email check: confirming an address the beta refuses anyway would only send them round again.
+  if (isBlockedByClosedBeta(session)) {
+    return { allowed: false, reason: CLOSED_BETA_MESSAGE };
+  }
+
   if (session.authenticated && !session.user?.emailVerified) {
-    return { allowed: false, reason: 'Verify your email to start building. Check your inbox.' };
+    return { allowed: false, reason: 'Confirm your email to start building. Check your inbox.' };
   }
 
   // BYOK users pay with their own key, so a zero platform balance is irrelevant to them.
@@ -369,11 +420,14 @@ export function canGenerate(session: SessionState): { allowed: boolean; reason?:
     return { allowed: true };
   }
 
-  if (session.credits.enforced && session.credits.balance <= 0) {
-    return { allowed: false, reason: 'You are out of credits. Add more to keep building.' };
+  // Nobody is stopped over a balance that could not be read: the server decides.
+  if (!session.credits.enforced || !session.credits.balanceKnown) {
+    return { allowed: true };
   }
 
-  return { allowed: true };
+  const shortage = describeCreditShortage(session.credits.balance);
+
+  return shortage ? { allowed: false, reason: shortage } : { allowed: true };
 }
 
 /**

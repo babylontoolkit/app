@@ -6,6 +6,10 @@ import { renderHeadToString } from 'remix-island';
 import { Head } from './root';
 import { themeStore } from '~/lib/stores/theme';
 import { assertNotLocalInProduction } from '~/lib/.server/supabase/auth';
+import { readCreditAgeSettings } from '~/lib/.server/billing/credit-age';
+import { readStandInUrl } from '~/lib/.server/payments/settings';
+import { assertGameHostSettings } from '~/lib/.server/share/game-host';
+import { assertShareDomainSeparate } from '~/lib/.server/share/serve';
 import { installServerLogFile } from '~/lib/.server/server-log';
 import { resolveSandboxProviderId, SANDBOX_PROVIDER_TRAITS } from '~/lib/common/sandbox-runtime';
 
@@ -23,6 +27,23 @@ import { resolveSandboxProviderId, SANDBOX_PROVIDER_TRAITS } from '~/lib/common/
  * start is the only version of this check that actually holds.
  */
 assertNotLocalInProduction();
+
+/**
+ * Throws when a setting is wrong, so a mistake stops the start instead of surfacing at the first purchase or share.
+ *
+ * It runs here for development. The production bundle cannot see any setting while it loads (its `process`
+ * is a browser shim), so `functions/[[path]].ts` calls it again with the settings the server was given.
+ */
+export function assertServerSettings(context?: unknown): void {
+  readCreditAgeSettings(context);
+  readStandInUrl(context);
+
+  // codewrx.games: all five settings or none (D8), and never a share domain that overlaps the app's (§5).
+  assertGameHostSettings(context);
+  assertShareDomainSeparate(context);
+}
+
+assertServerSettings();
 
 /* Server log lines also go to `.data/logs/server.log` in dev, so a failed build leaves its reason behind. */
 installServerLogFile();

@@ -1,5 +1,6 @@
 import { json, type MetaFunction } from '@remix-run/cloudflare';
 import { ClientOnly } from 'remix-utils/client-only';
+import { AuthProblemNotice } from '~/components/auth/AuthProblemNotice.client';
 import { BaseChat } from '~/components/chat/BaseChat';
 import { Chat } from '~/components/chat/Chat.client';
 import { Header } from '~/components/header/Header';
@@ -24,6 +25,7 @@ export default function Index() {
     <div className="flex flex-col h-full w-full bg-bolt-elements-background-depth-1">
       <BackgroundRays />
       <Header />
+      <ClientOnly>{() => <AuthProblemNotice />}</ClientOnly>
       {/*
        * Saving (§4.5.4b): the nudges, the unload warning, and the divergence choice. Mounted here
        * rather than inside the chat because `chat.$id` reuses this route, so one mount covers both a

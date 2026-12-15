@@ -25,16 +25,19 @@ const auth = vi.hoisted(() => ({ signedIn: true }));
 vi.mock('~/lib/.server/supabase/auth', async (importOriginal) => {
   const actual = await importOriginal<typeof import('~/lib/.server/supabase/auth')>();
 
-  return {
-    ...actual,
-    requireVerifiedUser: async () => {
-      if (!auth.signedIn) {
-        throw new actual.UnauthorizedError('Sign in to continue.');
-      }
+  const signedInUser = async () => {
+    if (!auth.signedIn) {
+      throw new actual.UnauthorizedError('Sign in to continue.');
+    }
 
-      return { id: 'user-a', email: 'a@example.com', emailVerified: true, isAdmin: false };
-    },
+    return { id: 'user-a', email: 'a@example.com', emailVerified: true, isAdmin: false };
   };
+
+  /*
+   * The interrupt and status routes use `requireVerifiedAccount` since the closed beta (closed-beta-whitelist T2:
+   * a running build stays stoppable for someone taken off the invite list), so both names are mocked.
+   */
+  return { ...actual, requireVerifiedUser: signedInUser, requireVerifiedAccount: signedInUser };
 });
 
 const MINE = 'prj_mine';

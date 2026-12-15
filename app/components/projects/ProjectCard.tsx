@@ -70,7 +70,7 @@ export function ProjectCard({ project, parentFolderName, templateTitle, busy, ..
           <PlatformBadge platform={data.platform} />
           {data.publishedShareId && (
             <span className={classNames(CHIP, 'bg-green-500/10 text-green-600 dark:text-green-500')}>
-              <span className="i-ph:globe-simple" aria-hidden="true" /> Published
+              <span className="i-ph:globe-simple" aria-hidden="true" /> Shared
             </span>
           )}
           {data.gitLink && <RepositoryBadge link={data.gitLink} />}

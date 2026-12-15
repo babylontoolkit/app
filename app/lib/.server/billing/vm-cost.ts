@@ -30,7 +30,7 @@
  */
 import { envNumber } from '~/lib/.server/env';
 import { DEFAULT_SANDBOX_VM_TIER, SANDBOX_VM_TIERS, sandboxVmTier } from '~/lib/.server/sandbox/config';
-import { CREDIT_PACKS, MIN_PACK_MARGIN, packMargin, type CreditPack } from './stripe';
+import { CREDIT_PACKS, MIN_PACK_MARGIN, packMargin, type CreditPack } from './catalog';
 
 /**
  * MEASURED list price per tier, $/hour.

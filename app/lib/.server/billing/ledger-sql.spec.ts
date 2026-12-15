@@ -114,6 +114,9 @@ beforeAll(async () => {
 beforeEach(async () => {
   // The ledger is append-only BY TRIGGER, so a plain delete is refused. Disable it for the reset only.
   await db.exec(`
+    delete from public.outgoing_emails;
+    delete from public.credit_batch_uses;
+    delete from public.credit_batches;
     alter table public.credit_ledger disable trigger user;
     delete from public.credit_ledger;
     alter table public.credit_ledger enable trigger user;

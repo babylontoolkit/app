@@ -1,5 +1,5 @@
 /**
- * "Published games" on the dashboard (SPEC §4.8).
+ * "Shared games" on the dashboard (SPEC §4.8).
  *
  * These live on the server, not in the projects folder, so the section asks the server and nothing else. It
  * shows while the folder is closed and in browsers that cannot build (Safari, phones), and it is the only place
@@ -41,7 +41,7 @@ async function readGames(): Promise<PublishedGamesState> {
 
     return hasNoAccess
       ? { games: [] }
-      : { error: error instanceof Error ? error.message : 'Your published games could not be loaded.' };
+      : { error: error instanceof Error ? error.message : 'Your shared games could not be loaded.' };
   }
 }
 
@@ -139,7 +139,7 @@ export function PublishedGames() {
   return (
     <section className="w-full max-w-6xl mx-auto px-6 pb-10" aria-labelledby={HEADING_ID}>
       <h2 id={HEADING_ID} tabIndex={-1} className="text-xl font-semibold text-bolt-elements-textPrimary outline-none">
-        Published games
+        Shared games
       </h2>
       {error && (
         <p className="mt-2 text-sm text-bolt-elements-textSecondary" role="alert">
@@ -156,7 +156,8 @@ export function PublishedGames() {
       {games && (
         <>
           <p className="mt-1 text-bolt-elements-textSecondary">
-            Online for anyone with the link, whether or not the project is on this computer.
+            Playable by anyone with the link, whether or not the project is on this computer. Each one is in our
+            Gallery, as Public or Private.
           </p>
           <ul className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
             {games.map((game) => (

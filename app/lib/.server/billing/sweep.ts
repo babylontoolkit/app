@@ -13,7 +13,9 @@
  *       7 days) with no turn in flight here → a cursor settlement (`agent-managed/sweep.ts`), plus every
  *       orphan a failed delete left behind (D4);
  *   (c) every pending-debit intent (D6) on a chat or orphan cursor — a charge whose cursor advanced and whose
- *       debit never landed — debited once (`settlePendingDebits`).
+ *       debit never landed — debited once (`settlePendingDebits`);
+ *   (d) plans a missed payment message left behind (`payments/maintenance.ts`);
+ *   (e) credits whose date has passed, and the email before it happens (`credit-expiry.ts`).
  *
  * Started lazily at the first request (`ensureBillingSweep`, from the same doorways as the cache warmer and
  * from `/api/me`), then every `BILLING_SWEEP_INTERVAL_MS` (default 10 min). Every run goes through
@@ -41,8 +43,10 @@ import {
 } from '~/lib/.server/agent-managed/sweep';
 import { getChatIndex } from '~/lib/.server/projects/chat-index';
 import { envNumber } from '~/lib/.server/env';
+import { maintainSubscriptions, type MaintenanceReport } from '~/lib/.server/payments/maintenance';
 import { keepAlive } from '~/lib/.server/runtime/keep-alive';
 import { createScopedLogger } from '~/utils/logger';
+import { runCreditExpiryJob, type ExpiryJobReport } from './credit-expiry';
 import { getGenerationStore } from './generations';
 import { isGenerationInFlight } from './in-flight';
 import { settleInterruptedGeneration } from './running-generation';
@@ -60,6 +64,8 @@ export interface SweepReport {
   managed: ManagedSweepReport | null;
   orphans: ManagedSweepReport | null;
   pendingDebits: number;
+  maintenance: MaintenanceReport | null;
+  creditExpiry: ExpiryJobReport | null;
   ms: number;
 }
 
@@ -74,6 +80,8 @@ function emptyReport(): SweepReport {
     managed: null,
     orphans: null,
     pendingDebits: 0,
+    maintenance: null,
+    creditExpiry: null,
     ms: 0,
   };
 }
@@ -255,6 +263,18 @@ async function sweepOnce(context: unknown, options: { now?: number; client?: Ant
     report.pendingDebits = await sweepPendingDebitIntents(context);
   } catch (error) {
     logger.error(`Could not sweep pending debit intents: ${(error as Error)?.message}`);
+  }
+
+  try {
+    report.maintenance = await maintainSubscriptions(context, now);
+  } catch (error) {
+    logger.error(`Could not put the plans right: ${(error as Error)?.message}`);
+  }
+
+  try {
+    report.creditExpiry = await runCreditExpiryJob(context, now);
+  } catch (error) {
+    logger.error(`Could not expire credits: ${(error as Error)?.message}`);
   }
 
   report.ms = Date.now() - startedAt;

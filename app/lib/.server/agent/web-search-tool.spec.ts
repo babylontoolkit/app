@@ -20,7 +20,16 @@ vi.mock('~/lib/.server/net/web-search', async (orig) => ({
 
 vi.mock('~/lib/.server/monitoring', () => ({ getMonitor: () => ({ alert }) }));
 
-vi.mock('~/lib/.server/billing/ledger', () => ({ getLedger: () => ({ append }) }));
+/* Every append answers the row it wrote, as the real ledger does: a refund names the debit by its id. */
+vi.mock('~/lib/.server/billing/ledger', () => ({
+  getLedger: () => ({
+    append: async (entry: { reason: string }) => {
+      await append(entry);
+
+      return { ...entry, id: `row_${entry.reason}` };
+    },
+  }),
+}));
 
 vi.mock('~/lib/.server/billing/market-price-store', () => ({
   ensureMarketPrices: async () => undefined,
@@ -153,7 +162,7 @@ describe('web_search tool — billing', () => {
 
     expect(append).toHaveBeenCalledTimes(2);
     expect(append.mock.calls[0][0]).toMatchObject({ delta: -10, reason: 'search' });
-    expect(append.mock.calls[1][0]).toMatchObject({ delta: 10, reason: 'refund' });
+    expect(append.mock.calls[1][0]).toMatchObject({ delta: 10, reason: 'refund', refundOf: 'row_search' });
   });
 
   /* The ledger cannot be edited, so a search the user typed would stay in it for ever. */

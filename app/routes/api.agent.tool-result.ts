@@ -15,7 +15,7 @@
  * with 200: it is not an error, just a no-op.
  */
 import { json, type ActionFunctionArgs } from '@remix-run/cloudflare';
-import { requireVerifiedUser } from '~/lib/.server/supabase/auth';
+import { requireVerifiedAccount } from '~/lib/.server/supabase/auth';
 import { deliverClientToolResult } from '~/lib/.server/agent/mcp-relay';
 import { errorResponse } from '~/lib/.server/http';
 
@@ -25,7 +25,11 @@ export async function action({ request, context }: ActionFunctionArgs) {
       return json({ error: true, message: 'Method not allowed.' }, { status: 405 });
     }
 
-    const user = await requireVerifiedUser(request, context);
+    /*
+     * `requireVerifiedAccount`, not the invite-list check: a build already running for someone taken off the
+     * closed-beta list must still receive its tool results and finish (closed-beta-whitelist decision 6).
+     */
+    const user = await requireVerifiedAccount(request, context);
     const body = await request.json<{ generationId?: string; toolCallId?: string; result?: unknown; error?: string }>();
 
     if (!body.generationId || !body.toolCallId) {

@@ -16,7 +16,10 @@ const mocks = vi.hoisted(() => ({
   rememberProjectGame: vi.fn<() => Promise<void>>(),
 }));
 
-vi.mock('./useShareGame', () => ({ useShareGame: () => ({ isPublishing: false, publish: mocks.publish }) }));
+vi.mock('./useShareGame', () => ({
+  useShareGame: () => ({ isPublishing: false, publish: mocks.publish }),
+  readProjectRemixRepository: () => undefined,
+}));
 vi.mock('./project-game', () => ({
   loadProjectGame: mocks.loadProjectGame,
   rememberProjectGame: mocks.rememberProjectGame,
@@ -54,7 +57,7 @@ async function publish(outcome: ShareOutcome): Promise<void> {
   mocks.publish.mockResolvedValue(outcome);
   render(<ShareDialog projectId="project-1" isOpen onClose={vi.fn()} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Share' }));
-  await screen.findByText('Your game is online');
+  await screen.findByText('Your game is shared');
 }
 
 it('says the folder could not be written, and keeps saying it until saving again works', async () => {
@@ -74,7 +77,7 @@ it('says the folder could not be written, and keeps saying it until saving again
   expect(mocks.rememberProjectGame).toHaveBeenLastCalledWith('project-1', 'kart');
 
   // Still online: the panel was about the folder, never about the game.
-  expect(screen.getByText('Your game is online')).toBeTruthy();
+  expect(screen.getByText('Your game is shared')).toBeTruthy();
 });
 
 it('shows no panel when the folder was written', async () => {

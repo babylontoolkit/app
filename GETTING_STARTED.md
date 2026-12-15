@@ -180,7 +180,8 @@ previously-degraded path now completes:
 | `ANTHROPIC_API_KEY` | Credits-mode generation |
 | Supabase `SUPABASE_*` | Hosted auth/persistence |
 | AWS `S3_*` + IAM | Snapshots/builds on S3 (was local-fs) |
-| `STRIPE_*` (test → live) | Credit purchases |
+| `STRIPE_*`, `XSOLLA_*` (test → live) | Selling monthly plans and extra credits. Credits expire after 90 and 365 days; see `ACCOUNTS-AND-PAYMENTS-SETUP.md` |
+| `RESEND_API_KEY`, `EMAIL_FROM` | The email 14 days before credits expire |
 | License service live | Real Pro entitlements (set `PRO_FEATURES_ENABLED=true` when you want to offer Pro at all) |
 | StackBlitz plan | LEGAL to serve external users (§6) |
 

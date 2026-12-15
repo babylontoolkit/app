@@ -23,8 +23,11 @@ import {
 } from '~/lib/common/sandbox-runtime';
 import { getPlatformConfig, hasPlatformKey } from '~/lib/.server/agent/config';
 import { isSupabaseConfigured } from '~/lib/.server/supabase/client';
-import { isStripeConfigured } from '~/lib/.server/billing/stripe';
+import { availableProviders } from '~/lib/.server/payments/settings';
 import { isSandboxConfigured } from '~/lib/.server/sandbox/config';
+import { GAME_HOST_NOT_SET_UP, isGameHostConfigured } from '~/lib/.server/share/game-host';
+import { isSharingEnabled } from '~/lib/.server/share/publish';
+import { isProductionServer } from '~/lib/.server/platform-urls';
 import { isPlayServableInProduction, resolvePlayOrigin } from '~/lib/.server/share/serve';
 import { isMonitoringConfigured } from './index';
 import { getActivePrompt } from '~/lib/.server/prompt/active';
@@ -47,6 +50,12 @@ export interface HealthReport {
    * ignores this; the credential-pass verification (§9a) keys on it to confirm "all green in prod".
    */
   ready: boolean;
+
+  /**
+   * Services this server deliberately runs without, named for the operator. Not faults: they do not affect
+   * `ready`. Today only `codewrx.games is not set up`, on a live server that shares no games yet (D1, D8).
+   */
+  notices: string[];
 
   /**
    * The workspace runtime this image was built for (`VITE_SANDBOX_PROVIDER`, resolved through the same
@@ -103,15 +112,18 @@ export async function buildHealthReport(context: unknown): Promise<HealthReport>
      */
     platformKey: hasPlatformKey(platform) ? 'ok' : 'degraded',
     supabase: isSupabaseConfigured(context) ? 'ok' : 'degraded',
-    stripe: isStripeConfigured(context) ? 'ok' : 'degraded',
+
+    // One payment company is enough to sell, so the other one being off is not a fault.
+    payments: availableProviders(context).length > 0 ? 'ok' : 'degraded',
 
     /*
      * The play origin must be a SEPARATE registrable domain in production so shared game HTML can never
      * touch app cookies (§5). Reported here so the §9a check can confirm it — an overlap is the
-     * one "degraded" that is a genuine security concern in prod, which `share/serve.ts` enforces at the
-     * serve path.
+     * one "degraded" that is a genuine security concern in prod, which `share/serve.ts` enforces at server
+     * start (`assertShareDomainSeparate`). With sharing off — by the switch, or on a live server without the
+     * codewrx.games service — no game is shared, so a missing share domain is not a fault.
      */
-    playOrigin: isShareDomainReady(context) ? 'ok' : 'degraded',
+    playOrigin: !isSharingEnabled(context) || isShareDomainReady(context) ? 'ok' : 'degraded',
 
     monitoringErrors: isMonitoringConfigured(context).errors ? 'ok' : 'degraded',
     monitoringAnalytics: isMonitoringConfigured(context).analytics ? 'ok' : 'degraded',
@@ -139,6 +151,7 @@ export async function buildHealthReport(context: unknown): Promise<HealthReport>
     timestamp: new Date().toISOString(),
     dependencies,
     ready: Object.values(dependencies).every((d) => d === 'ok'),
+    notices: serviceNotices(context),
     sandbox: { provider: resolveSandboxProviderId(import.meta.env?.VITE_SANDBOX_PROVIDER) },
   };
 }
@@ -171,6 +184,14 @@ function usesCodeSandbox(): boolean {
   return (
     import.meta.env?.VITE_SANDBOX_PROVIDER === 'codesandbox' || process.env.VITE_SANDBOX_PROVIDER === 'codesandbox'
   );
+}
+
+/**
+ * What this server runs without on purpose. A live server with none of the codewrx.games settings starts with
+ * Deploy only, and the operator should be able to see why Share is missing.
+ */
+function serviceNotices(context: unknown): string[] {
+  return isProductionServer(context) && !isGameHostConfigured(context) ? [GAME_HOST_NOT_SET_UP] : [];
 }
 
 /**

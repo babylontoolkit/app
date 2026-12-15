@@ -8,7 +8,7 @@
 
 ## Invariants (unit-test all of these)
 
-1. Ledger is append-only. Balance derived: latest `balance_after` per user. Single bucket; credits never expire.
+1. Ledger is append-only. Balance derived: latest `balance_after` per user. Single balance; credits expire per batch (migration 0036).
 2. Pro Tools entitlement = **BYOK unlock**, not credit grants. BYOK generations charge zero credits and are honored only while the server verifies an active entitlement (per generation).
 3. Debit path: platform-key generations debit credits; BYOK generations do not (still recorded).
 4. Signup grant: at email **verification**, once ever — partial unique index `(user_id) WHERE reason='grant'`.
@@ -74,11 +74,12 @@ it is no longer folded in *invisibly*:
   **`billing.spec.ts` and `subscriptions.spec.ts` assert every active pack AND PLAN still clears
   `MIN_PACK_MARGIN` after it** — plans are a second, independently editable price array, which is why
   they need the second floor too (a repriced plan can clear the LLM floor and fail this one). The same
-  floor discipline that caught the packs shipping at 0.84×. Measured today at the Nano default:
-  **2.67× / 2.53× / 2.41×** (Starter / Pro / Studio), i.e. ~63% / 61% / 58% GM, which is exactly
-  CREDITS.md's ~58–63% band (Pico's 3.21× / 3.04× / 2.89× is graded too, as its own case). The specs
-  also assert the **CEILING**: at Micro ($0.298/hr) the Pro and Studio packs and every plan fall under
-  `MIN_PACK_MARGIN` — so Nano is the last tier the current prices support.
+  floor discipline that caught the packs shipping at 0.84×. Measured today at the Nano default, the
+  **plans** earn **2.67× / 2.53× / 2.41×** (Starter / Pro / Studio), i.e. ~63% / 61% / 58% GM, which is
+  exactly CREDITS.md's ~58–63% band, and the **packs**, 20% dearer per credit, earn
+  **3.21× / 3.04× / 2.89×**. The specs also assert the **CEILING**: at Micro ($0.298/hr) no pack falls
+  under `MIN_PACK_MARGIN` any more, only plans: Pro (1.90×) and Studio (1.81×), with Starter at 2.01×.
+  So Nano is the last tier the current prices support.
 - ⚠️ **Never restore a failing floor by lowering a cost input or raising `CREDIT_MARGIN` to cover it.**
   Same rule as `rates.ts`: these are the numbers we PAY. A failing floor means the pack price or the
   estimate is wrong, and both of those are answers.
@@ -223,12 +224,14 @@ next settlement that has real usage. A Stop, a budget pause, a detach, a turn th
 
 session → verified? → active Pro entitlement + BYOK enabled? use user's key, skip credit check : balance ≥ conservative estimate (config heuristic, e.g. p90 recent cost for the model)? → else 402-style friendly block with upsell (buy credits / go Pro for BYOK).
 
-## Stripe
+## Payments: Stripe and Xsolla
 
-- Checkout Session created server-side: `client_reference_id=user_id`, metadata `{user_id, pack_id}`; store/reuse `stripe_customer_id` on profile.
-- Webhooks (verified signature, idempotent on `payment_ref`=session/payment_intent id): `checkout.session.completed` → purchase row. Refund/dispute events → negative ledger row + flag account for review.
-- Assets store one-time purchases share the same webhook plumbing with their own reason/config (Phase 4 detail).
-- Test mode throughout Phase 2; live keys are a Phase 3 gate.
+- Plans are the product; packs are sold to subscribers only and cost 20% more per credit. One price list for both companies: `billing/catalog.ts`.
+- Every checkout starts from our own order (migration 0037). `payments/apply-event.ts` is the only code that adds paid credits, from that order or our plan record. A payment whose price, item, mode or buyer does not match is not credited and waits in Settings → Admin → Payments.
+- Webhooks (`/api/stripe-webhook`, `/api/xsolla-webhook`): verified signature over the raw body, idempotent on `payment_ref` (`stripe:session:…`, `stripe:invoice:…`, `xsolla:order:…`, `xsolla:transaction:…`). A pack is credited from `checkout.session.completed` or `order_paid`, a plan month from `invoice.paid` or `payment`.
+- A refund or a lost dispute writes a `payment_reversal` row, which may push the balance below zero. Credits that run out of time write an `expiry` row, which never does.
+- A company is on only when all its keys are set (`payments/settings.ts`). Store assets are sold through Stripe alone and share its webhook.
+- Setting up the accounts: `ACCOUNTS-AND-PAYMENTS-SETUP.md`.
 
 ## Entitlements (Pro Tools) — RETIRED 2026-07-20
 

@@ -1,8 +1,10 @@
 /**
  * The Share dialog (SPEC §4.8).
  *
- * The user-facing half of publishing: write the game's card, build, and get a public link; later, change the
- * card, publish a new version, or take the game offline.
+ * Sharing posts the game to our Gallery, as Public or Private (Private first), and gives it a public link on
+ * codewrx.games that anyone can play (D15). Here the user writes the game's card, builds, and gets the link;
+ * later they change the card, share a new version, or take the game offline. Deploying to their own hosting is
+ * the Deploy button's job.
  *
  * It says what leaves the computer and nothing else does: the finished game and its card. The server makes the
  * public link, and this dialog shows it as it came; a link built here would be wrong on every deployed server
@@ -14,11 +16,18 @@ import { Dialog, DialogButton, DialogDescription, DialogRoot, DialogTitle } from
 import { PublishedGameError, takePublishedGameOffline, updatePublishedGame } from '~/lib/share/published-games-client';
 import type { PublishedGameCard } from '~/types/published-game';
 import type { ChecklistFinding } from '~/types/share';
-import { cardOfNewGame, changedCard, draftOfGame, newCardDraft, type CardDraft } from './game-card-form';
+import {
+  cardOfNewGame,
+  cardOfNewVersion,
+  changedCard,
+  draftOfGame,
+  newCardDraft,
+  type CardDraft,
+} from './game-card-form';
 import { GameCardFields } from './GameCardFields';
 import { loadProjectGame, rememberProjectGame, type ProjectGame, type ProjectGameLink } from './project-game';
 import { FailureNotice, FindingsNotice, Notice, type ShareFailure } from './ShareNotices';
-import { useShareGame, type ShareOutcome } from './useShareGame';
+import { readProjectRemixRepository, useShareGame, type ShareOutcome } from './useShareGame';
 
 interface ShareDialogProps {
   projectId: string;
@@ -29,6 +38,19 @@ interface ShareDialogProps {
   defaultTitle?: string;
 }
 
+/** What a new game's Share window says sharing is (D15). */
+const SHARE_EXPLANATION =
+  'Sharing gives your game a public link on codewrx.games that anyone can play, and adds it to our Gallery of ' +
+  'games made with codewrx. Want it on your own website instead? Use Deploy.';
+
+/** The toast after a share went through. */
+const SHARED_TOAST = 'Your game is shared.';
+
+/**
+ * The sentence of an error, or a plain fallback.
+ * @param error - Whatever was thrown.
+ * @returns A sentence to show.
+ */
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : 'Something went wrong. Please try again.';
 }
@@ -60,7 +82,7 @@ export function ShareDialog({ projectId, isOpen, onClose, defaultTitle }: ShareD
           ) : (
             <>
               <DialogTitle>Share your game</DialogTitle>
-              <DialogDescription>{loadError ?? 'Looking up your published games…'}</DialogDescription>
+              <DialogDescription>{loadError ?? 'Looking up your shared games…'}</DialogDescription>
               {loadError && (
                 <div className="flex justify-end">
                   <DialogButton type="primary" onClick={load}>
@@ -95,7 +117,9 @@ function LoadedShareDialog({ projectId, projectGame, defaultTitle, onTakenOfflin
   const [chosenGame, setChosenGame] = useState<PublishedGameCard | undefined>();
   const game = link.kind === 'live' ? link.game : chosenGame;
 
-  const [draft, setDraft] = useState<CardDraft>(() => (game ? draftOfGame(game) : newCardDraft(suggestedTitle)));
+  const [draft, setDraft] = useState<CardDraft>(() =>
+    withRemixSetting(game ? draftOfGame(game) : newCardDraft(suggestedTitle)),
+  );
   const { isPublishing, publish } = useShareGame();
   const [isSaving, setIsSaving] = useState(false);
   const [findings, setFindings] = useState<ChecklistFinding[]>([]);
@@ -104,6 +128,7 @@ function LoadedShareDialog({ projectId, projectGame, defaultTitle, onTakenOfflin
   const [repositoryError, setRepositoryError] = useState<string | undefined>();
   const [failure, setFailure] = useState<ShareFailure | undefined>();
   const [linkProblem, setLinkProblem] = useState<string | undefined>();
+  const [badgeProblem, setBadgeProblem] = useState<string | undefined>();
   const isBusy = isPublishing || isSaving;
 
   const changeDraft = (change: Partial<CardDraft>) => {
@@ -122,7 +147,7 @@ function LoadedShareDialog({ projectId, projectGame, defaultTitle, onTakenOfflin
     const chosen = games.find((candidate) => candidate.shareId === shareId);
 
     setChosenGame(chosen);
-    setDraft(chosen ? draftOfGame(chosen) : newCardDraft(suggestedTitle));
+    setDraft(withRemixSetting(chosen ? draftOfGame(chosen) : newCardDraft(suggestedTitle)));
     clearMessages();
   };
 
@@ -146,7 +171,8 @@ function LoadedShareDialog({ projectId, projectGame, defaultTitle, onTakenOfflin
       case 'published': {
         showGame(outcome.game);
         setLinkProblem(outcome.linkProblem);
-        toast.success('Your game is live!');
+        setBadgeProblem(outcome.badgeProblem);
+        toast.success(SHARED_TOAST);
         break;
       }
       case 'blocked':
@@ -189,7 +215,7 @@ function LoadedShareDialog({ projectId, projectGame, defaultTitle, onTakenOfflin
       return;
     }
 
-    const card = game ? changedCard(draft, game) : cardOfNewGame(draft);
+    const card = game ? cardOfNewVersion(draft, game) : cardOfNewGame(draft);
 
     showOutcome(await publish({ projectId, card, game, maxBuildMb, acknowledgeWarnings }));
   };
@@ -264,10 +290,18 @@ function LoadedShareDialog({ projectId, projectGame, defaultTitle, onTakenOfflin
     />
   );
   const uploadNote = (
-    <p className="text-xs text-bolt-elements-textSecondary">
-      We upload the finished game (up to {maxBuildMb} MB) and these details. Your project files and chats stay on your
-      computer.
-    </p>
+    <>
+      {badgeProblem && (
+        <Notice tone="warning" title="Your game's badge was not updated">
+          <span>{badgeProblem}</span>
+        </Notice>
+      )}
+      <p className="text-xs text-bolt-elements-textSecondary">
+        We upload the finished game (up to {maxBuildMb} MB) and these details. Your project files and chats stay on your
+        computer.
+      </p>
+      <GalleryRulesNote />
+    </>
   );
 
   if (liveGame) {
@@ -276,7 +310,7 @@ function LoadedShareDialog({ projectId, projectGame, defaultTitle, onTakenOfflin
     return (
       <>
         <div>
-          <DialogTitle>Your game is online</DialogTitle>
+          <DialogTitle>Your game is shared</DialogTitle>
           <DialogDescription>
             Anyone with the link can play it.{' '}
             {liveGame.repositoryUrl ? 'They can remix it too.' : 'Nobody can remix it.'}
@@ -317,9 +351,7 @@ function LoadedShareDialog({ projectId, projectGame, defaultTitle, onTakenOfflin
     <>
       <div>
         <DialogTitle>Share your game</DialogTitle>
-        <DialogDescription>
-          We build your game and put it online at a public link. Nobody can see your project, only the finished game.
-        </DialogDescription>
+        <DialogDescription>{SHARE_EXPLANATION}</DialogDescription>
       </div>
       <LinkNotice link={link} canChoose={games.length > 0} />
       {games.length > 0 && (
@@ -340,16 +372,54 @@ function LoadedShareDialog({ projectId, projectGame, defaultTitle, onTakenOfflin
   );
 }
 
+/**
+ * The words of the Share button for the dialog's state.
+ * @param state - Whether a share is running, warnings wait for an answer, and a shared game is updated.
+ * @returns The button's label.
+ */
 function publishLabel(state: { isPublishing: boolean; awaitsAcknowledgement: boolean; isUpdate: boolean }): string {
   if (state.isPublishing) {
-    return 'Building and publishing…';
+    return 'Sharing your game…';
   }
 
   if (state.awaitsAcknowledgement) {
-    return 'Publish anyway';
+    return 'Share anyway';
   }
 
-  return state.isUpdate ? 'Publish a new version' : 'Share';
+  return state.isUpdate ? 'Share a new version' : 'Share';
+}
+
+/**
+ * A draft whose empty repository field is filled from the game's own `REMIX_REPOSITORY_URL` (D16).
+ * @param draft - The draft as the game or the project gives it.
+ * @returns The same draft, or one with the address the game's badge already uses.
+ */
+function withRemixSetting(draft: CardDraft): CardDraft {
+  if (draft.repositoryUrl.trim() !== '') {
+    return draft;
+  }
+
+  const remixRepositoryUrl = readProjectRemixRepository();
+
+  return remixRepositoryUrl ? { ...draft, repositoryUrl: remixRepositoryUrl } : draft;
+}
+
+/** Above the buttons: public games are reviewed, and we may remove any game (D15). */
+function GalleryRulesNote() {
+  return (
+    <p className="text-xs text-bolt-elements-textSecondary">
+      Our team reviews public games before the Gallery lists them. We may remove any game that breaks{' '}
+      <a
+        href="/terms"
+        target="_blank"
+        rel="noreferrer"
+        className="text-purple-600 underline hover:no-underline dark:text-purple-400"
+      >
+        our rules
+      </a>
+      .
+    </p>
+  );
 }
 
 function RemovedGame({ title, onClose }: { title: string; onClose: () => void }) {
@@ -417,7 +487,7 @@ function GamePicker({ games, chosen, onChoose, disabled }: GamePickerProps) {
         disabled={disabled}
       >
         <option value={NEW_GAME}>A new game</option>
-        <optgroup label="Update one of my published games">
+        <optgroup label="Update one of my shared games">
           {games.map((game) => (
             <option key={game.shareId} value={game.shareId}>
               {game.title} ({new Date(game.publishedAt).toLocaleDateString()})

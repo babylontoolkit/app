@@ -1,7 +1,8 @@
 /**
  * Abuse reports on shared games (SPEC §5 — public content moderation).
  *
- * A report is filed from the public play page (anonymous allowed) and read only by an admin (§4.10).
+ * A report is filed from the report page linked on each Gallery card (`/report/<shareId>`, anonymous
+ * allowed) and read only by an admin (§4.10).
  * Two backends behind one small interface, same as the project store: Supabase's `play_reports` in
  * production, a local JSON table in dev — so the moderation queue is exercisable before any vendor
  * account exists.

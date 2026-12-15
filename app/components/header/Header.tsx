@@ -7,6 +7,8 @@ import { HeaderActionButtons } from './HeaderActionButtons.client';
 import { ProjectTitle } from './ProjectTitle.client';
 import { CreditsIndicator } from '~/components/chat/CreditsIndicator.client';
 import { AccountMenu } from '~/components/auth/AccountMenu.client';
+import { ExpiryNotice } from '~/components/billing/ExpiryNotice.client';
+import { ClosedBetaNotice } from '~/components/auth/ClosedBetaNotice.client';
 
 /*
  * The ONE sign-in dialog (§4.5.1). Mounted here because the header is present on every route a gate
@@ -216,6 +218,15 @@ export function Header() {
        * It renders a `position: fixed` overlay and contributes no width, so it is inert here.
        */}
       <ClientOnly>{() => <AuthGate />}</ClientOnly>
+
+      {/* Outside the conditional for the same reason: a warning must not come and go when a chat starts. */}
+      <ClientOnly>{() => <ExpiryNotice />}</ClientOnly>
+
+      {/*
+       * The closed beta's one notice (closed-beta-whitelist T4), outside the conditional for the same reason. It also
+       * answers `/?auth=beta`, so it must stay on every route `/auth/callback` can land on — the header is.
+       */}
+      <ClientOnly>{() => <ClosedBetaNotice />}</ClientOnly>
     </header>
   );
 }

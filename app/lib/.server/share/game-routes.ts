@@ -48,7 +48,10 @@ export async function requireOwnedGame(user: AuthUser, shareId: string, context?
 export function toGameCard(game: PublishedGame, context?: unknown): PublishedGameCard {
   const { userId: _userId, ...card } = game;
 
-  return { ...card, url: shareUrl({ shareId: game.shareId, shareSlug: game.slug }, context) };
+  return {
+    ...card,
+    url: shareUrl({ shareId: game.shareId, shareSlug: game.slug, soloLaunch: game.soloLaunch }, context),
+  };
 }
 
 /** A text field of the card: absent stays absent, anything but text is refused. */

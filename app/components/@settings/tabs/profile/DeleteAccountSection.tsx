@@ -10,7 +10,7 @@
  *   (The server re-checks it against the session — see `decideAccountDeletion`. This field is the
  *   pause, not the wall.)
  * - **What will happen is listed BEFORE the field, in plain words**, including the two things people
- *   are most likely to be surprised by afterwards: published games are deleted, and their projects are
+ *   are most likely to be surprised by afterwards: shared games are deleted, and their projects are
  *   not, because those are folders on their own computer (§4.5.4d) and code in their own repositories.
  *
  * Renders nothing unless there is a real account to delete: local mode has no accounts (§4.5), and a
@@ -97,7 +97,8 @@ export function DeleteAccountSection() {
           <p className="text-sm font-medium text-gray-900 dark:text-gray-100 mb-2">This will immediately:</p>
 
           <ul className="text-sm text-gray-600 dark:text-gray-300 space-y-1 mb-4 list-disc pl-5">
-            <li>Delete every game you have published — shared links will no longer work</li>
+            <li>Stop your monthly plan, if you have one</li>
+            <li>Delete every game you have shared — their links will no longer work</li>
             <li>Delete our records of your projects, and your sign-in</li>
             <li>Disconnect and delete your GitHub or GitLab connection</li>
             <li>Leave any remaining credits unusable — they are not refundable</li>

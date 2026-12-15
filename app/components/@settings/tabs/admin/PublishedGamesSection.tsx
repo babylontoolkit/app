@@ -9,6 +9,17 @@ import { toast } from 'react-toastify';
 import { ConfirmGameDialog } from '~/components/projects/ConfirmGameDialog';
 import type { GalleryDecision, StaffGame } from '~/types/gallery';
 import { classNames } from '~/utils/classNames';
+import {
+  ask,
+  EmptyNote,
+  FIELD,
+  ROW,
+  ROW_BUTTON,
+  ROW_BUTTON_TONES,
+  RowButton,
+  SectionTitle,
+  showError,
+} from './admin-ui';
 
 const GALLERY_URL = '/api/admin/gallery';
 const REPORTS_URL = '/api/admin/reports';
@@ -21,25 +32,6 @@ interface GameReport {
   createdAt: string;
 }
 
-/**
- * Ask an admin route.
- * @throws A sentence for the person at the screen.
- */
-async function ask<Answer>(url: string, body?: unknown): Promise<Answer> {
-  const init: RequestInit | undefined = body
-    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
-    : undefined;
-
-  const response = await fetch(url, init).catch(() => undefined);
-  const answer = (await response?.json().catch(() => undefined)) as (Answer & { message?: string }) | undefined;
-
-  if (!response?.ok || !answer) {
-    throw new Error(answer?.message ?? 'The server did not answer. Please try again.');
-  }
-
-  return answer;
-}
-
 /** One published game by its link or share id. */
 async function findGame(text: string): Promise<StaffGame> {
   return (await ask<{ game: StaffGame }>(`${GALLERY_URL}?find=${encodeURIComponent(text)}`)).game;
@@ -47,10 +39,6 @@ async function findGame(text: string): Promise<StaffGame> {
 
 async function decide(shareId: string, decision: GalleryDecision): Promise<StaffGame> {
   return (await ask<{ game: StaffGame }>(GALLERY_URL, { shareId, decision })).game;
-}
-
-function showError(error: unknown): void {
-  toast.error(error instanceof Error ? error.message : 'Something went wrong. Please try again.');
 }
 
 export function PublishedGamesSection() {
@@ -224,14 +212,6 @@ function describeOpenReports(count: number): string {
   return count === 1 ? ' Its open report is closed.' : ` Its ${count} open reports are closed.`;
 }
 
-function SectionTitle({ children }: { children: ReactNode }) {
-  return <h3 className="text-sm font-semibold text-bolt-elements-textPrimary">{children}</h3>;
-}
-
-function EmptyNote({ children }: { children: ReactNode }) {
-  return <p className="mt-2 text-sm text-bolt-elements-textSecondary">{children}</p>;
-}
-
 const FIND_FIELD_ID = 'find-published-game';
 
 /** Reaches every published game, also those nobody submitted or reported. */
@@ -267,7 +247,7 @@ function FindGameForm({ onFound }: { onFound: (game: StaffGame | undefined) => v
           onChange={(event) => setText(event.target.value)}
           autoComplete="off"
           spellCheck={false}
-          className="min-w-0 flex-1 rounded-md border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 px-3 py-1.5 text-sm text-bolt-elements-textPrimary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
+          className={FIELD}
         />
         <button
           type="submit"
@@ -283,54 +263,6 @@ function FindGameForm({ onFound }: { onFound: (game: StaffGame | undefined) => v
         </p>
       )}
     </form>
-  );
-}
-
-const ROW =
-  'flex flex-wrap items-center gap-2 px-3 py-2 rounded-md border border-bolt-elements-borderColor text-bolt-elements-textSecondary';
-
-const ROW_BUTTON =
-  'text-xs px-2 py-1 rounded disabled:opacity-50 aria-disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500';
-
-const ROW_BUTTON_TONES = {
-  plain: 'bg-bolt-elements-background-depth-3 text-bolt-elements-textSecondary hover:text-bolt-elements-textPrimary',
-  good: 'bg-green-500/10 text-green-700 dark:text-green-400 hover:bg-green-500/20',
-  danger: 'bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20',
-};
-
-interface RowButtonProps {
-  children: ReactNode;
-
-  /** The accessible name: the visible words are the same in every row. */
-  label: string;
-  tone?: keyof typeof ROW_BUTTON_TONES;
-  onClick: () => void | Promise<void>;
-}
-
-/** One action of a row. Off while it runs, so a double click decides once; it keeps the keyboard focus. */
-function RowButton({ children, label, tone = 'plain', onClick }: RowButtonProps) {
-  const [isBusy, setIsBusy] = useState(false);
-
-  const run = async (): Promise<void> => {
-    if (isBusy) {
-      return;
-    }
-
-    setIsBusy(true);
-    await onClick();
-    setIsBusy(false);
-  };
-
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      aria-disabled={isBusy}
-      onClick={() => void run()}
-      className={classNames(ROW_BUTTON, ROW_BUTTON_TONES[tone])}
-    >
-      {children}
-    </button>
   );
 }
 

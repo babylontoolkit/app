@@ -41,7 +41,7 @@ function stripComments(source: string): string {
  * routes outright. That NO wall is present is always wrong.
  */
 const WALL =
-  /denyUnlessVerified|requireVerifiedUser|requireUser|requireAdmin|requireOwnedProject|upstreamLlmRouteDisabled|serverSideMcpDisabled|requireUnitySubscriptionKey|requireBridgeDevice/;
+  /denyUnlessVerified|requireVerifiedUser|requireVerifiedAccount|requireUser|requireAdmin|requireOwnedProject|upstreamLlmRouteDisabled|serverSideMcpDisabled|requireUnitySubscriptionKey|requireBridgeDevice/;
 
 /** A Remix route only does anything if it actually exports a handler. */
 const HANDLER = /export\s+(?:async\s+function|const|function)\s+(?:loader|action)\b/;
@@ -57,6 +57,7 @@ const PUBLIC_BY_DESIGN: Record<string, string> = {
   'api.me.ts': 'Reports whether the caller is signed in; must answer "no" rather than refuse.',
   'api.health.ts': 'Liveness/readiness for the deploy checks (§5A). Reports config state as booleans, never values.',
   'api.stripe-webhook.ts': 'Stripe calls it. Authenticated by signature verification, which a session cannot replace.',
+  'api.xsolla-webhook.ts': 'Xsolla calls it. Authenticated by signature verification, which a session cannot replace.',
   'api.monitoring.client-error.ts':
     'Client error capture (§5A) — errors from signed-out pages are the ones worth having.',
   'api.play.$shareId.report.ts': 'Anonymous abuse reporting on a public /play build is the point (§4.8).',

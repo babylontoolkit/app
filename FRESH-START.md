@@ -657,7 +657,8 @@ refund-on-failure plus its "was this productive?" heuristics — and it's honest
 
 **Subscriptions:** `invoice.paid` is the **only** grant path (it fires for month one too; also
 granting on `checkout.session.completed` double-credits under a second idempotency key). The user id
-rides on `subscription_data.metadata` — renewals have no session. **Credits never expire or reset.**
+rides on `subscription_data.metadata` — renewals have no session.
+**Credits expire per batch: 90 days for plans, 365 for packs, with exceptions by country.**
 
 ### 3.3 Dynamic Agent Reference (the Lovable model)
 

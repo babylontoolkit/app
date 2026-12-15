@@ -129,6 +129,16 @@ export interface SandboxProviderTraits {
    * same URL loaded the 343×361 PNG). `false` means "frame the file, never embed it".
    */
   readonly previewServesSubresources: boolean;
+
+  /**
+   * Is this runtime licensed per session, so the platform counts its sessions?
+   *
+   * True only for WebContainer: StackBlitz licenses it per session, and the App Builder records one per
+   * project opened per boot (`webcontainer-session-store.ts`). Settings → Admin shows the "WebContainer
+   * sessions" counts only on a build where this is true; on any other runtime they are always zero and
+   * only push the rest of the page down (owner, 2026-12-14).
+   */
+  readonly countsLicensedSessions: boolean;
 }
 
 export const SANDBOX_PROVIDER_TRAITS: Record<SandboxProviderId, SandboxProviderTraits> = {
@@ -144,6 +154,7 @@ export const SANDBOX_PROVIDER_TRAITS: Record<SandboxProviderId, SandboxProviderT
     requiresProject: false,
     needsCrossOriginIsolation: true,
     previewServesSubresources: true,
+    countsLicensedSessions: false,
   },
 
   /* Tab-local WASM VM; SharedArrayBuffer is what makes the runtime exist at all. */
@@ -153,6 +164,7 @@ export const SANDBOX_PROVIDER_TRAITS: Record<SandboxProviderId, SandboxProviderT
     requiresProject: false,
     needsCrossOriginIsolation: true,
     previewServesSubresources: false,
+    countsLicensedSessions: true,
   },
 
   /* A server microVM: it holds the files on a remote disk, it IS the project, and it needs no SAB. */
@@ -162,6 +174,7 @@ export const SANDBOX_PROVIDER_TRAITS: Record<SandboxProviderId, SandboxProviderT
     requiresProject: true,
     needsCrossOriginIsolation: false,
     previewServesSubresources: true,
+    countsLicensedSessions: false,
   },
 };
 

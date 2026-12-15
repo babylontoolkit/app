@@ -41,6 +41,13 @@ export interface SearchBillingContext {
   context?: unknown;
 }
 
+/** A toll that was debited, and the ledger row a refund has to name to give the same credits back. */
+interface SearchDebit {
+  credits: number;
+  entryId?: string;
+  refused?: undefined;
+}
+
 /** The flat toll for one billable search — 0 when the price list says searches are free. */
 async function searchToll(billing: SearchBillingContext): Promise<number> {
   await ensureMarketPrices('KIE', billing.context);
@@ -59,12 +66,11 @@ async function searchToll(billing: SearchBillingContext): Promise<number> {
 }
 
 /**
- * Debit the toll BEFORE the vendor call. `{ credits }` on success (0 = nothing owed); `{ refused }` when the
- * debit could not land under ENFORCED billing — the caller must then not call the vendor. Never throws.
+ * Debit the toll BEFORE the vendor call. `{ credits, entryId }` on success (0 = nothing owed, so no ledger
+ * row); `{ refused }` when the debit could not land under ENFORCED billing — the caller must then not call
+ * the vendor. Never throws.
  */
-async function debitSearch(
-  billing: SearchBillingContext,
-): Promise<{ credits: number; refused?: undefined } | { refused: string; credits?: undefined }> {
+async function debitSearch(billing: SearchBillingContext): Promise<SearchDebit | { refused: string }> {
   let credits = 0;
 
   try {
@@ -74,14 +80,14 @@ async function debitSearch(
       return { credits: 0 };
     }
 
-    await getLedger(billing.context).append({
+    const entry = await getLedger(billing.context).append({
       userId: billing.userId,
       delta: -credits,
       reason: 'search',
       note: 'web_search',
     });
 
-    return { credits };
+    return { credits, entryId: entry.id };
   } catch (error) {
     const message = (error as Error)?.message ?? String(error);
 
@@ -112,13 +118,14 @@ function billingEnforced(context: unknown): boolean {
 }
 
 /** Return a prepaid toll after a DEFINITE vendor failure. Never throws; a refund that does not land alerts. */
-async function refundSearch(credits: number, reason: string, billing: SearchBillingContext) {
+async function refundSearch({ credits, entryId }: SearchDebit, reason: string, billing: SearchBillingContext) {
   try {
     await getLedger(billing.context).append({
       userId: billing.userId,
       delta: credits,
       reason: 'refund',
       note: `web_search refund: ${reason.slice(0, 80)}`,
+      refundOf: entryId,
     });
   } catch (error) {
     logger.error(`web_search refund of ${credits} credits did not land: ${(error as Error)?.message}`);
@@ -158,7 +165,7 @@ export function createWebSearchTool(billing?: SearchBillingContext) {
          */
         const provider = getSearchProvider();
         const billed = provider.billable && billing?.userId ? billing : undefined;
-        let credits = 0;
+        let toll: SearchDebit = { credits: 0 };
 
         if (billed) {
           const debit = await debitSearch(billed);
@@ -167,7 +174,7 @@ export function createWebSearchTool(billing?: SearchBillingContext) {
             return 'Web search is unavailable right now (the search could not be billed). Continue without it, or ask the user to paste a relevant URL.';
           }
 
-          credits = debit.credits;
+          toll = debit;
         }
 
         const outcome = await webSearch(query, limit ?? DEFAULT_SEARCH_LIMIT, provider);
@@ -176,15 +183,15 @@ export function createWebSearchTool(billing?: SearchBillingContext) {
           logger.warn(`web_search failed: ${outcome.error}`);
 
           /* A definite failure refunds the toll; a timeout keeps it (the vendor may have served it). */
-          if (billed && credits > 0 && !outcome.maybeCharged) {
-            await refundSearch(credits, outcome.error, billed);
+          if (billed && toll.credits > 0 && !outcome.maybeCharged) {
+            await refundSearch(toll, outcome.error, billed);
           }
 
           return `Web search failed: ${outcome.error}. You can try rephrasing the query, or ask the user to paste a relevant URL.`;
         }
 
-        if (credits > 0) {
-          logger.info(`web_search billed ${credits} credits (${outcome.provider})`);
+        if (toll.credits > 0) {
+          logger.info(`web_search billed ${toll.credits} credits (${outcome.provider})`);
         }
 
         if (outcome.results.length === 0) {

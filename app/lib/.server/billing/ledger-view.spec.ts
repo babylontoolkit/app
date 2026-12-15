@@ -86,6 +86,20 @@ function entry(over: Partial<LedgerEntry> & Pick<LedgerEntry, 'id' | 'delta' | '
 }
 
 describe('buildLedgerView leaves every row it cannot describe exactly as it found it', () => {
+  it('keeps what staff wrote, and who wrote it, from the user', () => {
+    const view = buildLedgerView(
+      [
+        entry({ id: 'e-staff', delta: 500, reason: 'adjustment', note: 'admin:staff-1 — sorry for the outage' }),
+        entry({ id: 'e-plan', delta: 9_500, reason: 'purchase', note: 'Pro plan' }),
+      ],
+      [],
+    );
+
+    expect(view.rows[0].note).toBeUndefined();
+    expect(JSON.stringify(view.rows)).not.toContain('staff-1');
+    expect(view.rows[1].note).toBe('Pro plan');
+  });
+
   it('passes non-generation reasons through undecorated', () => {
     const entries = [
       entry({ id: 'e-grant', delta: 1_000, reason: 'grant' }),

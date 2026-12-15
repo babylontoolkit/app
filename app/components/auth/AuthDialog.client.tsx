@@ -14,6 +14,9 @@ import { LegalAgreement } from '~/components/legal/LegalLinks';
 import { classNames } from '~/utils/classNames';
 import { refreshSession } from '~/lib/stores/session';
 import { safeRedirect, MIN_PASSWORD_LENGTH } from '~/lib/auth/safe-redirect';
+import type { AuthProblem } from '~/lib/auth/auth-problem';
+import { CLOSED_BETA_SIGNUP_HINT, isClosedBetaRefusal } from '~/lib/auth/closed-beta';
+import { AuthRequestError, postAuth } from './auth-request';
 
 interface Props {
   open: boolean;
@@ -29,51 +32,83 @@ interface Props {
    * ("Sign in to sign in") is worse than saying nothing.
    */
   reason?: string;
+
+  /**
+   * The closed beta is on (closed-beta-whitelist T4): the sign-up form says so before anyone types an address,
+   * so an uninvited visitor learns it before filling the form rather than after.
+   */
+  closedBetaEnabled?: boolean;
 }
 
 type Mode = 'signin' | 'signup' | 'reset';
 
-export function AuthDialog({ open, onClose, redirectTo, reason }: Props) {
+/** The answer to a sign-up has two sentences, and the app's usual three seconds are too short for them. */
+const SIGNUP_ANSWER_MILLISECONDS = 12_000;
+
+const UNVERIFIED: AuthProblem = 'email_unverified';
+
+/** The dialog's heading for each form. */
+const HEADINGS: Record<Mode, string> = {
+  signin: 'Welcome back',
+  signup: 'Create your account',
+  reset: 'Reset your password',
+};
+
+/** The line under the heading for each form, when the closed beta has nothing to add. */
+const FORM_DESCRIPTIONS: Record<Mode, string> = {
+  signin: 'Sign in to keep building.',
+  signup: 'We will email you a link to confirm your address.',
+  reset: 'We will email you a link to set a new password.',
+};
+
+/**
+ * The line under the heading. While the closed beta is on, the sign-up form says so before anyone types an
+ * address, so an invited person uses the email the invite went to.
+ *
+ * @param mode - The form on screen.
+ * @param closedBetaEnabled - Whether the closed beta is on.
+ * @returns The sentence to show.
+ */
+function describeForm(mode: Mode, closedBetaEnabled: boolean): string {
+  if (mode === 'signup' && closedBetaEnabled) {
+    return CLOSED_BETA_SIGNUP_HINT;
+  }
+
+  return FORM_DESCRIPTIONS[mode];
+}
+
+export function AuthDialog({ open, onClose, redirectTo, reason, closedBetaEnabled = false }: Props) {
   const [mode, setMode] = useState<Mode>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  const [unverifiedEmail, setUnverifiedEmail] = useState('');
+
+  /** The server's closed-beta refusal of a sign-up, kept on the form: a toast is gone before both sentences are read. */
+  const [closedBetaRefusal, setClosedBetaRefusal] = useState('');
 
   if (!open) {
     return null;
   }
 
-  const post = async (body: Record<string, unknown>) => {
-    const response = await fetch('/api/auth', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-
-    const data = (await response.json()) as { message?: string; url?: string; ok?: boolean };
-
-    if (!response.ok) {
-      throw new Error(data.message || 'Something went wrong.');
-    }
-
-    return data;
-  };
-
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     setBusy(true);
+    setClosedBetaRefusal('');
 
     try {
       if (mode === 'reset') {
-        const data = await post({ intent: 'reset', email });
+        const data = await postAuth({ intent: 'reset', email });
         toast.success(data.message ?? 'Check your inbox.');
         setMode('signin');
       } else if (mode === 'signup') {
-        const data = await post({ intent: 'signup', email, password });
-        toast.success(data.message ?? 'Check your inbox to verify your email.');
+        const data = await postAuth({ intent: 'signup', email, password });
+        toast.success(data.message ?? 'Check your inbox to confirm your email.', {
+          autoClose: SIGNUP_ANSWER_MILLISECONDS,
+        });
         onClose();
       } else {
-        await post({ intent: 'signin', email, password });
+        await postAuth({ intent: 'signin', email, password });
         await refreshSession();
 
         /*
@@ -93,6 +128,31 @@ export function AuthDialog({ open, onClose, redirectTo, reason }: Props) {
         }
       }
     } catch (error) {
+      const message = (error as Error).message;
+
+      if (mode === 'signup' && isClosedBetaRefusal(message)) {
+        setClosedBetaRefusal(message);
+        return;
+      }
+
+      toast.error(message);
+
+      if (error instanceof AuthRequestError && error.problem === UNVERIFIED) {
+        setUnverifiedEmail(email);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** The only place to ask for another link: someone whose email is not confirmed cannot sign in. */
+  const sendNewLink = async () => {
+    setBusy(true);
+
+    try {
+      const data = await postAuth({ intent: 'resend', email: unverifiedEmail, redirectTo });
+      toast.success(data.message ?? 'Check your inbox.');
+    } catch (error) {
       toast.error((error as Error).message);
     } finally {
       setBusy(false);
@@ -108,7 +168,7 @@ export function AuthDialog({ open, onClose, redirectTo, reason }: Props) {
        * hands Supabase — the browser never performs this hop itself, so it cannot apply the
        * destination here. The server re-runs `safeRedirect` on the way in for exactly that reason.
        */
-      const data = await post({ intent: 'oauth', provider, redirectTo });
+      const data = await postAuth({ intent: 'oauth', provider, redirectTo });
 
       if (data.url) {
         window.location.href = data.url;
@@ -117,6 +177,12 @@ export function AuthDialog({ open, onClose, redirectTo, reason }: Props) {
       toast.error((error as Error).message);
       setBusy(false);
     }
+  };
+
+  /** Changes the form, dropping a refusal that was about the form being left. */
+  const switchMode = (nextMode: Mode) => {
+    setMode(nextMode);
+    setClosedBetaRefusal('');
   };
 
   const input =
@@ -141,16 +207,8 @@ export function AuthDialog({ open, onClose, redirectTo, reason }: Props) {
          */}
         {reason ? <p className="text-xs text-accent-500 font-medium mb-1">{reason}</p> : null}
 
-        <h2 className="text-lg font-semibold text-bolt-elements-textPrimary mb-1">
-          {mode === 'signup' ? 'Create your account' : mode === 'reset' ? 'Reset your password' : 'Welcome back'}
-        </h2>
-        <p className="text-xs text-bolt-elements-textSecondary mb-4">
-          {mode === 'signup'
-            ? 'Verify your email and your starter credits are on us.'
-            : mode === 'reset'
-              ? 'We will email you a link to set a new password.'
-              : 'Sign in to keep building.'}
-        </p>
+        <h2 className="text-lg font-semibold text-bolt-elements-textPrimary mb-1">{HEADINGS[mode]}</h2>
+        <p className="text-xs text-bolt-elements-textSecondary mb-4">{describeForm(mode, closedBetaEnabled)}</p>
 
         <form onSubmit={submit} className="flex flex-col gap-2">
           <input
@@ -189,6 +247,26 @@ export function AuthDialog({ open, onClose, redirectTo, reason }: Props) {
           </button>
         </form>
 
+        {mode === 'signup' && closedBetaRefusal && (
+          <p role="alert" className="mt-3 text-xs text-bolt-elements-textPrimary">
+            {closedBetaRefusal}
+          </p>
+        )}
+
+        {mode === 'signin' && unverifiedEmail && (
+          <p className="mt-3 text-xs text-bolt-elements-textSecondary">
+            No link in your inbox?{' '}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={sendNewLink}
+              className="underline text-bolt-elements-textPrimary disabled:opacity-50"
+            >
+              Send a new link
+            </button>
+          </p>
+        )}
+
         {mode !== 'reset' && (
           <>
             <div className="flex items-center gap-2 my-3">
@@ -216,12 +294,12 @@ export function AuthDialog({ open, onClose, redirectTo, reason }: Props) {
         )}
 
         <div className="flex justify-between mt-4 text-[11px] text-bolt-elements-textSecondary">
-          <button onClick={() => setMode(mode === 'signup' ? 'signin' : 'signup')} className="hover:underline">
+          <button onClick={() => switchMode(mode === 'signup' ? 'signin' : 'signup')} className="hover:underline">
             {mode === 'signup' ? 'Already have an account?' : 'Create an account'}
           </button>
 
           {mode === 'signin' && (
-            <button onClick={() => setMode('reset')} className="hover:underline">
+            <button onClick={() => switchMode('reset')} className="hover:underline">
               Forgot password?
             </button>
           )}

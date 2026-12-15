@@ -3,8 +3,8 @@
  *
  *   POST /api/play/:shareId/report  { reason }  → files a report into the admin queue
  *
- * Deliberately UNAUTHENTICATED: the report link lives on the public play page, and the whole point is
- * that a passer-by who has never signed up can flag something harmful. The trade-off is spam, handled
+ * Deliberately UNAUTHENTICATED: the report page (`/report/:shareId`, linked from every public Gallery card)
+ * sends here, and the whole point is that a passer-by who has never signed up can flag something harmful. The trade-off is spam, handled
  * the cheap way — a short rate-window per share id and a hard cap on the reason length. A verified
  * user's id is attached when present (better signal), absent otherwise (still accepted).
  *

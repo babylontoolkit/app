@@ -50,6 +50,11 @@ describe('buildHealthReport', () => {
     'SUPABASE_SERVICE_ROLE_KEY',
     'SUPABASE_ANON_KEY',
     'STRIPE_SECRET_KEY',
+    'STRIPE_WEBHOOK_SECRET',
+    'XSOLLA_MERCHANT_ID',
+    'XSOLLA_PROJECT_ID',
+    'XSOLLA_API_KEY',
+    'XSOLLA_WEBHOOK_SECRET',
     'SHARE_DOMAIN',
     'MONITORING_WEBHOOK_URL',
     'ANALYTICS_WEBHOOK_URL',
@@ -71,8 +76,8 @@ describe('buildHealthReport', () => {
      * 🔴 A RETIRED VARIABLE IS PART OF THE PRECEDENCE CHAIN TOO — it decides whether
      * `getBillingConfig()` returns or THROWS.
      *
-     * `buildHealthReport` → `isStripeConfigured` → `getBillingConfig`, which now refuses
-     * `CREATION_FLAT_CREDITS` outright (§4.4a). The owner's `.env.local` still sets it (it was the
+     * `getBillingConfig` refuses `CREATION_FLAT_CREDITS` outright (§4.4a), and this report reached it through
+     * the Stripe check until that check moved to `payments/settings.ts`. The owner's `.env.local` still sets it (it was the
      * documented way to price a creation until 2026-07-29), so every test in this file threw a
      * `NotConfiguredError` on that machine while CI stayed green — the `oauth.spec.ts` trap wearing
      * the retirement's clothes. Scrubbed here rather than in the sandbox block because the throw is
@@ -220,7 +225,7 @@ describe('buildHealthReport', () => {
     expect(report.dependencies.platformKey).toBe('ok');
     expect(report.dependencies.playOrigin).toBe('ok');
 
-    // Still not fully ready — Supabase/Stripe/monitoring remain unset.
+    // Still not fully ready — Supabase/payments/monitoring remain unset.
     expect(report.ready).toBe(false);
   });
 
@@ -256,6 +261,27 @@ describe('buildHealthReport', () => {
 
       process.env.ANTHROPIC_API_KEY = 'sk-ant-test';
       expect((await buildHealthReport(undefined)).dependencies.platformKey).toBe('ok');
+    });
+  });
+
+  describe('payments is ok as soon as one company can take a payment', () => {
+    const STRIPE_SETTINGS = { STRIPE_SECRET_KEY: 'sk_test_key', STRIPE_WEBHOOK_SECRET: 'whsec_test' };
+    const XSOLLA_SETTINGS = {
+      XSOLLA_MERCHANT_ID: '1',
+      XSOLLA_PROJECT_ID: '2',
+      XSOLLA_API_KEY: 'key',
+      XSOLLA_WEBHOOK_SECRET: 'secret',
+    };
+
+    it.each([
+      ['only Stripe', STRIPE_SETTINGS, 'ok'],
+      ['only Xsolla', XSOLLA_SETTINGS, 'ok'],
+      ['no company', {}, 'degraded'],
+      ['a company with a key missing', { STRIPE_SECRET_KEY: 'sk_test_key' }, 'degraded'],
+    ])('%s', async (_case, settings, expected) => {
+      Object.assign(process.env, settings);
+
+      expect((await buildHealthReport(undefined)).dependencies.payments).toBe(expected);
     });
   });
 
@@ -297,7 +323,8 @@ describe('buildHealthReport', () => {
       process.env.SUPABASE_URL = 'https://db.example.com';
       process.env.SUPABASE_ANON_KEY = 'anon-test';
       process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-test';
-      process.env.STRIPE_SECRET_KEY = 'sk_test';
+      process.env.STRIPE_SECRET_KEY = 'sk_test_key';
+      process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test';
       process.env.SHARE_DOMAIN = 'codewrx.app';
       process.env.MONITORING_WEBHOOK_URL = 'https://collector.example.com/errors';
       process.env.ANALYTICS_WEBHOOK_URL = 'https://collector.example.com/events';

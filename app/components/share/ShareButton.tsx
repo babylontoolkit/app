@@ -1,5 +1,6 @@
 /**
- * The Share entry point (SPEC §4.8) — a header button that opens the Share dialog.
+ * The Share entry point (SPEC §4.8) — a header button that opens the Share dialog, which posts the game to our
+ * Gallery and gives it a public link. The toolbar shows it only when the server has sharing on (D1, D3).
  *
  * Kept as its own component (button + dialog state) so `HeaderActionButtons` stays a thin layout. The dialog is
  * mounted per opening, so it reads the project's game fresh each time: the answer can change in another tab.
@@ -41,7 +42,7 @@ export function ShareButton({ disabled }: ShareButtonProps = {}) {
         onClick={() => setIsOpen(true)}
         disabled={disabled}
         className={TOOLBAR_BUTTON}
-        title={disabled ? 'Available once your game has built' : 'Publish your game to a public link'}
+        title={disabled ? 'Available once your game has built' : 'Post your game to our Gallery and get a link'}
       >
         <div className="i-ph:share-network" />
         <span>Share</span>

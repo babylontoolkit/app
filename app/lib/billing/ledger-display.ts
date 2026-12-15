@@ -83,6 +83,8 @@ const LABELS: Record<string, string> = {
   refund: 'Refund',
   promo: 'Promo',
   adjustment: 'Adjustment',
+  expiry: 'Expired',
+  payment_reversal: 'Refunded payment',
 };
 
 export function describeLedgerEntry(entry: { delta: number; reason: string; kind?: string }): LedgerRowView {

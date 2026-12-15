@@ -22,11 +22,30 @@ export interface StoredObject {
   lastModified?: string;
 }
 
+/**
+ * How a stored object is sent to a browser by whatever serves the bucket directly (CloudFront for shared games).
+ * Saved on the object itself, so the server never has to be in the path to add these headers.
+ */
+export interface ObjectDelivery {
+  /** The `Cache-Control` header the object is served with. */
+  cacheControl?: string;
+
+  /** The `Content-Encoding` header, `gzip` for bytes stored compressed. */
+  contentEncoding?: string;
+}
+
 export interface ObjectStore {
   /** The backend actually in use — surfaced in admin/diagnostics so "where did my snapshot go" is answerable. */
   readonly backend: 's3' | 'filesystem';
 
-  put(key: string, bytes: Uint8Array, contentType?: string): Promise<void>;
+  /**
+   * Store an object, replacing any object at the same key.
+   * @param key Where it is stored.
+   * @param bytes Exactly the bytes to store.
+   * @param contentType The `Content-Type` it is served with (S3 only).
+   * @param delivery Caching and encoding headers it is served with (S3 only; the filesystem ignores them).
+   */
+  put(key: string, bytes: Uint8Array, contentType?: string, delivery?: ObjectDelivery): Promise<void>;
 
   /** The object's bytes, or null when it does not exist. A miss is a value, not an exception. */
   get(key: string): Promise<Uint8Array | null>;
@@ -94,6 +113,7 @@ export class FsObjectStore implements ObjectStore {
     return full;
   }
 
+  /** Writes the bytes to the key's file. The content type and delivery headers have nowhere to live here. */
   async put(key: string, bytes: Uint8Array): Promise<void> {
     const file = this._resolve(key);
     await fs.mkdir(path.dirname(file), { recursive: true });
@@ -203,7 +223,7 @@ export class S3ObjectStore implements ObjectStore {
     return this._client;
   }
 
-  async put(key: string, bytes: Uint8Array, contentType?: string): Promise<void> {
+  async put(key: string, bytes: Uint8Array, contentType?: string, delivery?: ObjectDelivery): Promise<void> {
     const [client, sdk] = await Promise.all([this._getClient(), import('@aws-sdk/client-s3')]);
 
     await client.send(
@@ -212,6 +232,8 @@ export class S3ObjectStore implements ObjectStore {
         Key: key,
         Body: bytes,
         ...(contentType ? { ContentType: contentType } : {}),
+        ...(delivery?.cacheControl ? { CacheControl: delivery.cacheControl } : {}),
+        ...(delivery?.contentEncoding ? { ContentEncoding: delivery.contentEncoding } : {}),
       }),
     );
   }

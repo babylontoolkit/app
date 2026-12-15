@@ -57,7 +57,7 @@ export function resolveGameLink(savedShareId: string | undefined, games: Publish
 
 /**
  * Read the project's folder and the account's games.
- * @throws When either cannot be read: publishing blind could make a second game.
+ * @throws When either cannot be read: sharing blind could make a second game.
  */
 export async function loadProjectGame(projectId: string): Promise<ProjectGame> {
   const [{ games, maxBuildMb }, folder] = await Promise.all([listPublishedGames(), findLocalProjectFolder(projectId)]);
@@ -74,8 +74,8 @@ export async function loadProjectGame(projectId: string): Promise<ProjectGame> {
 }
 
 /**
- * Write down which game the project publishes to; `undefined` forgets it.
- * @throws A sentence for the user. Until this works, the next publish would make a second game.
+ * Write down which game the project shares to; `undefined` forgets it.
+ * @throws A sentence for the user. Until this works, the next share would make a second game.
  */
 export async function rememberProjectGame(projectId: string, shareId: string | undefined): Promise<void> {
   await saveProjectFacts(projectId, { publishedShareId: shareId });

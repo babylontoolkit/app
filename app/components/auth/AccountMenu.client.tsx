@@ -14,6 +14,7 @@ import { toast } from 'react-toastify';
 import { classNames } from '~/utils/classNames';
 import { refreshSession, sessionStore } from '~/lib/stores/session';
 import { requestSignIn } from '~/lib/stores/auth-gate';
+import { postAuth } from './auth-request';
 
 export function AccountMenu() {
   const session = useStore(sessionStore);
@@ -38,7 +39,7 @@ export function AccountMenu() {
     return (
       <button
         onClick={() => requestSignIn({ reason: '', redirectTo: window.location.pathname + window.location.search })}
-        className="px-3 py-1 rounded-md text-xs font-medium bg-bolt-elements-button-primary-background
+        className="relative max-sm:z-[998] px-3 py-1 rounded-md text-xs font-medium bg-bolt-elements-button-primary-background
           hover:bg-bolt-elements-button-primary-backgroundHover text-bolt-elements-button-primary-text"
       >
         Sign in
@@ -59,16 +60,16 @@ export function AccountMenu() {
   };
 
   const resendVerification = async () => {
-    await fetch('/api/auth', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ intent: 'resend', email: user.email }),
-    });
-    toast.success('Verification email sent.');
+    try {
+      await postAuth({ intent: 'resend', email: user.email });
+      toast.success('We sent you a new link.');
+    } catch (error) {
+      toast.error((error as Error).message);
+    }
   };
 
   return (
-    <div className="relative">
+    <div className="relative max-sm:z-[998]">
       <button
         onClick={() => setOpen(!open)}
         className="flex items-center gap-1.5 px-2 py-1 rounded-md text-xs
@@ -94,9 +95,7 @@ export function AccountMenu() {
            */}
           {!user.emailVerified && (
             <div className="px-2 py-1.5 mb-1 rounded bg-bolt-elements-item-backgroundDanger">
-              <p className="text-[10px] text-bolt-elements-icon-error mb-1">
-                Verify your email to start building and claim your free credits.
-              </p>
+              <p className="text-[10px] text-bolt-elements-icon-error mb-1">Confirm your email to start building.</p>
               <button onClick={resendVerification} className="text-[10px] underline text-bolt-elements-icon-error">
                 Resend the link
               </button>
@@ -126,7 +125,7 @@ export function AccountMenu() {
               hover:bg-bolt-elements-item-backgroundActive text-bolt-elements-textPrimary"
           >
             <div className="i-ph:lightning-duotone" />
-            Credits &amp; usage
+            Credits and billing
           </a>
 
           <button

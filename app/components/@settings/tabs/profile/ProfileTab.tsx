@@ -80,8 +80,8 @@ export default function ProfileTab() {
         <div>
           {hasAccount && (
             <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">
-              These are saved in this browser only — they are not part of your account and other people using this
-              computer will see them.
+              The picture, username and bio below are saved in this browser only. They are not part of your account, and
+              other people using this computer will see them.
             </p>
           )}
           {/* Avatar Upload */}

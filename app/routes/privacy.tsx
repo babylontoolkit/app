@@ -23,7 +23,7 @@ export default function Privacy() {
   return (
     <LegalPage
       title="Privacy Policy"
-      summary="The short version: your projects and chats stay on your computer. We keep what we need to run your account and the games you publish. We do not sell it, and you can delete it."
+      summary="The short version: your projects and chats stay on your computer. We keep what we need to run your account and the games you share. We do not sell it, and you can delete it."
       otherPage={{ label: 'Terms of Service', href: brand.urls.terms }}
     >
       <LegalSection title="Who we are">
@@ -56,14 +56,14 @@ export default function Privacy() {
             build got, and what has been billed. It does not hold names, files or messages.
           </li>
           <li>
-            <strong>Games you publish.</strong> The finished, playable game, its title and description, and the address
-            of its public code repository if you give one. We do not receive your project’s source files or chats when
-            you publish.
+            <strong>Games you share.</strong> The finished, playable game, its title and description, whether it is
+            public or private in our Gallery, and the address of its public code repository if you give one. We do not
+            receive your project’s source files or chats when you share.
           </li>
           <li>
             <strong>Payments and credits.</strong> What you bought, when, and how your credits were used, including
-            which AI did the work and how long it took. Stripe takes your card details. We never see or store the card
-            number.
+            which AI did the work and how long it took. Stripe or Xsolla takes your card details. We never see or store
+            the card number. They tell us your billing country, which decides when your credits expire.
           </li>
           <li>
             <strong>Connected accounts.</strong> If you connect GitHub or GitLab, we store an encrypted access key so
@@ -80,13 +80,13 @@ export default function Privacy() {
             tools and projects it finds there by name, and a list of the jobs it ran.
           </li>
           <li>
-            <strong>Reports.</strong> What people write when they report a published game, and who sent it if they were
+            <strong>Reports.</strong> What people write when they report a shared game, and who sent it if they were
             signed in.
           </li>
           <li>
             <strong>Technical records.</strong> Errors, how long requests took, and steps such as “project created” or
-            “game published”. These can include the name of a file or repository. Our servers also see your IP address,
-            as every website does, and use it to limit abuse.
+            “game shared”. These can include the name of a file or repository. Our servers also see your IP address, as
+            every website does, and use it to limit abuse.
           </li>
         </LegalList>
       </LegalSection>
@@ -121,10 +121,16 @@ export default function Privacy() {
             <strong>Supabase</strong>: accounts and our database.
           </li>
           <li>
-            <strong>Amazon Web Services</strong>: our servers, and storage for the games you publish.
+            <strong>Amazon Web Services</strong>: our servers, and storage for the games you share.
           </li>
           <li>
             <strong>Stripe</strong>: payments.
+          </li>
+          <li>
+            <strong>Xsolla</strong>: payments, if you choose to pay there.
+          </li>
+          <li>
+            <strong>Resend</strong>: emails about your account and credits.
           </li>
           <li>
             <strong>Google and GitHub</strong>: sign-in, if you choose it. Our pages load their fonts from Google, which
@@ -143,15 +149,16 @@ export default function Privacy() {
         </p>
       </LegalSection>
 
-      <LegalSection title="Published games">
+      <LegalSection title="Shared games">
         <p>
-          A published game is public. Anyone who can play it can also download the files it is made of. It runs on a
-          separate web address, away from your account. If you give a public repository address, anyone can see it and
-          copy the code there.
+          A shared game has a public link, whether it is public or private in our Gallery: anyone with the link can play
+          it, and anyone who can play it can also download the files it is made of. Private only keeps it out of the
+          public Gallery list. It runs on a separate web address, away from your account. If you give a public
+          repository address, anyone can see it and copy the code there.
         </p>
         <p>
-          Games are made by our users, so a game may collect information of its own. Use the report link if one asks for
-          something it should not.
+          Games are made by our users, so a game may collect information of its own. Report it from our Gallery if one
+          asks for something it should not.
         </p>
       </LegalSection>
 
@@ -167,11 +174,11 @@ export default function Privacy() {
       <LegalSection title="How long we keep it, and deleting it">
         <p>
           We keep your information while you have an account. Deleting a project deletes its folder from your computer
-          and our small record of it. Its published game stays online unless you also take it offline. Taking a game
+          and our small record of it. Its shared game stays online unless you also take it offline. Taking a game
           offline deletes it from our servers.
         </p>
         <p>
-          Deleting your account, in Settings → Profile, deletes our records of your projects, your published games, your
+          Deleting your account, in Settings → Profile, deletes our records of your projects, your shared games, your
           connected accounts and your sign-in. It <strong>does not touch the folders on your computer</strong>.
         </p>
         <p>Some things remain after that:</p>

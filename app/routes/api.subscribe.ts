@@ -1,39 +1,55 @@
 /**
- * Start a monthly credit subscription (SPEC §4.6).
+ * Start a monthly plan, or move to another one (SPEC §4.6).
  *
- * The same rule as `api.checkout` and for the same reason: the client picks a PLAN ID, never a price or
- * a credit amount. Everything being sold is looked up server-side from `SUBSCRIPTION_PLANS`, and the
- * user id is server-asserted from the session — so a payment can never credit another account, and
- * nobody can subscribe to 25,000 credits/month for a cent.
+ *   POST /api/subscribe  { planId, provider?, isPlanChange? }  → { url, orderId } or { scheduled: true, startsAt }
  *
- * Note what this does NOT do: grant anything. Credits arrive when Stripe says the invoice is paid
- * (`invoice.paid` → `handleWebhook`), never when the browser comes back from Checkout.
+ * The same rule as `api.checkout` and for the same reason: the client picks a PLAN ID, never a price or a
+ * credit amount. `provider` only counts for a first plan; a change stays with the company of the current plan.
+ *
+ * Note what this does NOT do: grant anything. Credits arrive when the company says the month is paid
+ * (`payments/apply-event.ts`), never when the browser comes back from the payment page.
  */
-import { json, type ActionFunctionArgs } from '@remix-run/cloudflare';
-import { requireVerifiedUser } from '~/lib/.server/supabase/auth';
-import { createSubscriptionCheckout } from '~/lib/.server/billing/stripe';
-import { appUrlForRequest } from '~/lib/.server/platform-urls';
+import type { ActionFunctionArgs } from '@remix-run/cloudflare';
 import { errorResponse } from '~/lib/.server/http';
+import { readClientAddress } from '~/lib/.server/net/client-address';
+import { startPurchase } from '~/lib/.server/payments/purchase';
+import {
+  answerPurchaseStart,
+  badRequest,
+  enforceBillingRateLimit,
+  readBodyFields,
+  readIdField,
+} from '~/lib/.server/payments/route-helpers';
+import { PAYMENT_PROVIDERS } from '~/lib/.server/payments/types';
+import { appUrlForRequest } from '~/lib/.server/platform-urls';
+import { requireVerifiedUser } from '~/lib/.server/supabase/auth';
 
 export async function action({ request, context }: ActionFunctionArgs) {
   try {
     const user = await requireVerifiedUser(request, context);
-    const body = await request.json<{ planId: string }>();
+    await enforceBillingRateLimit(user.id);
 
-    const appUrl = appUrlForRequest(request, context);
+    const { planId, provider: wishedProvider, isPlanChange } = await readBodyFields(request);
+    const provider = PAYMENT_PROVIDERS.find((id) => id === wishedProvider);
 
-    const { url } = await createSubscriptionCheckout({
-      // Server-asserted, and copied onto the SUBSCRIPTION so every future renewal still knows whose it is.
-      userId: user.id,
-      userEmail: user.email,
+    if (wishedProvider != null && !provider) {
+      return badRequest('We do not know that payment company.');
+    }
 
-      planId: body.planId,
-      successUrl: `${appUrl}/settings/credits?subscription=success`,
-      cancelUrl: `${appUrl}/settings/credits?subscription=cancelled`,
+    const start = await startPurchase(
+      {
+        // Server-asserted, and kept on our order. A payment can never land on another account.
+        user: { id: user.id, email: user.email },
+        item: { kind: 'plan', planId: readIdField(planId) },
+        provider,
+        isPlanChange: isPlanChange === true,
+        appUrl: appUrlForRequest(request, context),
+        buyerAddress: readClientAddress(request),
+      },
       context,
-    });
+    );
 
-    return json({ url });
+    return answerPurchaseStart(start);
   } catch (error) {
     return errorResponse(error);
   }

@@ -13,7 +13,7 @@ import { json, type ActionFunctionArgs } from '@remix-run/cloudflare';
 import { interruptManagedTurn } from '~/lib/.server/agent-managed/control';
 import { errorResponse } from '~/lib/.server/http';
 import { requireOwnedProject } from '~/lib/.server/projects/ownership';
-import { requireVerifiedUser } from '~/lib/.server/supabase/auth';
+import { requireVerifiedAccount } from '~/lib/.server/supabase/auth';
 
 export async function action({ request, context }: ActionFunctionArgs) {
   try {
@@ -21,7 +21,11 @@ export async function action({ request, context }: ActionFunctionArgs) {
       return json({ error: true, message: 'Method not allowed.' }, { status: 405 });
     }
 
-    const user = await requireVerifiedUser(request, context);
+    /*
+     * `requireVerifiedAccount`, not the invite-list check: someone taken off the closed-beta list must still be able
+     * to STOP a build that is running (closed-beta-whitelist decision 6). Stopping starts nothing and buys nothing.
+     */
+    const user = await requireVerifiedAccount(request, context);
     const body = await request
       .json<{ projectId?: unknown; chatId?: unknown }>()
       .catch(() => ({}) as Record<string, unknown>);

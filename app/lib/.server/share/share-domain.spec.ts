@@ -68,8 +68,8 @@ describe('resolveShareDomain — one value decides dev vs deployed', () => {
 });
 
 describe('shareUrl — minted by the server, in both modes', () => {
-  it('is a relative /app path in local dev, exactly as the app already serves', () => {
-    expect(shareUrl({ shareId: SHARE_ID }, {})).toBe(`/app/${SHARE_ID}`);
+  it('is a relative /app path in local dev, ending in the slash the game finds its folder by', () => {
+    expect(shareUrl({ shareId: SHARE_ID }, {})).toBe(`/app/${SHARE_ID}/`);
   });
 
   it('is the vanity host once a domain is configured', () => {
@@ -275,7 +275,7 @@ describe('production defaults', () => {
     const target = { shareId: 'k7m2p9qx4nrt', shareSlug: 'arcade-racer' };
 
     expect(shareUrl(target, ctx({ NODE_ENV: 'production' }))).toBe('https://arcade-racer-k7m2p9qx4nrt.codewrx.games');
-    expect(shareUrl(target, ctx({ NODE_ENV: 'development' }))).toBe('/app/k7m2p9qx4nrt');
+    expect(shareUrl(target, ctx({ NODE_ENV: 'development' }))).toBe('/app/k7m2p9qx4nrt/');
   });
 
   it('a configured domain wins over the default', () => {

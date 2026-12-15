@@ -2,8 +2,11 @@
  * The Admin tab (SPEC §4.10).
  *
  * A thin dashboard over the admin routes: the usage/cost report (which DIAGNOSES spend — cache hit
- * rate, failure rate, wasted-output tokens, per-model cost), and the published games (gallery reviews, reports
- * and removal, `PublishedGamesSection`).
+ * rate, failure rate, wasted-output tokens, per-model cost), people and their credits (`PeopleSection`), payments
+ * (`PaymentsSection`), and the published games (gallery reviews, reports and removal, `PublishedGamesSection`).
+ * The closed beta card (`WhitelistSection`) comes last; its invite list opens as its own view of this tab
+ * (`InviteListView`), so a long list never pushes the other sections down. The WebContainer session counts show only
+ * on a WebContainer build.
  *
  * The routes themselves are the security boundary (`requireAdmin`, session `isAdmin`); this component
  * just renders what they return and shows "admins only" if they refuse. It never assumes the caller is
@@ -11,9 +14,21 @@
  */
 import { useEffect, useState } from 'react';
 import { toast } from 'react-toastify';
+import { resolveSandboxProviderId, SANDBOX_PROVIDER_TRAITS } from '~/lib/common/sandbox-runtime';
 import { MarketPricesSection } from './MarketPricesSection';
 import { ManagedAgentRow } from './ManagedAgentRow';
+import { PaymentsSection } from './PaymentsSection';
+import { PeopleSection } from './PeopleSection';
 import { PublishedGamesSection } from './PublishedGamesSection';
+import { InviteListView, WhitelistSection } from './WhitelistSection';
+
+/**
+ * Whether this build runs WebContainer, the one runtime licensed per session. Only then does the tab show the
+ * "WebContainer sessions" counts; on any other runtime they are always zero (owner, 2026-12-14). A build-time
+ * fact, read from the runtime's traits rather than compared against one provider id (`sandbox-runtime.ts`).
+ */
+const SHOWS_WEBCONTAINER_SESSIONS: boolean =
+  SANDBOX_PROVIDER_TRAITS[resolveSandboxProviderId(import.meta.env.VITE_SANDBOX_PROVIDER)].countsLicensedSessions;
 
 interface UsageReport {
   generations: number;
@@ -239,6 +254,13 @@ export function AdminTab() {
   const [webcontainerSessions, setWebcontainerSessions] = useState<WebContainerSessionReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [syncCount, setSyncCount] = useState(0);
+
+  /*
+   * The closed-beta invite list opens as its own view of this tab, in place of the sections below, so a
+   * long list never pushes them down (owner, 2026-12-14). Held here, not in the section, so the reports
+   * this tab already loaded survive the round trip.
+   */
+  const [isManagingInviteList, setIsManagingInviteList] = useState(false);
 
   const load = () => {
     fetch('/api/admin/usage')
@@ -474,6 +496,10 @@ export function AdminTab() {
     return <div className="p-4 text-sm text-bolt-elements-textSecondary">This section is for admins only.</div>;
   }
 
+  if (isManagingInviteList) {
+    return <InviteListView onBack={() => setIsManagingInviteList(false)} />;
+  }
+
   return (
     <div className="flex flex-col gap-6 p-1">
       {/*
@@ -639,9 +665,10 @@ export function AdminTab() {
       {/*
        * WebContainer sessions (webcontainers-all-templates T3). StackBlitz licenses WebContainers per
        * session, so a WebContainer build counts one per project opened per boot; these are the totals
-       * the licence is reckoned against. Admin-only — no user-facing screen shows the count.
+       * the licence is reckoned against. Admin-only — no user-facing screen shows the count. Shown only on a
+       * WebContainer build: on any other runtime nothing is ever counted.
        */}
-      <WebContainerSessionsPanel loaded={vmLoaded} report={webcontainerSessions} />
+      {SHOWS_WEBCONTAINER_SESSIONS && <WebContainerSessionsPanel loaded={vmLoaded} report={webcontainerSessions} />}
 
       {/*
        * Sandbox VM time (plan T12). The launch decision was to BAKE VM compute into the margin rather
@@ -890,6 +917,8 @@ export function AdminTab() {
         )}
       </section>
 
+      <PeopleSection />
+      <PaymentsSection />
       <PublishedGamesSection />
 
       {/*
@@ -1146,6 +1175,12 @@ export function AdminTab() {
        * tokens and media generation. Versioned + promoted here; the env price vars are retired.
        */}
       <MarketPricesSection />
+
+      {/*
+       * The closed beta (closed-beta-whitelist, 2026-12-14). Last, by the owner's choice: it is set once and
+       * then rarely touched, so the reports read every day come first. Its invite list opens as a view of its own.
+       */}
+      <WhitelistSection onManageList={() => setIsManagingInviteList(true)} />
     </div>
   );
 }

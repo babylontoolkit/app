@@ -20,6 +20,7 @@ import {
 } from '~/lib/.server/agent-managed/orphans';
 import { FsChatIndex, getChatIndex, setChatIndex } from '~/lib/.server/projects/chat-index';
 import { FsProjectStore, setProjectStore } from '~/lib/.server/projects/store';
+import { FsPaymentsStore, setPaymentsStore } from '~/lib/.server/payments/store';
 import { FsGenerationStore, setGenerationStore } from './generations';
 import { settleGeneration } from './gate';
 import { settleBeforeDelete } from '~/lib/.server/agent-managed/delete-settle';
@@ -53,6 +54,9 @@ beforeEach(async () => {
   vi.stubEnv('LLM_MODEL', MODEL);
   vi.stubEnv('AGENT_ENGINE', 'managed');
   vi.stubEnv('MANAGED_SESSION_HOUR_USD', '0');
+
+  /* Local mode, whatever `.env.local` says: the sweep also looks at plans and at waiting emails. */
+  vi.stubEnv('SUPABASE_URL', '');
   vi.stubEnv('BILLING_SWEEP_STALE_MS', String(15 * MINUTE));
 
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'billing-sweep-'));
@@ -60,6 +64,7 @@ beforeEach(async () => {
   ledger = new FsLedger(path.join(tmp, 'ledger'));
   setGenerationStore(store);
   setLedger(ledger);
+  setPaymentsStore(new FsPaymentsStore(path.join(tmp, 'payments')));
   setChatIndex(new FsChatIndex(path.join(tmp, 'chats')));
 
   const projects = new FsProjectStore(path.join(tmp, 'projects'));
@@ -78,6 +83,7 @@ afterEach(async () => {
   setManagedClientForTests(undefined);
   setGenerationStore(undefined);
   setLedger(undefined);
+  setPaymentsStore(undefined);
   setChatIndex(undefined);
   setProjectStore(undefined);
   setManagedOrphanStore(undefined);
@@ -760,5 +766,40 @@ describe('(c) an intent survives its session (verifier money defect 1)', () => {
     expect((await debits()).filter((e) => e.generationId === 'gen_landed_failed')).toHaveLength(1);
     expect((await row('gen_landed_failed')).status, 'a failed row stays failed').toBe('failed');
     expect(parseCostCursor((await getChatIndex().get(chatId))?.managedSettledAt)?.pending ?? []).toEqual([]);
+  });
+});
+
+describe('plans and expired credits (accounts-and-payments T13)', () => {
+  const DAYS_UNTIL_EXPIRED = 91;
+
+  beforeEach(() => {
+    vi.stubEnv('MAX_CREDIT_AGE_DAYS', '');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    ledger = new FsLedger(path.join(tmp, 'ledger'), () => Date.now());
+    setLedger(ledger);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('writes off the credits whose date has passed, and reports both steps', async () => {
+    vi.setSystemTime(later(DAYS_UNTIL_EXPIRED * 24 * 60));
+
+    const report = await runBillingSweep(undefined);
+
+    expect(report.maintenance).toEqual({ stopped: 0, refreshed: 0, failed: 0 });
+    expect(report.creditExpiry).toEqual({ expiredUsers: 1, queued: 0, sent: 0, waiting: 0, failed: 0 });
+    expect((await ledger.list(USER))[0]).toMatchObject({ delta: -10_000, reason: 'expiry', balanceAfter: 0 });
+  });
+
+  it('still expires credits when the plans cannot be read', async () => {
+    vi.setSystemTime(later(DAYS_UNTIL_EXPIRED * 24 * 60));
+    setPaymentsStore({} as never);
+
+    const report = await runBillingSweep(undefined);
+
+    expect(report.maintenance?.failed).toBeGreaterThan(0);
+    expect(report.creditExpiry?.expiredUsers).toBe(1);
   });
 });

@@ -41,6 +41,7 @@ import { FsManagedOrphanStore, getManagedOrphanStore, setManagedOrphanStore } fr
 import { EMPTY_COST_CURSOR, parseCostCursor, serializeCostCursor } from './session-cost';
 import { runBillingSweep } from '~/lib/.server/billing/sweep';
 import { FsProjectStore, setProjectStore } from '~/lib/.server/projects/store';
+import { FsPaymentsStore, setPaymentsStore } from '~/lib/.server/payments/store';
 
 const MODEL = 'claude-sonnet-5-5';
 const USER: AuthUser = {
@@ -111,6 +112,9 @@ beforeEach(async () => {
   vi.stubEnv('LLM_PROVIDER', 'Anthropic');
   vi.stubEnv('MANAGED_SUPERSEDE_WAIT_MS', '50');
 
+  /* Local mode, whatever `.env.local` says: the sweep also looks at plans and at waiting emails. */
+  vi.stubEnv('SUPABASE_URL', '');
+
   /* D2's background tail settlement: short here so a detached turn's tail never outlives its test. */
   vi.stubEnv('MANAGED_DETACH_SETTLE_WAIT_MS', '200');
   vi.stubEnv('MANAGED_DETACH_SETTLE_POLL_MS', '5');
@@ -118,6 +122,7 @@ beforeEach(async () => {
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'managed-turn-'));
   ledger = new FsLedger(path.join(tmp, 'ledger'));
   setLedger(ledger);
+  setPaymentsStore(new FsPaymentsStore(path.join(tmp, 'payments')));
   setGenerationStore(new FsGenerationStore(path.join(tmp, 'generations')));
   setChatIndex(new FsChatIndex(path.join(tmp, 'chats')));
   setPromptStore({
@@ -165,6 +170,7 @@ afterEach(async () => {
   /* A detached turn's script waits forever on its unanswered call — by design; it is simply dropped. */
   setManagedClientForTests(undefined);
   setLedger(undefined);
+  setPaymentsStore(undefined);
   setGenerationStore(undefined);
   setChatIndex(undefined);
   setPromptStore(undefined);

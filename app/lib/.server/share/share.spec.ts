@@ -19,7 +19,6 @@ import {
   resolvePlayOrigin,
   resolvePlayRequest,
 } from './serve';
-import { renderPlayWrapper } from './wrapper';
 import { SANDBOX_ROOTS } from '~/lib/common/sandbox-paths';
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
 
@@ -129,7 +128,7 @@ describe('localhost-url warning', () => {
 
     // D60: the fix is hosting the exported scene and pointing sceneUrl at it — never importing it.
     expect(hits[0].message).toBe(
-      "Your game loads a scene from a local development server (http://localhost…), which a published game cannot reach. Upload the exported scene folder to your own hosting (for example an S3 bucket, a CDN or FTP) and point the game's sceneUrl at that address before publishing. Found in src/scripts/Mode.ts.",
+      "Your game loads a scene from a local development server (http://localhost…), which a shared game cannot reach. Upload the exported scene folder to your own hosting (for example an S3 bucket, a CDN or FTP) and point the game's sceneUrl at that address before sharing. Found in src/scripts/Mode.ts.",
     );
     expect(hits[0].message).not.toMatch(/import|Unity icon|→ Import/i);
   });
@@ -312,150 +311,24 @@ describe('share origin isolation (§5)', () => {
   });
 });
 
-describe('resolvePlayRequest — asset vs game document vs wrapper (T17b)', () => {
-  const noSignals = { embed: false, secFetchDest: null };
-  const embedded = { embed: true, secFetchDest: null };
-
+describe('resolvePlayRequest — a build file or the game itself', () => {
   it('serves a path with an extension as an asset', () => {
-    expect(resolvePlayRequest('assets/index-a1b2.js', noSignals)).toBe('asset');
-    expect(resolvePlayRequest('havok.wasm', noSignals)).toBe('asset');
+    expect(resolvePlayRequest('assets/index-a1b2.js')).toBe('asset');
+    expect(resolvePlayRequest('havok.wasm')).toBe('asset');
   });
 
   it('serves index.html as an asset — an extension always wins', () => {
-    expect(resolvePlayRequest('index.html', noSignals)).toBe('asset');
+    expect(resolvePlayRequest('index.html')).toBe('asset');
   });
 
   /**
-   * 🔴 The recursion-critical case. The wrapper's iframe loads the extensionless directory URL with
-   * `?embed=1` — if embed does not win here, that request gets the wrapper again, which embeds the
-   * wrapper, forever.
+   * The game opens as itself, and it is a single-page app: its address, its `/play` page and any deeper
+   * client-side route all start from its own index.html, so a refresh inside the game opens it again.
    */
-  it('serves the game document for the embedded directory request — or the wrapper recurses', () => {
-    expect(resolvePlayRequest('', embedded)).toBe('game-document');
-  });
-
-  it('extension outranks embed — the iframe still fetches its assets as assets', () => {
-    expect(resolvePlayRequest('assets/x.js', embedded)).toBe('asset');
-  });
-
-  /**
-   * An in-game full reload of a client-side route (`/play/<id>/play`) carries no `?embed=1` — the game
-   * navigated itself there. `sec-fetch-dest: iframe` is what identifies it as the iframe's document.
-   */
-  it('serves the game document for an in-game full reload signalled by sec-fetch-dest: iframe', () => {
-    expect(resolvePlayRequest('play', { embed: false, secFetchDest: 'iframe' })).toBe('game-document');
-  });
-
-  it('serves the wrapper to a person at the top-level URL', () => {
-    expect(resolvePlayRequest('', noSignals)).toBe('wrapper');
-  });
-
-  /** A browser sending neither signal degrades to nested chrome — never to a 404. */
-  it('degrades an extensionless route with no signals to the wrapper, never a 404', () => {
-    expect(resolvePlayRequest('play', noSignals)).toBe('wrapper');
-    expect(resolvePlayRequest('play', { embed: false, secFetchDest: 'document' })).toBe('wrapper');
-  });
-});
-
-describe('the play wrapper iframe src (T17b)', () => {
-  /** Local dev: the wrapper is served by the app, so the game sits under the platform's `/app` route. */
-  const input = {
-    shareId: 'abc123def456',
-    title: 'Kart Racer',
-    solo: false,
-    gameBase: '/app/abc123def456',
-    canRemix: true,
-    appOrigin: 'http://localhost:5173',
-  };
-
-  /** Deployed: the project owns its whole vanity origin, so the game is at that origin's ROOT. */
-  const onVanityHost = { ...input, gameBase: '', appOrigin: 'https://codewrx.ai' };
-
-  it('loads the DIRECTORY URL with ?embed=1 — same-origin (local dev)', () => {
-    expect(renderPlayWrapper(input)).toContain('src="/app/abc123def456/?embed=1&__nodepod=host"');
-  });
-
-  it('appends &solo=true for a network-capable game', () => {
-    expect(renderPlayWrapper({ ...input, solo: true })).toContain(
-      'src="/app/abc123def456/?embed=1&__nodepod=host&solo=true"',
-    );
-  });
-
-  /*
-   * On a vanity host the game is at the ROOT of the project's own origin, so the src is bare `/`.
-   * That is the whole point of a label per project: there is no share prefix left to be under.
-   */
-  it('loads the origin root on a vanity host', () => {
-    expect(renderPlayWrapper(onVanityHost)).toContain('src="/?embed=1&__nodepod=host"');
-  });
-
-  /*
-   * 🔴 The badge must be ABSOLUTE to the app. On a vanity host `/remix/<id>` resolves to the GAME's origin:
-   * our app answers there (the wildcard points at it) but the session cookie does not, because it is set on
-   * the app origin only. The visitor would arrive logged out of an account they are signed into.
-   */
-  it('sends the Remix badge to the app origin, in a new window', () => {
-    for (const variant of [input, onVanityHost]) {
-      expect(renderPlayWrapper(variant)).toContain(
-        `<a href="${variant.appOrigin}/remix/abc123def456" target="_blank" rel="noopener">Remix with codewrx.ai</a>`,
-      );
-    }
-  });
-
-  it('shows the Made with badge, and only that, on a game without a repository', () => {
-    const html = renderPlayWrapper({ ...onVanityHost, canRemix: false });
-
-    expect(html).toContain('<a href="https://codewrx.ai/" target="_blank" rel="noopener">Made with codewrx.ai</a>');
-    expect(html).not.toContain('/remix/');
-    expect(renderPlayWrapper(onVanityHost)).not.toContain('Made with');
-  });
-
-  /*
-   * The Report POST stays relative on BOTH shapes: it is anonymous, the wildcard points at this same
-   * Remix app, and making it absolute would buy a cross-origin preflight for a request that needs no
-   * identity at all.
-   */
-  it('keeps the anonymous report POST relative on both shapes', () => {
-    for (const html of [renderPlayWrapper(input), renderPlayWrapper(onVanityHost)]) {
-      expect(html).toContain("fetch('/api/play/abc123def456/report'");
-    }
-  });
-
-  /*
-   * 🔴 The marker is what stops the published game being REPLACED by the builder's sandbox.
-   *
-   * Nodepod's service worker owns the root of our origin and cannot tell one of OUR same-origin
-   * iframes from a pod preview, so its recovery rule adopts any unattributed frame into whatever pod
-   * is live — serving the BUILDER's dev server in place of the game. Every asset still returns 200, so
-   * it reads as a working publish and shows a blank page (found live 2026-08-01; fixed in our Nodepod
-   * fork as rule 1b, `@codewrx/nodepod-workspace@1.9.18-btk.2`).
-   *
-   * Asserted on EVERY variant above rather than once: the bug is in the URL the browser actually
-   * requests, so a marker that survives the plain case and is dropped when `solo` is set (a string
-   * built by concatenation, which is exactly how that happens) would be a blank page for precisely the
-   * multiplayer games nobody tests locally.
-   */
-  it('marks the frame as the HOST’s on every variant, so the sandbox worker cannot adopt it', () => {
-    for (const variant of [input, { ...input, solo: true }, onVanityHost, { ...onVanityHost, solo: true }]) {
-      const src = /src="([^"]*embed=1[^"]*)"/.exec(renderPlayWrapper(variant))?.[1];
-
-      expect(src, 'no iframe src matched — the wrapper markup changed shape').toBeDefined();
-      expect(src, `frame is adoptable by the sandbox worker: ${src}`).toContain('__nodepod=host');
-    }
-  });
-
-  /**
-   * 🔴 Never `/index.html`: the game is a BrowserRouter SPA whose basename it resolves at runtime, so a
-   * document URL ending in `index.html` leaves `index.html` as the route path — which matches nothing
-   * and renders a blank page.
-   */
-  it('does NOT point the iframe at index.html', () => {
-    for (const html of [renderPlayWrapper(input), renderPlayWrapper(onVanityHost)]) {
-      const src = html.match(/src="([^"]+)"/)?.[1];
-
-      expect(src).toBeDefined();
-      expect(src).not.toContain('index.html');
-    }
+  it('serves the game itself for every extensionless path', () => {
+    expect(resolvePlayRequest('')).toBe('game-document');
+    expect(resolvePlayRequest('play')).toBe('game-document');
+    expect(resolvePlayRequest('levels/2')).toBe('game-document');
   });
 });
 

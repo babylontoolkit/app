@@ -81,13 +81,27 @@ export interface LedgerView {
   savings: LedgerSavingsSummary;
 }
 
+/** The start of every note staff write (`api.admin.credits.ts`). It holds their user id. */
+const STAFF_NOTE_PREFIX = 'admin:';
+
+/** Who the history is for. Notes of staff name them and give their reason, so only staff get those. */
+export type LedgerReader = 'user' | 'staff';
+
+function readNote({ note }: LedgerEntry, reader: LedgerReader): string | undefined {
+  return reader === 'user' && note?.startsWith(STAFF_NOTE_PREFIX) ? undefined : note;
+}
+
 /**
  * Decorate a page of ledger entries with turn kinds and per-row savings.
  *
  * `generations` is whatever `listByIds` returned — ids it could not find are simply absent, and the
  * corresponding rows come back undecorated.
  */
-export function buildLedgerView(entries: LedgerEntry[], generations: GenerationRecord[]): LedgerView {
+export function buildLedgerView(
+  entries: LedgerEntry[],
+  generations: GenerationRecord[],
+  reader: LedgerReader = 'user',
+): LedgerView {
   const byId = new Map(generations.map((g) => [g.id, g]));
 
   /*
@@ -112,7 +126,7 @@ export function buildLedgerView(entries: LedgerEntry[], generations: GenerationR
       delta: entry.delta,
       reason: entry.reason,
       balanceAfter: entry.balanceAfter,
-      note: entry.note,
+      note: readNote(entry, reader),
       createdAt: entry.createdAt,
     };
 

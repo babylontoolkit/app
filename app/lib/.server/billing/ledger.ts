@@ -19,12 +19,32 @@
  *    Reality is allowed to overshoot; the gate on the NEXT generation catches it.
  * 4. **One grant per user, forever** — enforced by a partial unique index in Postgres, not by a
  *    read-then-write check that a race would sail straight through (§4.5.4).
+ * 5. **Every credit belongs to a batch with its own end date** (migration 0036). The batch that ends first
+ *    is spent first, a refund goes back to its batch, and credits whose date has passed are written off with
+ *    one `expiry` row per batch. `balance()` leaves them out before that row exists.
  */
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { createScopedLogger } from '~/utils/logger';
 import { platformDataDir } from '~/lib/.server/prompt/store';
 import { createAdminClient, isSupabaseConfigured } from '~/lib/.server/supabase/client';
+import { normalizeBillingCountry, readCreditAgeSettings, type CreditSource } from './credit-age';
+import {
+  addBatch,
+  applyAgeRules,
+  dueCredits,
+  emptyBatchBook,
+  expireBatches,
+  reconcileBatches,
+  returnToBatches,
+  spendableInOrder,
+  spendFromBatches,
+  takeBackBatch,
+  type BatchBook,
+  type StoredBatch,
+} from './credit-batches';
 
 const logger = createScopedLogger('ledger');
 
@@ -46,6 +66,12 @@ const logger = createScopedLogger('ledger');
  * `mayGoNegative` below. Not anchored to a generations row (creation runs no generation at all).
  */
 /**
+ * `expiry` and `payment_reversal` (migration 0036) are written by the ledger itself, never by a caller.
+ * `expiry` is one batch of credits whose date has passed, dated with that date; it can never go below zero.
+ * `payment_reversal` takes back the credits of a refunded payment. It may go below zero: the money is gone,
+ * whatever the user has spent since.
+ */
+/**
  * The runtime inventory. The union is DERIVED from it rather than declared beside it, so a reason cannot
  * exist in the type and be invisible to the tests that check the type against the SQL `CHECK` constraint
  * (`ledger-sql.spec.ts`) — the three lockstep places (union, `mayGoNegative`, SQL) drifting apart is a
@@ -61,6 +87,8 @@ export const LEDGER_REASONS = [
   'refund',
   'promo',
   'adjustment',
+  'expiry',
+  'payment_reversal',
 ] as const;
 
 export type LedgerReason = (typeof LEDGER_REASONS)[number];
@@ -90,7 +118,46 @@ export interface LedgerEntry {
   createdAt: string;
 }
 
-export type NewLedgerEntry = Omit<LedgerEntry, 'id' | 'balanceAfter' | 'createdAt'>;
+/** A change to a user's credits. The ledger works out the rest. */
+export interface NewLedgerEntry extends Omit<LedgerEntry, 'id' | 'balanceAfter' | 'createdAt'> {
+  /** What kind of credits a positive row adds. Left out, it follows from the reason. */
+  batchSource?: 'plan' | 'pack';
+
+  /** The billing country the payment company confirmed. */
+  billingCountry?: string | null;
+
+  /** The ledger row this refund gives back, when there is no generation id to find it by. */
+  refundOf?: string;
+}
+
+/** Credits that were added together and end together. */
+export interface CreditBatch {
+  id: string;
+  source: CreditSource;
+  remaining: number;
+  createdAt: string;
+
+  /** `null` when these credits never expire. */
+  expiresAt: string | null;
+  noticeDismissedAt: string | null;
+}
+
+/** A warning email that was just queued. */
+export interface ClaimedWarning {
+  emailId: string;
+  batchIds: string[];
+}
+
+/** A refunded payment, as the total to have taken back, so a repeat takes nothing. */
+export interface TakeBackInput {
+  userId: string;
+
+  /** The payment whose credits are taken back. */
+  paymentRef: string;
+
+  /** The total to have taken back by now, not only this time. */
+  targetCredits: number;
+}
 
 export class DuplicateGrantError extends Error {
   constructor() {
@@ -154,7 +221,10 @@ export interface Ledger {
   /** Append a row, deriving `balanceAfter`. Throws on a duplicate grant or a replayed payment. */
   append(entry: NewLedgerEntry): Promise<LedgerEntry>;
 
-  /** Derived balance: the `balanceAfter` of the latest row. Zero when the user has no rows. */
+  /**
+   * What the user can really spend: the `balanceAfter` of the latest row, without credits whose date has
+   * passed. Zero when the user has no rows. Throws when it cannot be read; an outage is not an empty account.
+   */
   balance(userId: string): Promise<number>;
 
   list(userId: string, limit?: number): Promise<LedgerEntry[]>;
@@ -187,6 +257,33 @@ export interface Ledger {
    * makes the double-refund check exact ("is there already a refund carrying this note?").
    */
   listByNote(userId: string, note: string): Promise<LedgerEntry[]>;
+
+  /** Batches with credits left that have not expired, the soonest first and never-expiring ones last. */
+  listBatches(userId: string): Promise<CreditBatch[]>;
+
+  /** Write the expiry rows that are due for one user. Returns the credits that expired. */
+  expireDue(userId: string): Promise<number>;
+
+  /** Users who have credits past their date that still need an expiry row. */
+  usersWithDueCredits(limit: number): Promise<string[]>;
+
+  /** Take back a refunded payment's credits that have not expired. `null` when nothing is left to take. */
+  takeBackPayment(input: TakeBackInput): Promise<LedgerEntry | null>;
+
+  /** Users with unspent, unwarned credits that expire within `warningDays`. */
+  usersToWarn(warningDays: number, limit: number): Promise<string[]>;
+
+  /** Mark a user's credits as warned and queue one email, in one step. `null` when there is nothing to warn about. */
+  claimExpiryWarning(userId: string, warningDays: number): Promise<ClaimedWarning | null>;
+
+  /** The batches of a queued warning as they are now. */
+  readBatches(batchIds: string[]): Promise<CreditBatch[]>;
+
+  /** Let these batches be warned about again, because their email was never sent. */
+  forgetWarning(batchIds: string[]): Promise<void>;
+
+  /** Close the notice for every batch that expires at or before `upTo`. */
+  dismissExpiryNotice(userId: string, upTo: string): Promise<void>;
 }
 
 function newId(): string {
@@ -213,15 +310,87 @@ function mayGoNegative(reason: LedgerReason): boolean {
    * 🔴 'media' and 'project_create' are deliberately ABSENT: each debits BEFORE the spend it pays for,
    * so each must refuse rather than overdraw. Adding one here silently converts a refusal into free
    * work on the platform's bill.
+   *
+   * 'payment_reversal' joins them: the payment was refunded, whatever the user has spent since.
    */
-  return reason === 'generation' || reason === 'adjustment' || reason === 'search';
+  return reason === 'generation' || reason === 'adjustment' || reason === 'search' || reason === 'payment_reversal';
 }
+
+/** What kind of credits a positive row adds, when the caller does not say. Migration 0036 has the same rule. */
+function batchSourceFor(entry: Pick<NewLedgerEntry, 'reason' | 'batchSource'>): CreditSource {
+  if (entry.batchSource) {
+    return entry.batchSource;
+  }
+
+  if (entry.reason === 'purchase') {
+    return 'pack';
+  }
+
+  return entry.reason === 'adjustment' ? 'staff' : 'grant';
+}
+
+/** The audit note of a row the ledger writes about one batch. */
+const batchNote = (batchId: string): string => `credit_batch:${batchId}`;
 
 /*
  * ---------------------------------------------------------------------------------------------
  * Filesystem ledger (local mode)
  * ---------------------------------------------------------------------------------------------
  */
+
+/** One user's rows and batches while a change is made. Nothing is on disk until `_save`. */
+interface LocalAccount {
+  userId: string;
+  rows: LedgerEntry[];
+  newRows: LedgerEntry[];
+  book: BatchBook;
+  now: number;
+}
+
+const BOOK_SUFFIX = '.batches.json';
+
+/** Whether a file or folder is simply not there, which means "no rows yet". Any other failure is a real one. */
+function isMissingFile(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
+}
+
+/** The latest `balanceAfter`, before credits whose date has passed are taken off. */
+function latestBalance(rows: LedgerEntry[]): number {
+  return rows.length ? rows[rows.length - 1].balanceAfter : 0;
+}
+
+function storedBatchToBatch(batch: StoredBatch): CreditBatch {
+  const { id, source, remaining, createdAt, expiresAt, noticeDismissedAt } = batch;
+
+  return { id, source, remaining, createdAt, expiresAt, noticeDismissedAt };
+}
+
+/** Refuse what the database's unique indexes refuse. A real guarantee only inside `_serialize`. */
+function assertNotRepeated(entry: NewLedgerEntry, rows: LedgerEntry[]): void {
+  if (entry.reason === 'grant' && rows.some((row) => row.reason === 'grant')) {
+    throw new DuplicateGrantError();
+  }
+
+  if (entry.paymentRef && rows.some((row) => row.paymentRef === entry.paymentRef)) {
+    throw new DuplicatePaymentError(entry.paymentRef);
+  }
+
+  // Mirrors migration 0029's partial unique index.
+  if (
+    isOncePerGenerationDebit(entry) &&
+    rows.some((row) => row.reason === 'generation' && row.generationId === entry.generationId)
+  ) {
+    throw new DuplicateGenerationDebitError(entry.generationId!);
+  }
+
+  // Mirrors migration 0015's partial unique index.
+  if (
+    isSingleRefundNote(entry.reason, entry.note) &&
+    rows.some((row) => row.note === entry.note && row.reason === 'refund')
+  ) {
+    throw new DuplicateRefundError(entry.note!);
+  }
+}
 
 /**
  * The local-development ledger.
@@ -230,94 +399,153 @@ function mayGoNegative(reason: LedgerReason): boolean {
  * generations cannot interleave a read-compute-write and produce two rows with the same
  * `balanceAfter`. Single-process only — which is exactly what local development is. Production runs
  * on Postgres, where the guarantee comes from a real transaction (below).
+ *
+ * The batches are in `<user>.batches.json` beside the rows. Every change works on a copy in memory and is
+ * saved at the end, rows first, so a refused change leaves nothing behind. If the two files ever disagree,
+ * for example after `pnpm credits`, the rows are right and the batches are made to fit them on load.
  */
 export class FsLedger implements Ledger {
   private readonly _dir: string;
   private _chain: Promise<unknown> = Promise.resolve();
 
-  constructor(dir?: string) {
+  /**
+   * @param dir - The folder of the ledger files. Absent = the platform's data folder.
+   * @param _clock - The time in milliseconds. A test sets it to move past an expiry date.
+   */
+  constructor(
+    dir?: string,
+    private readonly _clock: () => number = Date.now,
+  ) {
     this._dir = dir ?? path.join(platformDataDir(), 'ledger');
   }
 
-  private _file(userId: string): string {
-    // The user id becomes a filename — never let one traverse.
-    const safe = userId.replace(/[^a-zA-Z0-9_-]/g, '_');
-    return path.join(this._dir, `${safe}.jsonl`);
-  }
-
-  /** Serialize every mutation. Without this, two concurrent appends both read the same last row. */
-  private _serialize<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this._chain.then(fn, fn);
-    this._chain = run.catch(() => undefined);
-
-    return run;
-  }
-
-  private async _read(userId: string): Promise<LedgerEntry[]> {
-    try {
-      const raw = await fs.readFile(this._file(userId), 'utf8');
-
-      return raw
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as LedgerEntry);
-    } catch {
-      return [];
-    }
-  }
-
   async append(entry: NewLedgerEntry): Promise<LedgerEntry> {
-    return this._serialize(async () => {
-      const rows = await this._read(entry.userId);
+    return this._change(entry.userId, (account) => {
+      assertNotRepeated(entry, account.rows);
 
-      if (entry.reason === 'grant' && rows.some((r) => r.reason === 'grant')) {
-        throw new DuplicateGrantError();
-      }
+      const { batchSource, billingCountry, refundOf, ...fields } = entry;
+      const previousBalance = latestBalance(account.rows);
+      const balanceAfter = previousBalance + entry.delta;
 
-      if (entry.paymentRef && rows.some((r) => r.paymentRef === entry.paymentRef)) {
-        throw new DuplicatePaymentError(entry.paymentRef);
-      }
-
-      /*
-       * Mirrors migration 0015's partial unique index. INSIDE `_serialize`, which is what makes it a
-       * real guarantee rather than the read-then-write check it would be at a call site: local mode is
-       * single-process, so the mutex is this backend's equivalent of the index.
-       */
-      /* Mirrors migration 0029's partial unique index — inside `_serialize`, so it is a real guarantee. */
-      if (
-        isOncePerGenerationDebit(entry) &&
-        rows.some((r) => r.reason === 'generation' && r.generationId === entry.generationId)
-      ) {
-        throw new DuplicateGenerationDebitError(entry.generationId!);
-      }
-
-      if (
-        isSingleRefundNote(entry.reason, entry.note) &&
-        rows.some((r) => r.note === entry.note && r.reason === 'refund')
-      ) {
-        throw new DuplicateRefundError(entry.note!);
-      }
-
-      const previous = rows.length ? rows[rows.length - 1].balanceAfter : 0;
-      const balanceAfter = previous + entry.delta;
-
-      if (balanceAfter < 0 && !mayGoNegative(entry.reason)) {
+      // Only a rise can cross zero from below, so a refund into debt is always allowed.
+      if (balanceAfter < 0 && entry.delta < 0 && !mayGoNegative(entry.reason)) {
         throw new Error(`Refusing to append ${entry.reason}: it would drive the balance negative.`);
       }
 
-      const row: LedgerEntry = { ...entry, id: newId(), balanceAfter, createdAt: new Date().toISOString() };
+      const row = this._addRow(account, fields);
 
-      await fs.mkdir(this._dir, { recursive: true });
-      await fs.appendFile(this._file(entry.userId), `${JSON.stringify(row)}\n`, 'utf8');
+      if (entry.delta < 0) {
+        spendFromBatches(account.book, {
+          ledgerId: row.id,
+          generationId: entry.generationId ?? null,
+          amount: -entry.delta,
+        });
+      }
+
+      if (entry.delta > 0) {
+        this._addCredits(account, entry, previousBalance);
+      }
 
       return row;
     });
   }
 
   async balance(userId: string): Promise<number> {
-    const rows = await this._read(userId);
+    const { rows, book, now } = await this._serialize(() => this._open(userId));
 
-    return rows.length ? rows[rows.length - 1].balanceAfter : 0;
+    return latestBalance(rows) - dueCredits(book, now);
+  }
+
+  async listBatches(userId: string): Promise<CreditBatch[]> {
+    const { book, now } = await this._serialize(() => this._open(userId));
+
+    return spendableInOrder(book)
+      .filter((batch) => batch.expiresAt === null || Date.parse(batch.expiresAt) > now)
+      .map(storedBatchToBatch);
+  }
+
+  async expireDue(userId: string): Promise<number> {
+    return this._change(userId, (account) => account.newRows.reduce((total, row) => total - row.delta, 0));
+  }
+
+  async usersWithDueCredits(limit: number): Promise<string[]> {
+    const now = this._clock();
+    const due: Array<{ userId: string; firstExpiry: string }> = [];
+
+    for (const { userId, book } of await this._serialize(() => this._readAllBooks())) {
+      const [soonest] = spendableInOrder(book);
+
+      if (soonest?.expiresAt && dueCredits(book, now) > 0) {
+        due.push({ userId, firstExpiry: soonest.expiresAt });
+      }
+    }
+
+    return due
+      .sort((first, second) => first.firstExpiry.localeCompare(second.firstExpiry))
+      .slice(0, limit)
+      .map(({ userId }) => userId);
+  }
+
+  async takeBackPayment({ userId, paymentRef, targetCredits }: TakeBackInput): Promise<LedgerEntry | null> {
+    return this._change(userId, (account) => {
+      const ledgerId = newId();
+      const taken = takeBackBatch(account.book, { ledgerId, paymentRef, targetCredits });
+      const batch = account.book.batches.find((candidate) => candidate.paymentRef === paymentRef);
+
+      if (!batch || taken === 0) {
+        return null;
+      }
+
+      return this._addRow(
+        account,
+        {
+          userId,
+          delta: -taken,
+          reason: 'payment_reversal',
+          paymentRef: `${paymentRef}#taken-back-${batch.takenBack}`,
+          note: batchNote(batch.id),
+        },
+        { id: ledgerId },
+      );
+    });
+  }
+
+  /** The local developer has no address, so nobody is warned by email here. */
+  async usersToWarn(): Promise<string[]> {
+    return [];
+  }
+
+  /** The local developer has no address, so no email is ever queued here. */
+  async claimExpiryWarning(): Promise<ClaimedWarning | null> {
+    return null;
+  }
+
+  async readBatches(batchIds: string[]): Promise<CreditBatch[]> {
+    const books = await this._serialize(() => this._readAllBooks());
+
+    return books
+      .flatMap(({ book }) => book.batches)
+      .filter((batch) => batchIds.includes(batch.id))
+      .map(storedBatchToBatch);
+  }
+
+  /** Nothing to forget: no batch is ever marked as warned here. */
+  async forgetWarning(): Promise<void> {
+    return undefined;
+  }
+
+  async dismissExpiryNotice(userId: string, upTo: string): Promise<void> {
+    await this._change(userId, ({ book, now }) => {
+      const dismissedAt = new Date(now).toISOString();
+
+      for (const batch of spendableInOrder(book)) {
+        const isCovered = batch.expiresAt !== null && Date.parse(batch.expiresAt) <= Date.parse(upTo);
+
+        if (isCovered && batch.noticeDismissedAt === null) {
+          batch.noticeDismissedAt = dismissedAt;
+        }
+      }
+    });
   }
 
   async list(userId: string, limit = 100): Promise<LedgerEntry[]> {
@@ -365,6 +593,189 @@ export class FsLedger implements Ledger {
     // Display ordering only (see the interface note) — balances never derive from this.
     return all.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(offset, offset + limit);
   }
+
+  private _safeName(userId: string): string {
+    // The user id becomes a filename — never let one traverse.
+    return userId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  }
+
+  private _file(userId: string): string {
+    return path.join(this._dir, `${this._safeName(userId)}.jsonl`);
+  }
+
+  private _bookFile(userId: string): string {
+    return path.join(this._dir, `${this._safeName(userId)}${BOOK_SUFFIX}`);
+  }
+
+  /**
+   * Serialize every mutation. Without this, two concurrent appends both read the same last row. A read that
+   * needs the rows and the batches waits its turn too, so it never sees one file without the other.
+   */
+  private _serialize<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this._chain.then(fn, fn);
+    this._chain = run.catch(() => undefined);
+
+    return run;
+  }
+
+  /** Throws when the file is there but cannot be read: a lost history must not look like an empty account. */
+  private async _read(userId: string): Promise<LedgerEntry[]> {
+    try {
+      const raw = await fs.readFile(this._file(userId), 'utf8');
+
+      return raw
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as LedgerEntry);
+    } catch (error) {
+      if (isMissingFile(error)) {
+        return [];
+      }
+
+      throw error;
+    }
+  }
+
+  /**
+   * The saved batches, or `null` for a user without any. Read and written without `await`: it is one small
+   * file of the one local user, and waiting for the disk eight more times made every change three times slower.
+   */
+  private _readBook(userId: string): BatchBook | null {
+    try {
+      return JSON.parse(readFileSync(this._bookFile(userId), 'utf8')) as BatchBook;
+    } catch (error) {
+      if (isMissingFile(error)) {
+        return null;
+      }
+
+      throw error;
+    }
+  }
+
+  private async _readAllBooks(): Promise<Array<{ userId: string; book: BatchBook }>> {
+    let fileNames: string[];
+
+    try {
+      fileNames = await fs.readdir(this._dir);
+    } catch (error) {
+      if (isMissingFile(error)) {
+        return [];
+      }
+
+      throw error;
+    }
+
+    const userIds = fileNames
+      .filter((name) => name.endsWith(BOOK_SUFFIX))
+      .map((name) => name.slice(0, -BOOK_SUFFIX.length));
+    const accounts = await Promise.all(
+      userIds.map(async (userId) => ({ userId, book: (await this._open(userId)).book })),
+    );
+
+    return accounts;
+  }
+
+  /** A user's rows and batches as they are now, with the server's present age rules. Writes nothing. */
+  private async _open(userId: string): Promise<LocalAccount> {
+    const rules = readCreditAgeSettings();
+    const now = this._clock();
+    const rows = await this._read(userId);
+    const book = this._readBook(userId) ?? emptyBatchBook(rules);
+
+    reconcileBatches(book, latestBalance(rows), newId, now);
+    applyAgeRules(book, rules, now);
+
+    return { userId, rows, newRows: [], book, now };
+  }
+
+  /** Run one change for a user: what is due expires first, then the change, then both files are saved. */
+  private _change<T>(userId: string, change: (account: LocalAccount) => T): Promise<T> {
+    return this._serialize(async () => {
+      const account = await this._open(userId);
+
+      for (const { batchId, credits, expiredAt } of expireBatches(account.book, account.now)) {
+        this._addRow(
+          account,
+          { userId, delta: -credits, reason: 'expiry', note: batchNote(batchId) },
+          { createdAt: expiredAt },
+        );
+      }
+
+      const result = change(account);
+
+      await this._save(account);
+
+      return result;
+    });
+  }
+
+  private _addRow(
+    account: LocalAccount,
+    entry: Omit<LedgerEntry, 'id' | 'balanceAfter' | 'createdAt'>,
+    given: { id?: string; createdAt?: string } = {},
+  ): LedgerEntry {
+    const row: LedgerEntry = {
+      ...entry,
+      id: given.id ?? newId(),
+      balanceAfter: latestBalance(account.rows) + entry.delta,
+      createdAt: given.createdAt ?? new Date(account.now).toISOString(),
+    };
+
+    account.rows.push(row);
+    account.newRows.push(row);
+
+    return row;
+  }
+
+  /** Put the credits of a positive row in a batch. A debt is paid first; only the rest can be spent. */
+  private _addCredits(account: LocalAccount, entry: NewLedgerEntry, previousBalance: number): void {
+    const debt = Math.max(0, -previousBalance);
+    const spendable = Math.max(0, entry.delta - debt);
+
+    if (entry.reason === 'refund') {
+      returnToBatches(
+        account.book,
+        {
+          generationId: entry.generationId ?? null,
+          refundOf: entry.refundOf ?? null,
+          amount: spendable,
+          createId: newId,
+        },
+        account.now,
+      );
+
+      return;
+    }
+
+    addBatch(
+      account.book,
+      {
+        id: newId(),
+        source: batchSourceFor(entry),
+        paymentRef: entry.paymentRef ?? null,
+        billingCountry: normalizeBillingCountry(entry.billingCountry),
+        amount: entry.delta,
+        remaining: spendable,
+        originBatchId: null,
+      },
+      account.now,
+    );
+  }
+
+  private async _save({ userId, newRows, book }: LocalAccount): Promise<void> {
+    await fs.mkdir(this._dir, { recursive: true });
+
+    if (newRows.length > 0) {
+      await fs.appendFile(this._file(userId), newRows.map((row) => `${JSON.stringify(row)}\n`).join(''), 'utf8');
+    }
+
+    // Through a temporary file: a crash in the middle of a write leaves the old batches, never half of them.
+    const bookFile = this._bookFile(userId);
+    const temporaryFile = `${bookFile}.${process.pid}.tmp`;
+
+    writeFileSync(temporaryFile, JSON.stringify(book), 'utf8');
+    renameSync(temporaryFile, bookFile);
+  }
 }
 
 /*
@@ -388,6 +799,28 @@ function rowToEntry(row: Record<string, any>): LedgerEntry {
   };
 }
 
+/** The columns of `credit_batches` a `CreditBatch` is made of. */
+interface BatchRow {
+  id: string;
+  source: CreditSource;
+  remaining: number;
+  created_at: string;
+  expires_at: string | null;
+  notice_dismissed_at: string | null;
+}
+
+/** The dates stay as Postgres wrote them: a shortened one would no longer find its own batch. */
+function rowToBatch(row: BatchRow): CreditBatch {
+  return {
+    id: row.id,
+    source: row.source,
+    remaining: row.remaining,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    noticeDismissedAt: row.notice_dismissed_at,
+  };
+}
+
 /**
  * The production ledger.
  *
@@ -402,10 +835,50 @@ function rowToEntry(row: Record<string, any>): LedgerEntry {
  * double-granting.
  */
 export class SupabaseLedger implements Ledger {
+  /** The one time this server's credit ages are written to the database. Empty until then, and after a failure. */
+  private _settingsSync: Promise<void> | undefined;
+
   constructor(private readonly _context?: unknown) {}
 
-  private async _db() {
-    return createAdminClient(this._context);
+  /** The database, after it knows this server's credit ages: every date it works out follows from them. */
+  private async _db(): Promise<SupabaseClient> {
+    const db = await createAdminClient(this._context);
+
+    this._settingsSync ??= this._syncAgeSettings(db);
+
+    try {
+      await this._settingsSync;
+    } catch (error) {
+      this._settingsSync = undefined;
+      throw error;
+    }
+
+    return db;
+  }
+
+  private async _syncAgeSettings(db: SupabaseClient): Promise<void> {
+    const { planDays, packDays, countryLimits } = readCreditAgeSettings(this._context);
+    const { error } = await db.rpc('sync_credit_age_settings', {
+      p_plan_days: planDays,
+      p_pack_days: packDays,
+      p_country_limits: countryLimits,
+    });
+
+    if (error) {
+      throw new Error(`Credit ages could not be saved: ${error.message}`);
+    }
+  }
+
+  /** Call a ledger function and throw when the database refuses it. `what` starts the error message. */
+  private async _call<T>(functionName: string, args: Record<string, unknown>, what: string): Promise<T> {
+    const db = await this._db();
+    const { data, error } = await db.rpc(functionName, args);
+
+    if (error) {
+      throw new Error(`${what} failed: ${error.message}`);
+    }
+
+    return data as T;
   }
 
   async append(entry: NewLedgerEntry): Promise<LedgerEntry> {
@@ -420,6 +893,9 @@ export class SupabaseLedger implements Ledger {
       p_payment_ref: entry.paymentRef ?? null,
       p_note: entry.note ?? null,
       p_allow_negative: mayGoNegative(entry.reason),
+      p_batch_source: entry.batchSource ?? null,
+      p_billing_country: normalizeBillingCountry(entry.billingCountry),
+      p_refund_of: entry.refundOf ?? null,
     });
 
     if (error) {
@@ -449,7 +925,7 @@ export class SupabaseLedger implements Ledger {
   }
 
   /**
-   * The latest row, by `seq` — NEVER by `created_at`.
+   * The latest row, by `seq` — NEVER by `created_at` — without credits whose date has passed.
    *
    * `created_at` is `now()`, the TRANSACTION timestamp, and two ledger rows written back-to-back
    * routinely share one. When they tie, ordering falls through to a random uuid and "the latest row"
@@ -458,17 +934,85 @@ export class SupabaseLedger implements Ledger {
    * reproduction (a generation debit followed by its auto-refund derived the wrong balance).
    */
   async balance(userId: string): Promise<number> {
+    return this._call<number>('spendable_balance', { p_user_id: userId }, 'Ledger balance read');
+  }
+
+  async listBatches(userId: string): Promise<CreditBatch[]> {
+    const rows = await this._call<BatchRow[]>('list_credit_batches', { p_user_id: userId }, 'Credit batch listing');
+
+    return rows.map(rowToBatch);
+  }
+
+  async expireDue(userId: string): Promise<number> {
+    return this._call<number>('expire_credit_batches', { p_user_id: userId }, 'Credit expiry');
+  }
+
+  async usersWithDueCredits(limit: number): Promise<string[]> {
+    return this._call<string[]>('users_with_due_credits', { p_limit: limit }, 'Search for due credits');
+  }
+
+  async takeBackPayment({ userId, paymentRef, targetCredits }: TakeBackInput): Promise<LedgerEntry | null> {
+    const rows = await this._call<Array<Record<string, any>>>(
+      'take_back_payment_credits',
+      { p_user_id: userId, p_payment_ref: paymentRef, p_target: targetCredits },
+      'Taking back a payment',
+    );
+
+    return rows.length > 0 ? rowToEntry(rows[0]) : null;
+  }
+
+  async usersToWarn(warningDays: number, limit: number): Promise<string[]> {
+    return this._call<string[]>(
+      'users_to_warn',
+      { p_warning_days: warningDays, p_limit: limit },
+      'Search for credits to warn about',
+    );
+  }
+
+  async claimExpiryWarning(userId: string, warningDays: number): Promise<ClaimedWarning | null> {
+    // With nothing to warn about, the database answers a row whose members are all null.
+    const email = await this._call<{ id: string | null; batch_ids: string[] } | null>(
+      'claim_expiry_warning',
+      { p_user_id: userId, p_warning_days: warningDays },
+      'Queueing an expiry warning',
+    );
+
+    return email?.id ? { emailId: email.id, batchIds: email.batch_ids } : null;
+  }
+
+  async readBatches(batchIds: string[]): Promise<CreditBatch[]> {
     const db = await this._db();
+    const { data, error } = await db.from('credit_batches').select('*').in('id', batchIds);
 
-    const { data } = await db
-      .from('credit_ledger')
-      .select('balance_after')
+    if (error) {
+      throw new Error(`Credit batch read failed: ${error.message}`);
+    }
+
+    return (data as BatchRow[]).map(rowToBatch);
+  }
+
+  async forgetWarning(batchIds: string[]): Promise<void> {
+    const db = await this._db();
+    const { error } = await db.from('credit_batches').update({ warned_at: null }).in('id', batchIds);
+
+    if (error) {
+      throw new Error(`Forgetting an expiry warning failed: ${error.message}`);
+    }
+  }
+
+  async dismissExpiryNotice(userId: string, upTo: string): Promise<void> {
+    const db = await this._db();
+    const { error } = await db
+      .from('credit_batches')
+      .update({ notice_dismissed_at: new Date().toISOString() })
       .eq('user_id', userId)
-      .order('seq', { ascending: false })
-      .limit(1)
-      .maybeSingle();
+      .lte('expires_at', upTo)
+      .gt('remaining', 0)
+      .is('notice_dismissed_at', null);
 
-    return data?.balance_after ?? 0;
+    if (error) {
+      throw new Error(`Closing the expiry notice failed: ${error.message}`);
+    }
   }
 
   async list(userId: string, limit = 100): Promise<LedgerEntry[]> {

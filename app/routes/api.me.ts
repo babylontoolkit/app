@@ -13,7 +13,9 @@
  */
 import { ensureBillingSweep } from '~/lib/.server/billing/sweep';
 import { json, type LoaderFunctionArgs } from '@remix-run/cloudflare';
-import { getUser } from '~/lib/.server/supabase/auth';
+import { getUser, type AuthUser } from '~/lib/.server/supabase/auth';
+import { isAccountAllowed } from '~/lib/.server/access/whitelist';
+import { readWhitelistState } from '~/lib/.server/access/whitelist-store';
 import { isSupabaseConfigured } from '~/lib/.server/supabase/client';
 import { getMediaProvider, getPlatformConfig, getPlatformModel, providersToPrice } from '~/lib/.server/agent/config';
 import { getBillingConfigSafe, getModelTiers, type ModelTierStatus } from '~/lib/.server/billing/rates';
@@ -21,13 +23,20 @@ import { modelTiersSessionHint } from '~/lib/.server/billing/premium';
 import { DEFAULT_MODEL } from '~/utils/constants';
 import { ensureSignupGrant, getLedger } from '~/lib/.server/billing/ledger';
 import { getEntitlement } from '~/lib/.server/licensing/entitlements';
-import { isStripeConfigured, CREDIT_PACKS, SUBSCRIPTION_PLANS } from '~/lib/.server/billing/stripe';
+import { CREDIT_PACKS, SUBSCRIPTION_PLANS } from '~/lib/.server/billing/catalog';
+import { readExpiryNotice } from '~/lib/.server/billing/credit-expiry';
+import { availableProviders } from '~/lib/.server/payments/settings';
 import { errorResponse } from '~/lib/.server/http';
 import { getMonitor, FUNNEL_EVENTS } from '~/lib/.server/monitoring';
 import { ensureMarketPrices, marketPriceProvidersFor } from '~/lib/.server/billing/market-price-store';
 import { resolveAgentEngine } from '~/lib/.server/agent-managed/config';
 import { offeredUserEffortLevels } from '~/lib/.server/agent/effort-offer';
+import { isSharingEnabled } from '~/lib/.server/share/publish';
 import { DEFAULT_OFFERED_EFFORT_LEVELS, type EffortLevel } from '~/lib/modules/llm/capabilities';
+import type { ExpiryNotice } from '~/types/billing';
+import { createScopedLogger } from '~/utils/logger';
+
+const logger = createScopedLogger('api.me');
 
 /**
  * The effort levels a user may pick on this deploy (`_specs/effort-selector_plan.md` D11) — a rendering
@@ -66,6 +75,75 @@ function marketPricesToRefresh(context: unknown) {
   }
 }
 
+/** Whether the closed beta is on, and whether THIS caller may use the platform under it. */
+interface ClosedBetaHint {
+  enabled: boolean;
+  allowed: boolean;
+}
+
+/**
+ * The closed-beta hint (closed-beta-whitelist T2). A rendering hint only — every door re-checks the list
+ * through `requireVerifiedUser`. GUARDED like every lookup here: an unreadable list reports the beta ON
+ * and the caller NOT allowed (a degraded capability reports off, never on), except that admins and the
+ * local developer are always allowed. Signed out, `allowed` is false whenever the beta is on.
+ */
+async function closedBetaHint(user: AuthUser | null, context: unknown): Promise<ClosedBetaHint> {
+  const alwaysAllowed = Boolean(user?.isAdmin || user?.isLocal);
+
+  try {
+    const state = await readWhitelistState(context);
+
+    if (!state.enabled) {
+      return { enabled: false, allowed: true };
+    }
+
+    return { enabled: true, allowed: user ? isAccountAllowed(user, state) : false };
+  } catch {
+    return { enabled: true, allowed: alwaysAllowed };
+  }
+}
+
+/**
+ * Add the starter credits on the first verified visit. GUARDED: without them the session still loads, and the
+ * next visit adds them, because the grant is idempotent.
+ */
+async function grantStarterCredits(userId: string, credits: number, context: unknown): Promise<void> {
+  try {
+    const granted = await ensureSignupGrant(userId, credits, context);
+
+    /*
+     * The funnel's "verified" stage (§5A). `ensureSignupGrant` returns the entry only on the FIRST
+     * verified session (null on every later idempotent call), so this fires exactly once per user —
+     * the natural place to record it, since OAuth users never touch the sign-up route.
+     */
+    if (granted) {
+      getMonitor(context).track(FUNNEL_EVENTS.VERIFIED, { userId });
+    }
+  } catch (error) {
+    logger.error(`Could not add the starter credits: ${(error as Error).message}`);
+  }
+}
+
+/** The balance, or `null` when it cannot be read. GUARDED: an outage of the ledger is not an empty account. */
+async function readBalance(userId: string, context: unknown): Promise<number | null> {
+  try {
+    return await getLedger(context).balance(userId);
+  } catch (error) {
+    logger.error(`Could not read the balance: ${(error as Error).message}`);
+    return null;
+  }
+}
+
+/** The warning about credits that end soon. GUARDED: without it the session still loads. */
+async function expiryNoticeHint(userId: string, context: unknown): Promise<ExpiryNotice | null> {
+  try {
+    return await readExpiryNotice(userId, context);
+  } catch (error) {
+    logger.error(`Could not read the expiry notice: ${(error as Error).message}`);
+    return null;
+  }
+}
+
 export async function loader({ request, context }: LoaderFunctionArgs) {
   try {
     /*
@@ -99,11 +177,13 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
      * throw.
      */
     const billing = getBillingConfigSafe(context);
+    const closedBeta = await closedBetaHint(user, context);
 
     if (!user) {
       return json({
         authenticated: false,
         accountsEnabled: isSupabaseConfigured(context),
+        closedBeta,
 
         /*
          * Even signed out, the client needs to know whether Pro machinery exists at all — because in
@@ -112,27 +192,24 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
          */
         proFeaturesEnabled: platform.proFeaturesEnabled,
         effortLevels: effortLevelsHint(context),
+        sharingEnabled: isSharingEnabled(context),
       });
     }
 
-    // The grant. Idempotent — a partial unique index means exactly one lands, however many race.
-    if (user.emailVerified && billing?.grantsEnabled) {
-      const granted = await ensureSignupGrant(user.id, billing.signupGrantCredits, context);
-
-      /*
-       * The funnel's "verified" stage (§5A). `ensureSignupGrant` returns the entry only on the FIRST
-       * verified session (null on every later idempotent call), so this fires exactly once per user —
-       * the natural place to record it, since OAuth users never touch the sign-up route.
-       */
-      if (granted) {
-        getMonitor(context).track(FUNNEL_EVENTS.VERIFIED, { userId: user.id });
-      }
+    /*
+     * The grant. Idempotent — a partial unique index means exactly one lands, however many race. Not for
+     * someone the closed beta does not let in: the grant lands on their first visit after being listed.
+     */
+    if (user.emailVerified && billing?.grantsEnabled && closedBeta.allowed) {
+      await grantStarterCredits(user.id, billing.signupGrantCredits, context);
     }
 
-    const [balance, entitlement] = await Promise.all([
-      getLedger(context).balance(user.id),
+    const [knownBalance, expiryNotice, entitlement] = await Promise.all([
+      readBalance(user.id, context),
+      expiryNoticeHint(user.id, context),
       platform.proFeaturesEnabled ? getEntitlement(user.id, context) : Promise.resolve(null),
     ]);
+    const balance = knownBalance ?? 0;
 
     /*
      * BYOK is unlocked by an ACTIVE entitlement — or by local dev, which has no license service to
@@ -157,13 +234,15 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
 
       credits: {
         balance,
+        balanceKnown: knownBalance !== null,
+        expiryNotice,
 
         /*
          * Off = beta mode: usage is recorded in full, but a zero balance blocks nobody (§4.6). The UI
          * uses this to decide whether to show an "out of credits" wall or just a usage read-out.
          */
         enforced: billing?.enforced ?? true,
-        purchasable: isStripeConfigured(context),
+        purchasable: availableProviders(context).length > 0,
         packs: CREDIT_PACKS.filter((p) => p.isActive),
 
         /*
@@ -270,6 +349,12 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
 
       effortLevels: effortLevelsHint(context),
 
+      /*
+       * Whether the toolbar offers Share (D1, D3). A rendering hint only: `POST /api/published-games` refuses a
+       * build by itself when sharing is off (D2).
+       */
+      sharingEnabled: isSharingEnabled(context),
+
       pro: {
         proFeaturesEnabled: platform.proFeaturesEnabled,
         byokUnlocked,
@@ -279,6 +364,7 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
       },
 
       accountsEnabled: isSupabaseConfigured(context),
+      closedBeta,
     });
   } catch (error) {
     return errorResponse(error);

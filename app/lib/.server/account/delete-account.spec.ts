@@ -22,6 +22,7 @@ import { FsProjectStore, setProjectStore } from '~/lib/.server/projects/store';
 import { buildObjectKey, buildPrefix } from '~/lib/.server/share/publish';
 import { FsPublishedGameStore, setPublishedGameStore } from '~/lib/.server/share/published-games';
 import { FsGitTokenStore, setGitTokenStore } from '~/lib/.server/git/token-store';
+import { FsPaymentsStore, setPaymentsStore } from '~/lib/.server/payments/store';
 import { decideAccountDeletion, deleteAccount } from './delete-account';
 import type { AuthUser } from '~/lib/.server/supabase/auth';
 
@@ -130,12 +131,13 @@ describe('deleteAccount — the property: nothing of theirs is left', () => {
 
     games = new FsPublishedGameStore(path.join(tmp, 'games'));
 
-    // All five, or this writes into the developer's real `.data/` — the stores fall back to it.
+    // All of them, or this writes into the developer's real `.data/` — the stores fall back to it.
     setObjectStore(objects);
     setChatIndex(new FsChatIndex(path.join(tmp, 'index')));
     setProjectStore(projects);
     setGitTokenStore(tokens);
     setPublishedGameStore(games);
+    setPaymentsStore(new FsPaymentsStore(path.join(tmp, 'payments')));
   });
 
   afterEach(async () => {
@@ -144,6 +146,7 @@ describe('deleteAccount — the property: nothing of theirs is left', () => {
     setProjectStore(undefined);
     setGitTokenStore(null);
     setPublishedGameStore(undefined);
+    setPaymentsStore(undefined);
     await fs.rm(tmp, { recursive: true, force: true });
   });
 

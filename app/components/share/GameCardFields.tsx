@@ -1,4 +1,4 @@
-/** The fields of a game's card: title, description, repository for remixing, gallery (SPEC §4.8). */
+/** The fields of a game's card: title, description, repository for remixing, Public or Private (SPEC §4.8). */
 import { useId, type ReactNode } from 'react';
 import { classNames } from '~/utils/classNames';
 import { MAX_GAME_DESCRIPTION_LENGTH, MAX_GAME_TITLE_LENGTH, type GalleryStatus } from '~/types/published-game';
@@ -54,12 +54,90 @@ function TextField({ label, value, onChange, error, hint, ...input }: TextFieldP
   );
 }
 
-const GALLERY_NOTES: Record<GalleryStatus, string | undefined> = {
-  none: undefined,
-  pending: 'Waiting for a review.',
-  approved: 'In the gallery. A new version, title or description is reviewed again first.',
-  rejected: 'Not added after the last review. Tick the box to ask again.',
+/** Where a shared game stands in our Gallery, in one sentence (D15). */
+export const GALLERY_STATE_SENTENCES: Record<GalleryStatus, string> = {
+  none: 'Private. Anyone with the link can play it.',
+  pending: 'Your link works now. The public Gallery lists your game after our review.',
+  approved: 'In our public Gallery. A new version is reviewed again first.',
+  rejected: 'Not accepted into the public Gallery. Share a new version to ask again.',
 };
+
+/** One of the two Gallery choices. */
+interface VisibilityOption {
+  isPublic: boolean;
+  label: string;
+  explanation: string;
+}
+
+/** Private first: a new game starts there (D15). */
+const VISIBILITY_OPTIONS: readonly VisibilityOption[] = [
+  {
+    isPublic: false,
+    label: 'Private',
+    explanation: 'Only you see it in the Gallery. Anyone with the link can play it.',
+  },
+  { isPublic: true, label: 'Public', explanation: 'Also shown to everyone in our Gallery, after our team reviews it.' },
+];
+
+const REPOSITORY_HINT =
+  "Lets other people remix your game: a Remix button in our Gallery and on your game's badge. Anyone can then " +
+  'copy all the code in that repository. Leave it empty and nobody can.';
+
+interface VisibilityChoiceProps {
+  isPublic: boolean;
+  onChange: (isPublic: boolean) => void;
+
+  /** The shared game's state, for the sentence under the choice. Absent for a game that was never shared. */
+  galleryStatus?: GalleryStatus;
+  disabled?: boolean;
+}
+
+/**
+ * Public or Private in our Gallery, as two radio cards (D15). The choice decides only whether the public
+ * Gallery lists the game, never who may play it.
+ */
+export function VisibilityChoice({ isPublic, onChange, galleryStatus, disabled }: VisibilityChoiceProps) {
+  const name = useId();
+
+  return (
+    <fieldset className="flex flex-col gap-2" disabled={disabled}>
+      <legend className="mb-1 text-sm text-bolt-elements-textSecondary">In our Gallery</legend>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        {VISIBILITY_OPTIONS.map((option) => {
+          const isChosen = option.isPublic === isPublic;
+
+          return (
+            <label
+              key={option.label}
+              className={classNames(
+                'flex cursor-pointer items-start gap-2 rounded-lg border p-3 transition-colors',
+                'focus-within:ring-2 focus-within:ring-purple-500',
+                isChosen
+                  ? 'border-purple-500 bg-purple-500/5'
+                  : 'border-bolt-elements-borderColor bg-bolt-elements-background-depth-2',
+              )}
+            >
+              <input
+                type="radio"
+                name={name}
+                className="mt-0.5 accent-purple-500"
+                checked={isChosen}
+                onChange={() => onChange(option.isPublic)}
+              />
+              <span className="flex flex-col gap-0.5">
+                <span className="text-sm font-medium text-bolt-elements-textPrimary">{option.label}</span>
+                <span className="text-xs text-bolt-elements-textSecondary">{option.explanation}</span>
+              </span>
+            </label>
+          );
+        })}
+      </div>
+      {galleryStatus && (
+        <p className="text-xs text-bolt-elements-textSecondary">{GALLERY_STATE_SENTENCES[galleryStatus]}</p>
+      )}
+    </fieldset>
+  );
+}
 
 interface GameCardFieldsProps {
   draft: CardDraft;
@@ -72,13 +150,15 @@ interface GameCardFieldsProps {
 
   /** The repository this project saves to. Offered as a button; the user decides. */
   linkedRepositoryUrl?: string;
+
+  /** The shared game's state in our Gallery. Absent for a game that was never shared. */
   galleryStatus?: GalleryStatus;
   disabled?: boolean;
 }
 
+/** The card's fields, with the Gallery choice last. */
 export function GameCardFields(props: GameCardFieldsProps) {
-  const { draft, onChange, titleError, repositoryError, linkedRepositoryUrl, galleryStatus = 'none', disabled } = props;
-  const galleryNote = GALLERY_NOTES[galleryStatus];
+  const { draft, onChange, titleError, repositoryError, linkedRepositoryUrl, galleryStatus, disabled } = props;
   const canOfferLinked = linkedRepositoryUrl && draft.repositoryUrl.trim() !== linkedRepositoryUrl;
 
   return (
@@ -96,7 +176,7 @@ export function GameCardFields(props: GameCardFieldsProps) {
         label="Description (optional)"
         value={draft.description}
         onChange={(description) => onChange({ description })}
-        placeholder="A short blurb for the play page"
+        placeholder="A short blurb for the Gallery"
         maxLength={MAX_GAME_DESCRIPTION_LENGTH}
         disabled={disabled}
       />
@@ -109,7 +189,7 @@ export function GameCardFields(props: GameCardFieldsProps) {
             onChange={(repositoryUrl) => onChange({ repositoryUrl })}
             placeholder="https://github.com/you/your-game"
             error={repositoryError}
-            hint="Adds a Remix button to your game. Anyone can then copy all the code in that repository. Leave it empty and nobody can."
+            hint={REPOSITORY_HINT}
             disabled={disabled}
           />
         </div>
@@ -124,18 +204,12 @@ export function GameCardFields(props: GameCardFieldsProps) {
           </button>
         )}
       </div>
-      <div className="flex flex-col gap-1">
-        <label className="flex items-center gap-2 text-sm text-bolt-elements-textSecondary">
-          <input
-            type="checkbox"
-            checked={draft.inGallery}
-            onChange={(event) => onChange({ inGallery: event.target.checked })}
-            disabled={disabled}
-          />
-          Show it in the public gallery (our team reviews it first)
-        </label>
-        {galleryNote && <p className="pl-5 text-xs text-bolt-elements-textSecondary">{galleryNote}</p>}
-      </div>
+      <VisibilityChoice
+        isPublic={draft.isPublic}
+        onChange={(isPublic) => onChange({ isPublic })}
+        galleryStatus={galleryStatus}
+        disabled={disabled}
+      />
     </>
   );
 }

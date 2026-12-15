@@ -64,6 +64,7 @@ carry them base64-encoded as a wire format only.
 | `app/utils/{folderImport,fileUtils}.ts` | folder import writes binaries as bytes (was: dropped, "Skipping N binary files") |
 | `app/components/git/GitUrlImport.client.tsx` | binaries excluded from the artifact so the clone's correct bytes are not overwritten by a mangled UTF-8 copy |
 | `app/components/deploy/*`, `app/routes/api.{netlify,vercel}-deploy.ts` | build output read as bytes; binaries uploaded base64 (were: `readFile(…, 'utf-8')` → U+FFFD corruption) |
+| `app/routes/api.vercel-deploy.ts`, `app/components/deploy/VercelDeploy.client.tsx` | sends only the finished build, uploaded file by file through the net-new `app/lib/.server/deploy/vercel-static.ts` (was: for React / Vite projects, the source and `.env` read as text, rebuilt by Vercel, with every binary corrupted); framework detection removed |
 
 ## Divergence map — context budget (merge hotspot: LLM context assembly)
 

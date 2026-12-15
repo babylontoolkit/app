@@ -89,14 +89,17 @@ deleting — that is what keeps the history able to explain the balance.
 | Reason | What it means | May go negative? |
 |---|---|---|
 | `grant` | Signup credits. **Once per user, ever** — enforced by a partial unique index, not an app check. | no |
-| `purchase` | Stripe pack. Idempotent on the session/payment id via a partial unique index. | no |
+| `purchase` | A paid month of a plan, or a pack, at Stripe or Xsolla. Idempotent on the payment's own id via a partial unique index. | no |
 | `generation` | An LLM build, charged against real token usage. | **yes** |
 | `media` | An image/video render (§4.16), debited UP-FRONT at the exact quoted price. Refuses at 402 instead of overdrawing (migration 0009); auto-refunds exactly once on a failed render. | no |
 | `refund` | Compensating row for a hard-failed generation or render (auto). | no |
 | `promo` | Marketing credits. | no |
 | `adjustment` | **An operator reached in and moved the number.** This is the one `pnpm credits` writes. | **yes** |
+| `expiry` | Unused credits of one batch whose date has passed. Written by the ledger itself. | no |
+| `payment_reversal` | The credits of a payment that was refunded, or lost in a dispute. | **yes** |
 
-Only `generation` and `adjustment` may drive the balance negative. `generation` must be allowed to,
+Only `generation`, `search`, `adjustment` and `payment_reversal` may drive the balance negative. A
+refunded payment must be allowed to, because the money is gone whatever was spent since. `generation` must,
 because §4.2.1 forbids killing an in-flight build for balance — the gate runs once, before the model,
 and settlement afterwards **can never refuse**. So a build that overshoots goes negative and the *next*
 gate catches it. Exposure is bounded to one generation, which is the price of never yanking a game out
@@ -250,12 +253,13 @@ numbers above are now explicit config — `SANDBOX_VM_USD_PER_HOUR` (the MEASURE
 `SANDBOX_EST_VM_HOURS_PER_KCREDIT` (the ESTIMATE; **8.33 is the ~120-credits-per-active-hour figure
 above, inverted** — change one and change the other) — and `effectivePackMargin()` re-runs the
 `MIN_PACK_MARGIN` floor with compute on the cost side. `billing.spec.ts` and `subscriptions.spec.ts`
-assert it for every active pack AND plan **at the default tier**: measured **2.67× / 2.53× / 2.41×**
-(Starter / Pro / Studio), i.e. **62.6% / 60.5% / 58.4%** GM — the band this section states, now pinned
-rather than described. The rate is **derived from `CODESANDBOX_VM_TIER`**, so those figures follow the
-tier automatically; the specs also grade Pico (3.21× / 3.04× / 2.89×) and assert the CEILING — **Micro
-($0.298/hr) puts the Pro and Studio packs and every plan UNDER the floor**, which is what makes Nano
-the last free step up.
+assert it for every active pack AND plan **at the default tier**: the **plans** measure **2.67× / 2.53× /
+2.41×** (Starter / Pro / Studio), i.e. **62.6% / 60.5% / 58.4%** GM — the band this section states, now
+pinned rather than described — and the **packs**, 20% dearer per credit, **3.21× / 3.04× / 2.89×**. The
+rate is **derived from `CODESANDBOX_VM_TIER`**, so those figures follow the tier automatically; the specs
+also grade Pico and assert the CEILING — **at Micro ($0.298/hr) no pack is under the floor any more, only
+plans: Pro (1.90×) and Studio (1.81×), with Starter at 2.01×**, which is what makes Nano the last free
+step up.
 ⚠️ A nonsensical override (including a literal `0`) falls back rather than being obeyed: obeying it
 would collapse the floor onto the LLM-only one and silently restore "compute is free".
 
@@ -290,28 +294,41 @@ All are environment config, never hardcoded (`.env.local` locally, SSM → conta
 Model PRICES are not env anymore — they live in the Marketplace price list (admin-promoted, baked
 fallback). The retired `KIE_*_DOLLARS` / `PREMIUM_*_DOLLARS` vars are REFUSED if set.
 
-## Credit packs & subscriptions (Stripe)
+## Credit packs & monthly plans (Stripe, Xsolla)
+
+Extra packs, for subscribers only:
 
 | Pack | Credits | Price | $/credit | GM @4.0 |
+|---|---|---|---|---|
+| Starter | 3,000 | $36 | $0.0120 | 79% |
+| Pro | 9,500 | $108 | $0.0114 | 78% |
+| Studio | 25,000 | $270 | $0.0108 | 77% |
+
+Monthly plans:
+
+| Plan | Credits a month | Price a month | $/credit | GM @4.0 |
 |---|---|---|---|---|
 | Starter | 3,000 | $30 | $0.0100 | 75% |
 | Pro | 9,500 | $90 | $0.0095 | 74% |
 | Studio | 25,000 | $225 | $0.0090 | 72% |
 
 The GM column is **LLM-only** raw cost at margin 4.0. While sandbox compute rides unmetered
-(the +50% placeholder above, at the Nano default tier), subtract ~12–14 points across the board
-(~58–63% effective).
+(the +50% placeholder above, at the Nano default tier), subtract ~10–14 points across the board
+(~58–63% effective for plans, ~65–69% for packs).
 
 Priced as a **premium specialty game platform** (2026-07-18): base $0.01/credit with a shallow volume
 discount to Studio, mirroring the market's shape (Lovable is a flat $0.25/message, discounting only
 2–10% at volume). At margin 4.0 a single edit costs ~$0.41 vs Lovable's $0.25 — already premium per
 unit of heavier work, so we bank the KIE cost advantage as margin rather than competing on price.
 
-Subscriptions mirror the packs monthly (Pro 9,500/mo at $90, Studio 25,000/mo at $225); credits
-never expire or reset — a plan accumulates. Defined in `app/lib/.server/billing/stripe.ts`, and
+Plans are the product: Starter 3,000, Pro 9,500 and Studio 25,000 credits a month at $30, $90 and
+$225. Packs hold the same credits at 20% more and are sold to subscribers only, so the next plan up is the
+better deal for a heavy user. Credits expire: plans after 90 days, packs after 365, with exceptions by
+country (the settings are in `.env.example`). Defined in `app/lib/.server/billing/catalog.ts`, and
 **every pack/plan must clear `MIN_PACK_MARGIN`** (`packMargin()` — the floor that caught the shipped
-0.84× loss-making pack; never add or reprice without re-running it). Purchases are idempotent on the
-Stripe session id; subscription grants fire ONLY on `invoice.paid`.
+0.84× loss-making pack; never add or reprice without re-running it). A purchase is idempotent on the
+payment's own id. Only `payments/apply-event.ts` adds paid credits, from our own order or plan record.
+Setting up Stripe, Xsolla and email: `ACCOUNTS-AND-PAYMENTS-SETUP.md`.
 
 ## Where the code lives
 
@@ -325,7 +342,10 @@ Stripe session id; subscription grants fire ONLY on `invoice.paid`.
 | Ledger (FS + Supabase) | `app/lib/.server/billing/ledger.ts` |
 | Gate, settlement, auto-refund | `app/lib/.server/billing/gate.ts` |
 | Media debit/refund (§4.16) | `app/lib/.server/media/service.ts` |
-| Stripe checkout + webhook | `app/lib/.server/billing/stripe.ts` |
+| Prices of plans and packs | `app/lib/.server/billing/catalog.ts` |
+| How long credits last | `app/lib/.server/billing/credit-age.ts` |
+| Checkout and messages of each company | `app/lib/.server/payments/stripe-gateway.ts`, `app/lib/.server/payments/xsolla-gateway.ts` |
+| Adding the credits of a payment | `app/lib/.server/payments/apply-event.ts` |
 | Schema, RLS, `append_ledger_entry` | `supabase/migrations/0001_stage3_*.sql` (+ `0009` media reason) |
 | Admin top-up route | `app/routes/api.admin.credits.ts` |
 | Local top-up script | `scripts/credits.mjs` |

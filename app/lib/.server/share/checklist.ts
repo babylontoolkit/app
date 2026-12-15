@@ -72,7 +72,7 @@ const NETWORK_CAPABLE = /\b(Colyseus|NetworkManager|createRoom|joinOrCreate|mult
  * them and the game's `sceneUrl` points there. The dialog shows only the message, so the path is appended.
  */
 export const LOCALHOST_URL_WARNING =
-  "Your game loads a scene from a local development server (http://localhost…), which a published game cannot reach. Upload the exported scene folder to your own hosting (for example an S3 bucket, a CDN or FTP) and point the game's sceneUrl at that address before publishing.";
+  "Your game loads a scene from a local development server (http://localhost…), which a shared game cannot reach. Upload the exported scene folder to your own hosting (for example an S3 bucket, a CDN or FTP) and point the game's sceneUrl at that address before sharing.";
 
 /**
  * A published game runs on strangers' machines — a local dev-server URL points at THEIR computer, not the author's (§4.8).
@@ -134,7 +134,7 @@ export function runPublishingChecklist(files: SerializedFileMap): ChecklistResul
         level: 'blocking',
         code: 'secret-in-mcp-config',
         path,
-        message: `${path} has an API key written directly into it. Move the key into .env and reference it from the config, then publish again.`,
+        message: `${path} has an API key written directly into it. Move the key into .env and reference it from the config, then share again.`,
       });
       continue;
     }
@@ -144,7 +144,7 @@ export function runPublishingChecklist(files: SerializedFileMap): ChecklistResul
         level: 'blocking',
         code: 'secret-in-source',
         path,
-        message: `${path} looks like it contains a private API key. Anyone who plays a published game can read its code, so this has to come out before you can share.`,
+        message: `${path} looks like it contains a private API key. Anyone who plays a shared game can read its code, so this has to come out before you can share.`,
       });
       continue;
     }

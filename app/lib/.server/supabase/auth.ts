@@ -21,6 +21,8 @@
  */
 import { createScopedLogger } from '~/utils/logger';
 import { env } from '~/lib/.server/env';
+import { CLOSED_BETA_MESSAGE, isAccountAllowed } from '~/lib/.server/access/whitelist';
+import { readWhitelistState } from '~/lib/.server/access/whitelist-store';
 import { createRequestClient, isSupabaseConfigured } from './client';
 
 const logger = createScopedLogger('auth');
@@ -152,12 +154,18 @@ export async function requireUser(request: Request, context?: unknown): Promise<
 }
 
 /**
- * A user who may spend credits (§4.5.1, §4.5.4).
+ * A signed-in user with a verified email, WITHOUT the closed-beta check (§4.5.1).
  *
- * Verification gates GENERATION, not browsing: an unverified account can open the builder and look
- * around, which is what keeps signup friction low. It cannot burn our money.
+ * Only for the doors that must stay open to someone taken off the invite list (plan decision 6): a
+ * build already running must be able to report its status, receive its tool results and be stopped.
+ * Everything that starts new work or takes money uses `requireVerifiedUser`, which adds the list.
+ * @param request - The incoming request carrying the session cookie.
+ * @param context - The Remix load context.
+ * @returns The verified user.
+ * @throws {UnauthorizedError} When signed out.
+ * @throws {ForbiddenError} When the email is not verified yet.
  */
-export async function requireVerifiedUser(request: Request, context?: unknown): Promise<AuthUser> {
+export async function requireVerifiedAccount(request: Request, context?: unknown): Promise<AuthUser> {
   const user = await requireUser(request, context);
 
   if (!user.emailVerified) {
@@ -165,6 +173,47 @@ export async function requireVerifiedUser(request: Request, context?: unknown): 
   }
 
   return user;
+}
+
+/**
+ * A user who may spend credits (§4.5.1, §4.5.4) — verified, and on the closed-beta invite list.
+ *
+ * Verification gates GENERATION, not browsing: an unverified account can open the builder and look
+ * around, which is what keeps signup friction low. It cannot burn our money.
+ *
+ * 🔴 The invite list lives HERE (closed-beta-whitelist, 2026-12-14) because this one check already
+ * guards building, project create / import / remix, publishing, media, sandboxes and buying — and
+ * `denyUnlessVerified` calls it too — so every one of those doors closes at once, and so does any
+ * route added later. Admins and the local developer skip it without reading the list.
+ * @param request - The incoming request carrying the session cookie.
+ * @param context - The Remix load context.
+ * @returns The verified, allowed user.
+ * @throws {UnauthorizedError} When signed out.
+ * @throws {ForbiddenError} When the email is not verified, or not on the invite list while it is on.
+ * @throws {WhitelistUnavailableError} When the list cannot be read (503, retryable) — never an open door.
+ */
+export async function requireVerifiedUser(request: Request, context?: unknown): Promise<AuthUser> {
+  const user = await requireVerifiedAccount(request, context);
+
+  await assertInvited(user, context);
+
+  return user;
+}
+
+/**
+ * Refuses a user who is not on the invite list while the closed beta is on.
+ * Admins and the local developer return before the list is read, so a storage outage never locks them out.
+ */
+async function assertInvited(user: AuthUser, context: unknown): Promise<void> {
+  if (user.isAdmin || user.isLocal) {
+    return;
+  }
+
+  const state = await readWhitelistState(context);
+
+  if (!isAccountAllowed(user, state)) {
+    throw new ForbiddenError(CLOSED_BETA_MESSAGE);
+  }
 }
 
 /** Admin routes are gated on the profile flag, separately from ordinary auth (§4.5.3). */

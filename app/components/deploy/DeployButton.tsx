@@ -146,7 +146,7 @@ export const DeployButton = ({
           <DropdownMenu.Trigger
             disabled={isDeploying || !activePreview || isStreaming}
             className={TOOLBAR_BUTTON}
-            title={!activePreview ? 'Available once your game has built' : 'Deploy your game to a hosting provider'}
+            title={!activePreview ? 'Available once your game has built' : 'Put a production copy on your own hosting'}
           >
             {isDeploying ? `Deploying to ${deployingTo}…` : 'Deploy'}
             <span className={classNames('i-ph:caret-down transition-transform')} />

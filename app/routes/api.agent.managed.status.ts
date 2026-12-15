@@ -12,11 +12,15 @@ import { json, type LoaderFunctionArgs } from '@remix-run/cloudflare';
 import { getManagedTurnStatus } from '~/lib/.server/agent-managed/control';
 import { errorResponse } from '~/lib/.server/http';
 import { requireOwnedProject } from '~/lib/.server/projects/ownership';
-import { requireVerifiedUser } from '~/lib/.server/supabase/auth';
+import { requireVerifiedAccount } from '~/lib/.server/supabase/auth';
 
 export async function loader({ request, context }: LoaderFunctionArgs) {
   try {
-    const user = await requireVerifiedUser(request, context);
+    /*
+     * `requireVerifiedAccount`, not the invite-list check: a reopened chat of someone taken off the closed-beta list
+     * must still learn that its running build is pending, so it can finish (closed-beta-whitelist decision 6).
+     */
+    const user = await requireVerifiedAccount(request, context);
     const url = new URL(request.url);
     const projectId = url.searchParams.get('projectId') ?? '';
     const project = await requireOwnedProject(user, projectId, context);

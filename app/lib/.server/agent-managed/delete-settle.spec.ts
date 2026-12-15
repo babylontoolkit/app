@@ -24,6 +24,7 @@ import { runBillingSweep } from '~/lib/.server/billing/sweep';
 import { FsChatIndex, getChatIndex, setChatIndex } from '~/lib/.server/projects/chat-index';
 import { EMPTY_COST_CURSOR, parseCostCursor, serializeCostCursor } from './session-cost';
 import { FsProjectStore, setProjectStore } from '~/lib/.server/projects/store';
+import { FsPaymentsStore, setPaymentsStore } from '~/lib/.server/payments/store';
 import { setObjectStore, type ObjectStore } from '~/lib/.server/storage';
 import { setManagedClientForTests } from './config';
 import { assertDeleteSettled, settleBeforeDelete } from './delete-settle';
@@ -71,10 +72,14 @@ beforeEach(async () => {
   vi.stubEnv('MANAGED_SESSION_HOUR_USD', '0');
   vi.stubEnv('MANAGED_SUPERSEDE_WAIT_MS', '200');
 
+  /* Local mode, whatever `.env.local` says: the sweep also looks at plans and at waiting emails. */
+  vi.stubEnv('SUPABASE_URL', '');
+
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'delete-settle-'));
   ledger = new FsLedger(path.join(tmp, 'ledger'));
   store = new FsGenerationStore(path.join(tmp, 'generations'));
   setLedger(ledger);
+  setPaymentsStore(new FsPaymentsStore(path.join(tmp, 'payments')));
   setGenerationStore(store);
   setChatIndex(new FsChatIndex(path.join(tmp, 'chats')));
   setObjectStore(memoryStore());
@@ -94,6 +99,7 @@ beforeEach(async () => {
 afterEach(async () => {
   setManagedClientForTests(undefined);
   setLedger(undefined);
+  setPaymentsStore(undefined);
   setGenerationStore(undefined);
   setChatIndex(undefined);
   setObjectStore(undefined);

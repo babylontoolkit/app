@@ -1,11 +1,14 @@
 /**
- * Serving a published build (SPEC §4.8, §5, spec/hosting.md).
+ * Addressing a published build (SPEC §4.8, §5, spec/hosting.md).
  *
  * A published project is addressed two ways, and `SHARE_DOMAIN` decides which:
  *
- * - **none (local dev)** — `http://localhost:5173/app/<shareId>`, bytes out of `.data/storage`. One
- *   machine, no S3, no DNS. This is not a degraded mode; it is the right answer for a single developer.
- * - **set, or the production default (deployed)** — `https://arcade-racer-k7m2p9qx4nrt.codewrx.app`, bytes out of the S3 bucket.
+ * - **none (local dev)** — `http://localhost:5173/app/<shareId>/`, bytes out of `.data/storage`, served by the
+ *   development server. One machine, no S3, no DNS. This is not a degraded mode; it is the right answer for a
+ *   single developer.
+ * - **set, or the production default (deployed)** — `https://arcade-racer-k7m2p9qx4nrt.codewrx.games`, served by
+ *   the codewrx.games service (CloudFront in front of its own bucket, `game-host.ts`). The live App Builder serves
+ *   no game file: it only mints the address and sends `/app/<shareId>` on to it (D9).
  *
  * Three rules this module owns:
  *
@@ -21,7 +24,7 @@
  *    key the same rejecting way the publish path does, so `<host>/../../snapshots/x` cannot walk out of
  *    the share's prefix and read another project's private snapshot.
  */
-import { buildPrefix } from './publish';
+import { buildPrefix, isSharingEnabled } from './publish';
 import { DEFAULT_SHARE_DOMAIN } from '~/config/brand';
 import { env, NotConfiguredError } from '~/lib/.server/env';
 import { configuredAppUrl, isProductionServer } from '~/lib/.server/platform-urls';
@@ -39,6 +42,15 @@ import {
  * rule is three chances for one of them to resolve a different project.
  */
 export { shareHostLabel, shareIdFromHost, type ShareTarget };
+
+/** The query a network game's link carries, so it starts without waiting for a second player (§4.8). */
+export const SOLO_LAUNCH_QUERY = '?solo=true';
+
+/** Enough of a shared game to write its link. */
+export interface PlayLinkTarget extends ShareTarget {
+  /** A network game: its link starts it alone. */
+  soloLaunch?: boolean;
+}
 
 /** A build path that tries to escape its share prefix. 404, not 403 — do not confirm the layout. */
 export class UnsafeContentPathError extends Error {
@@ -77,43 +89,29 @@ export function buildContentKey(shareId: string, requestPath: string): string {
   return `${buildPrefix(shareId)}/${segments.join('/')}`;
 }
 
-export type PlayRequestMode = 'asset' | 'game-document' | 'wrapper';
+export type PlayRequestMode = 'asset' | 'game-document';
+
+/** A last path segment with a file ending: `assets/index-a1b2.js`, `havok.wasm`, `index.html`. */
+const FILE_ENDING = /\.[a-z0-9]+$/i;
 
 /**
- * What a share request actually wants (T17b).
+ * What a request under a shared game wants.
  *
- * Three answers, and the distinction is load-bearing because the game is a BrowserRouter SPA served
- * under a prefix:
+ * - **asset**: the path has a file ending, so it is one of the build's files and its bytes are served.
+ * - **game-document**: every other path is the game's own `index.html`. The game is a single-page app with
+ *   client-side routes, so `/`, `/play` and `/any/route` all start from the same page, and a refresh on the
+ *   game's `/play` page opens the game again instead of a 404.
  *
- * - **asset** — the path has an extension: serve the build file's bytes. Unchanged.
- * - **game-document** — the request is the IFRAME loading the game (`?embed=1`, set by the wrapper's
- *   own markup, or a `sec-fetch-dest: iframe` in-game full-reload navigation): serve `index.html`'s
- *   bytes whatever the path, so the game's client-side routes resolve inside the game instead of
- *   404ing. This is SPA fallback scoped to the iframe.
+ * A shared game opens as itself: no page of ours frames it, so there is no third answer.
  *
- *   ⚠️ The game's OWN gameplay route is `/play` (SPEC §4.4c's play contract: `navigate('/play', …)`).
- *   That is exactly why the platform route serving shares is `/app/:shareId` and not `/play/:shareId` —
- *   the old shape nested one meaning of "play" inside the other (`/play/<id>/play`).
- * - **wrapper** — a person at a top-level URL: the shell page (badge + iframe).
+ * ⚠️ The game's OWN gameplay route is `/play` (SPEC §4.4c's play contract: `navigate('/play', …)`). That is why
+ * the platform route serving shares is `/app/:shareId` and not `/play/:shareId`, which would nest one meaning of
+ * "play" inside the other (`/play/<id>/play`).
  *
- * `embed` must win over everything extensionless or the wrapper recurses: the iframe's directory URL
- * has no extension, and serving it the wrapper would put a wrapper inside the wrapper forever. A
- * browser that sends neither signal (no `sec-fetch-dest`) degrades to the wrapper on in-game reloads —
- * nested chrome, but a game that still boots — never to a 404.
+ * @param path The request path under the game's address, without its leading slash.
  */
-export function resolvePlayRequest(
-  rest: string,
-  signals: { embed: boolean; secFetchDest: string | null },
-): PlayRequestMode {
-  if (/\.[a-z0-9]+$/i.test(rest)) {
-    return 'asset';
-  }
-
-  if (signals.embed || signals.secFetchDest === 'iframe') {
-    return 'game-document';
-  }
-
-  return 'wrapper';
+export function resolvePlayRequest(path: string): PlayRequestMode {
+  return FILE_ENDING.test(path) ? 'asset' : 'game-document';
 }
 
 export interface PlayOrigin {
@@ -129,7 +127,7 @@ export interface PlayOrigin {
  *
  * 🔴 **THIS ONE VALUE IS THE WHOLE DEV/PROD SPLIT, AND THAT IS DELIBERATE.** A production server with
  * nothing set uses `DEFAULT_SHARE_DOMAIN`; `undefined` is only ever development. It means "one machine,
- * no S3, everything under `.data/storage`" and every share URL is the same-origin `/app/<shareId>` the
+ * no S3, everything under `.data/storage`" and every share URL is the same-origin `/app/<shareId>/` the
  * local server already serves. Set means "deployed": builds live in the bucket and a share is reachable
  * at `<slug>-<shareId>.<domain>`. Making it one question keeps the branch OUT of every UI component —
  * `ShareDialog` renders whatever string the server hands it and has no idea which mode it is in, which
@@ -166,17 +164,21 @@ export function resolveShareDomain(context?: unknown): string | undefined {
  * var in the dialog is not the fix; handing the dialog a finished string is (SPEC §2.5 rule 2).
  *
  * Returns a RELATIVE path when no share domain is configured. The client resolves it against its own
- * origin, which reproduces the old local-dev behaviour exactly — the dev case is not a degraded mode
- * here, it is the correct answer for a single machine serving its own `.data/storage`.
+ * origin — the dev case is not a degraded mode here, it is the correct answer for a single machine serving its
+ * own `.data/storage`. That path ends in a slash: the game finds its folder from its own address, and without
+ * the last slash it looks one folder too high.
+ *
+ * A network game's link carries `?solo=true`, so it starts without waiting for a second player.
  */
-export function shareUrl(target: ShareTarget, context?: unknown): string {
+export function shareUrl(target: PlayLinkTarget, context?: unknown): string {
   const domain = resolveShareDomain(context);
+  const launch = target.soloLaunch ? SOLO_LAUNCH_QUERY : '';
 
   if (!domain) {
-    return `${SHARE_ROUTE_PREFIX}/${encodeURIComponent(target.shareId)}`;
+    return `${SHARE_ROUTE_PREFIX}/${encodeURIComponent(target.shareId)}/${launch}`;
   }
 
-  return `https://${shareHostLabel(target)}.${domain}`;
+  return `https://${shareHostLabel(target)}.${domain}${launch ? `/${launch}` : ''}`;
 }
 
 export function resolvePlayOrigin(context?: unknown): PlayOrigin {
@@ -190,16 +192,14 @@ export function resolvePlayOrigin(context?: unknown): PlayOrigin {
 }
 
 /**
- * FAIL CLOSED in production when the share domain is not separate from the app's (§5).
+ * Whether shared games may be played in production: the share domain must be separate from the app's (§5).
  *
- * Serving a shared build same-origin lets the user's game JavaScript read the app session cookie and
- * every `localStorage` key we own. Local dev accepts that (it is explicitly not the security boundary,
- * documented above and asserted in tests); PRODUCTION must not. Mirrors `assertNotLocalInProduction`:
- * rather than a config comment nobody reads, the share PATH refuses to serve while the app's address and
- * the share domain overlap (`APP_URL=https://app.example.com` with `SHARE_DOMAIN=example.com`). It is a TARGETED refusal — only `/app` is affected, not the
- * whole app — because a same-origin game is a cross-site hole, not a mere misconfiguration.
+ * A shared build on the app's origin lets the user's game JavaScript read the app session cookie and every
+ * `localStorage` key we own. Local dev accepts that (it is explicitly not the security boundary, documented above
+ * and asserted in tests); PRODUCTION must not, so an overlap (`APP_URL=https://app.example.com` with
+ * `SHARE_DOMAIN=example.com`) stops a live server with sharing on from starting (`assertShareDomainSeparate`).
  *
- * `false` → do not serve; return the refusal. `true` → isolated (prod) or local dev.
+ * `false` → the domains overlap in production. `true` → isolated (prod) or local dev.
  */
 export function isPlayServableInProduction(context?: unknown): boolean {
   if (!isProductionServer(context)) {
@@ -209,6 +209,25 @@ export function isPlayServableInProduction(context?: unknown): boolean {
   const domain = resolveShareDomain(context);
 
   return domain !== undefined && !isAppOnShareDomain(domain, context);
+}
+
+/**
+ * Refuses to start a live server that shares games on a domain overlapping the app's (§5). Called by
+ * `assertServerSettings` at boot and on every production request, so such a deploy never goes live. With
+ * sharing off nothing is shared, so the overlap does no harm and the server starts.
+ * @param context The request's context.
+ * @throws {NotConfiguredError} When this is a live server with sharing on and the two domains overlap.
+ */
+export function assertShareDomainSeparate(context?: unknown): void {
+  if (!isProductionServer(context) || !isSharingEnabled(context) || isPlayServableInProduction(context)) {
+    return;
+  }
+
+  throw new NotConfiguredError(
+    'A share domain separate from the app (SHARE_DOMAIN)',
+    "Shared games would run on the app's own domain and could read its cookies. Set SHARE_DOMAIN to a " +
+      'registrable domain of its own (e.g. codewrx.games), or turn sharing off with ENABLE_PROJECT_SHARING=false.',
+  );
 }
 
 /**

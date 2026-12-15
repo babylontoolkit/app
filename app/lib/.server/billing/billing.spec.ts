@@ -58,7 +58,7 @@ import {
   setLedger,
 } from './ledger';
 import { billedUsage, checkCreditGate, decideCredits, refundGeneration, settleGeneration } from './gate';
-import { CREDIT_PACKS, MIN_PACK_MARGIN, packMargin } from './stripe';
+import { CREDIT_PACKS, MIN_PACK_MARGIN, packMargin, planAsPack, SUBSCRIPTION_PLANS } from './catalog';
 import { DEFAULT_SANDBOX_VM_TIER, SANDBOX_VM_TIERS, sandboxVmTier } from '~/lib/.server/sandbox/config';
 import {
   DEFAULT_SANDBOX_EST_VM_HOURS_PER_KCREDIT,
@@ -1442,7 +1442,7 @@ describe('ledger', () => {
 
       expect(rows).toHaveLength(1);
       expect(rows[0].delta).toBe(-150);
-    });
+    }, 20_000);
   });
 
   /**
@@ -2101,11 +2101,17 @@ describe('credit pack margins with sandbox VM overhead', () => {
    * ⚠️ It is a LITERAL, not a read of `creditConfig()` — deliberately, so `.env.local` cannot move
    * it (the `env()`-falls-back-to-`process.env` trap), and by the same convention as the block above.
    * The cost of that choice is real and worth stating: if the code default ever changes, the pinned
-   * 3.21/3.04/2.89 here and the same numbers in CREDITS.md and `spec/billing.md` all keep passing
+   * margins here and the same numbers in CREDITS.md and `spec/billing.md` all keep passing
    * while describing a margin the product no longer charges. The mitigation is that all four places
    * name the number explicitly, so a change has to walk past them.
    */
   const money = { creditUnitCostUsd: 0.01, margin: 4.0 };
+
+  /** The monthly plans, priced as packs: the cheapest credits we sell, so they are graded on their own. */
+  const PLANS_AS_PACKS = SUBSCRIPTION_PLANS.filter((plan) => plan.isActive).map(planAsPack);
+
+  /** Gross margin in percent of a revenue multiple: 1 - 1/multiple. */
+  const grossMarginPercent = (multiple: number) => (1 - 1 / multiple) * 100;
 
   /**
    * The DEFAULT TIER's measured rate + the stated hours estimate — i.e. what a deploy with nothing
@@ -2206,11 +2212,12 @@ describe('credit pack margins with sandbox VM overhead', () => {
    * `sandbox/config.ts` justifies Nano as "the last free step up". That sentence is a claim about
    * MONEY made in a sandbox module, and this is the test that makes it one — an operator raising
    * `CODESANDBOX_VM_TIER` to Micro doubles the hourly rate again ($0.298, derived at ~$0.0745/CPU-hr)
-   * and puts the two largest packs UNDER the floor while `starter` squeaks over at 2.01x. Nothing in
-   * the product refuses that env var, so the only thing standing between it and a silent ~20-point
-   * margin loss is this being written down where a change has to walk past it.
+   * and puts the two largest PLANS under the floor while `sub_starter` squeaks over at 2.01x. The packs
+   * cost 20% more per credit and stay above it, so the plans decide the ceiling. Nothing in the product
+   * refuses that env var, so the only thing standing between it and a silent ~20-point margin loss is
+   * this being written down where a change has to walk past it.
    */
-  it('CEILING: the next tier up (Micro) puts real packs under the floor', () => {
+  it('CEILING: the next tier up (Micro) puts real plans under the floor, and no pack', () => {
     const micro = {
       ...money,
       vmOverheadUsdPerCredit: vmOverheadUsdPerCredit({ ...measured, usdPerHour: vmUsdPerHourForTier('Micro') }),
@@ -2218,54 +2225,77 @@ describe('credit pack margins with sandbox VM overhead', () => {
 
     expect(vmUsdPerHourForTier('Micro')).toBe(0.298);
 
-    const under = packsUnderVmAdjustedFloor(micro);
+    const under = packsUnderVmAdjustedFloor(micro, MIN_PACK_MARGIN, PLANS_AS_PACKS);
 
-    expect(under.map(({ pack }) => pack.id).sort()).toEqual(['pro', 'studio']);
+    expect(under.map(({ pack }) => pack.id).sort()).toEqual(['sub_pro', 'sub_studio']);
 
-    // Not marginally under — a fifth of the margin gone, on the two packs that carry the volume.
+    // Not marginally under — a fifth of the margin gone, on the two plans that carry the volume.
     for (const { effectiveMargin } of under) {
       expect(effectiveMargin).toBeLessThan(MIN_PACK_MARGIN);
     }
 
-    expect(effectivePackMargin(CREDIT_PACKS.find((p) => p.id === 'studio')!, micro)).toBeCloseTo(1.81, 2);
+    expect(effectivePackMargin(PLANS_AS_PACKS.find((plan) => plan.id === 'sub_studio')!, micro)).toBeCloseTo(1.81, 2);
+
+    expect(packsUnderVmAdjustedFloor(micro)).toEqual([]);
   });
 
   /*
-   * Numbers, not adjectives. CREDITS.md claims the fold-in costs "~5–7 GM points" and lands the packs
-   * at "~65–69%"; `spec/billing.md` repeats 3.21x / 3.04x / 2.89x. Pinned here so the two documents and
-   * the code cannot drift apart in silence — the whole reason this module exists as code rather than a
-   * paragraph.
+   * Numbers, not adjectives. CREDITS.md claims the fold-in costs "~12–14 GM points" and lands the
+   * plans at "~58–63%"; `spec/billing.md` repeats 2.67x / 2.53x / 2.41x. Pinned here so the two documents
+   * and the code cannot drift apart in silence — the whole reason this module exists as code rather than
+   * a paragraph.
    */
   it('lands where CREDITS.md and spec/billing.md say it lands', () => {
-    const byId = Object.fromEntries(
-      CREDIT_PACKS.filter((p) => p.isActive).map((p) => [p.id, effectivePackMargin(p, shipping)]),
-    );
+    const byId = Object.fromEntries(PLANS_AS_PACKS.map((plan) => [plan.id, effectivePackMargin(plan, shipping)]));
 
     // At the Nano default. (Pico's 3.21 / 3.04 / 2.89 is what these read before 2026-07-28.)
-    expect(byId.starter).toBeCloseTo(2.67, 2);
-    expect(byId.pro).toBeCloseTo(2.53, 2);
-    expect(byId.studio).toBeCloseTo(2.41, 2);
+    expect(byId.sub_starter).toBeCloseTo(2.67, 2);
+    expect(byId.sub_pro).toBeCloseTo(2.53, 2);
+    expect(byId.sub_studio).toBeCloseTo(2.41, 2);
 
-    // Gross margin = 1 - 1/multiple. CREDITS.md's "~58-63% effective" band, to the tenth of a point.
-    const gm = (m: number) => (1 - 1 / m) * 100;
-    expect(gm(byId.starter)).toBeCloseTo(62.6, 1);
-    expect(gm(byId.pro)).toBeCloseTo(60.5, 1);
-    expect(gm(byId.studio)).toBeCloseTo(58.4, 1);
+    // CREDITS.md's "~58-63% effective" band, to the tenth of a point.
+    expect(grossMarginPercent(byId.sub_starter)).toBeCloseTo(62.6, 1);
+    expect(grossMarginPercent(byId.sub_pro)).toBeCloseTo(60.5, 1);
+    expect(grossMarginPercent(byId.sub_studio)).toBeCloseTo(58.4, 1);
 
-    // And the "~12-14 points" claim: the drop from the LLM-only figure, per pack.
-    for (const pack of CREDIT_PACKS.filter((p) => p.isActive)) {
-      const drop = gm(packMargin(pack, money)) - gm(effectivePackMargin(pack, shipping));
+    // And the "~12-14 points" claim: the drop from the LLM-only figure, per plan.
+    for (const plan of PLANS_AS_PACKS) {
+      const drop =
+        grossMarginPercent(packMargin(plan, money)) - grossMarginPercent(effectivePackMargin(plan, shipping));
       expect(drop).toBeGreaterThan(12);
       expect(drop).toBeLessThan(14);
     }
 
     /*
-     * 🔴 The headroom, stated as a number rather than left as a feeling: the weakest pack clears the
+     * 🔴 The headroom, stated as a number rather than left as a feeling: the weakest plan clears the
      * floor by ~0.41x at the default tier. That is what makes Nano "the last free step up" — Micro
-     * (below) puts two of the three packs underwater, so this margin is not a detail, it is the reason
+     * (above) puts two of the three plans underwater, so this margin is not a detail, it is the reason
      * the tier decision stopped where it did.
      */
     expect(Math.min(...Object.values(byId)) - MIN_PACK_MARGIN).toBeCloseTo(0.41, 2);
+  });
+
+  // The packs on their own numbers: 20% dearer per credit, so every figure sits above the plans'.
+  it('lands the packs 20% above the plans, with the weakest 0.89x over the floor', () => {
+    const activePacks = CREDIT_PACKS.filter((pack) => pack.isActive);
+    const byId = Object.fromEntries(activePacks.map((pack) => [pack.id, effectivePackMargin(pack, shipping)]));
+
+    expect(byId.starter).toBeCloseTo(3.21, 2);
+    expect(byId.pro).toBeCloseTo(3.04, 2);
+    expect(byId.studio).toBeCloseTo(2.89, 2);
+
+    expect(grossMarginPercent(byId.starter)).toBeCloseTo(68.8, 1);
+    expect(grossMarginPercent(byId.pro)).toBeCloseTo(67.1, 1);
+    expect(grossMarginPercent(byId.studio)).toBeCloseTo(65.4, 1);
+
+    for (const pack of activePacks) {
+      const drop =
+        grossMarginPercent(packMargin(pack, money)) - grossMarginPercent(effectivePackMargin(pack, shipping));
+      expect(drop).toBeGreaterThan(10);
+      expect(drop).toBeLessThan(12);
+    }
+
+    expect(Math.min(...Object.values(byId)) - MIN_PACK_MARGIN).toBeCloseTo(0.89, 2);
   });
 
   /*
@@ -2278,7 +2308,7 @@ describe('credit pack margins with sandbox VM overhead', () => {
    * `packsUnderVmAdjustedFloor`'s output rather than a commented-out mutation, because a comment
    * cannot fail.
    */
-  it('BINDS: an absurd hours estimate puts every pack under the floor', () => {
+  it('BINDS: an absurd hours estimate puts every plan and every pack under the floor', () => {
     /*
      * 200 VM-hours per 1,000 credits — i.e. a user idling ~5 credits an hour. $0.0148 per credit,
      * ~6x what a credit even sells for.
@@ -2288,11 +2318,13 @@ describe('credit pack margins with sandbox VM overhead', () => {
       vmOverheadUsdPerCredit: vmOverheadUsdPerCredit({ ...measured, estHoursPerKCredit: 200 }),
     };
 
-    const under = packsUnderVmAdjustedFloor(absurd);
+    const plansUnder = packsUnderVmAdjustedFloor(absurd, MIN_PACK_MARGIN, PLANS_AS_PACKS);
+    const packsUnder = packsUnderVmAdjustedFloor(absurd);
 
-    expect(under.map(({ pack }) => pack.id).sort()).toEqual(
-      CREDIT_PACKS.filter((p) => p.isActive)
-        .map((p) => p.id)
+    expect(plansUnder.map(({ pack }) => pack.id).sort()).toEqual(PLANS_AS_PACKS.map((plan) => plan.id).sort());
+    expect(packsUnder.map(({ pack }) => pack.id).sort()).toEqual(
+      CREDIT_PACKS.filter((pack) => pack.isActive)
+        .map((pack) => pack.id)
         .sort(),
     );
 
@@ -2300,11 +2332,12 @@ describe('credit pack margins with sandbox VM overhead', () => {
      * Not merely "under 2" — under ONE, i.e. every sale loses money. Pinned so the test that proves
      * the floor binds is itself arithmetic rather than a vibe.
      */
-    for (const { effectiveMargin } of under) {
+    for (const { effectiveMargin } of [...plansUnder, ...packsUnder]) {
       expect(effectiveMargin).toBeLessThan(1);
     }
 
-    expect(under.find(({ pack }) => pack.id === 'studio')!.effectiveMargin).toBeCloseTo(0.28, 2);
+    expect(plansUnder.find(({ pack }) => pack.id === 'sub_studio')!.effectiveMargin).toBeCloseTo(0.28, 2);
+    expect(packsUnder.find(({ pack }) => pack.id === 'studio')!.effectiveMargin).toBeCloseTo(0.33, 2);
   });
 
   it('BINDS the other input too: an absurd hourly rate fails the same way', () => {

@@ -16,6 +16,7 @@
  * game out from under a user mid-build.
  */
 import { createScopedLogger } from '~/utils/logger';
+import { describeCreditShortage } from '~/lib/billing/credit-shortage';
 import { getMonitor } from '~/lib/.server/monitoring';
 import { ALERT_SIGNALS } from '~/lib/.server/monitoring/events';
 import { getLedger, DuplicateGenerationDebitError } from './ledger';
@@ -87,10 +88,7 @@ export async function checkCreditGate(input: CreditGateInput): Promise<CreditGat
       allowed: false,
       mode: 'credits',
       balance,
-      message:
-        balance < 0
-          ? 'You are out of credits. Add more to keep building.'
-          : 'You are out of credits. Add more to keep building.',
+      message: describeCreditShortage(balance) ?? '',
     };
   }
 

@@ -8,12 +8,14 @@
  *
  * ## The order, and why it is that order
  *
- * 1. **Every project, through the shared reaper** (`purgeProject`): AI sessions, render records, VM, row.
- * 2. **Every published game**: its files, then its record. Games outlive their projects (§4.8), so they are
+ * 1. **Every monthly plan** (`stopAllSubscriptions`), cancelled at its payment company. When that is not
+ *    confirmed, nothing is deleted: without the account nobody could cancel a plan that still charges.
+ * 2. **Every project, through the shared reaper** (`purgeProject`): AI sessions, render records, VM, row.
+ * 3. **Every published game**: its files, then its record. Games outlive their projects (§4.8), so they are
  *    found by account, never through the projects.
- * 3. **Git tokens.** The one credential we hold on the user's behalf.
- * 4. **Old uploads**, from when reference pictures were kept on the server. Nothing writes them now.
- * 5. **The auth user** — which cascades `profiles`, `entitlements` and `asset_entitlements`.
+ * 4. **Git tokens.** The one credential we hold on the user's behalf.
+ * 5. **Old uploads**, from when reference pictures were kept on the server. Nothing writes them now.
+ * 6. **The auth user** — which cascades `profiles`, `entitlements` and `asset_entitlements`.
  *
  * 🔴 **The identity goes LAST, and a failed purge ABORTS before it.** The user id is the only handle on
  * everything above: `projects.user_id` is how their projects are found, and each project id is how its
@@ -43,7 +45,8 @@ import { deleteEverythingUnder, purgeProject } from '~/lib/.server/projects/purg
 import { getGitTokenStore } from '~/lib/.server/git/token-store';
 import { deleteGamesOfUser } from '~/lib/.server/share/publish';
 import { createAdminClient, isSupabaseConfigured } from '~/lib/.server/supabase/client';
-import { getMonitor } from '~/lib/.server/monitoring';
+import { ALERT_SIGNALS, getMonitor } from '~/lib/.server/monitoring';
+import { stopAllSubscriptions } from '~/lib/.server/payments/manage';
 import { createScopedLogger } from '~/utils/logger';
 import type { AuthUser } from '~/lib/.server/supabase/auth';
 
@@ -121,6 +124,31 @@ export interface DeletionResult {
 }
 
 /**
+ * Cancels every plan of this account, as the condition for deleting anything.
+ *
+ * @throws AccountDeletionError when a payment company does not confirm it or our records cannot be read.
+ */
+async function stopPlansOrRefuse(userId: string, context: unknown): Promise<void> {
+  try {
+    await stopAllSubscriptions(userId, context);
+  } catch (error) {
+    const reason = (error as Error)?.message ?? String(error);
+
+    logger.error(`Could not stop the plans of ${userId}, so nothing was deleted: ${reason}`);
+    getMonitor(context).alert(
+      ALERT_SIGNALS.LEDGER_INTEGRITY,
+      `An account was not deleted because its monthly plan could not be stopped: ${reason}`,
+      { severity: 'critical', scope: 'account.stop-plan', userId },
+    );
+
+    throw new AccountDeletionError(
+      'We could not stop your monthly plan, so your account was not deleted. Please try again in a few minutes.',
+      503,
+    );
+  }
+}
+
+/**
  * Execute the deletion. Assumes `decideAccountDeletion` has already said yes.
  *
  * Throws on the first failure that would leave orphaned bytes — the caller reports it and the user can
@@ -128,6 +156,8 @@ export interface DeletionResult {
  * project already purged is simply not in the list on the second pass).
  */
 export async function deleteAccount(user: AuthUser, context?: unknown): Promise<DeletionResult> {
+  await stopPlansOrRefuse(user.id, context);
+
   const projects = await getProjectStore(context).listByUser(user.id);
 
   /*

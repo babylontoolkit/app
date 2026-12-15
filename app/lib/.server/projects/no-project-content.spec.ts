@@ -20,6 +20,9 @@ const APP_DIR = path.resolve(process.cwd(), 'app');
 const ALLOWED_WRITES: Record<string, string[]> = {
   // Published builds: the one thing we host.
   'lib/.server/share/publish.ts': ['key', 'file.key'],
+
+  // The codewrx.games bucket: publish.ts's builds, passed through with their delivery headers (T4).
+  'lib/.server/share/game-host.ts': ['key'],
   'lib/.server/share/published-games.ts': ['toStored(created)', 'toStored(next)'],
 
   // A render on its way to the browser. Its prompt goes once the file is saved (`media/user-words.ts`).
@@ -35,12 +38,16 @@ const ALLOWED_WRITES: Record<string, string[]> = {
   'lib/.server/sandbox/template-pin.ts': ['SANDBOX_TEMPLATE_PIN_KEY'],
   'lib/.server/billing/market-price-store.ts': ['versionKey(provider, versionId)', 'pointerKey(provider)'],
 
+  // The closed-beta invite list: emails and domains of people, never a project (closed-beta-whitelist T1).
+  'lib/.server/access/whitelist-store.ts': ['WHITELIST_KEY'],
+
   // Account records: ids, states and encrypted sign-ins. `FIELDS` below checks the two about projects.
   'lib/.server/projects/store.ts': ['row'],
   'lib/.server/projects/chat-index.ts': ['created', 'updated', 'rest', '{…}'],
   'lib/.server/bridge/store.ts': ['next', 'updated', 'row', 'reportedJob(row, reportedAt)', '{…}'],
   'lib/.server/git/token-store.ts': ['{…}'],
   'lib/.server/git/resolve.ts': ['updated'],
+  'lib/.server/payments/store.ts': ['saved', '{…}'],
   'routes/api.git.callback.$provider.ts': ['{…}'],
 };
 

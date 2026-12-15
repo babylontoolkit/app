@@ -1,10 +1,17 @@
 /**
- * `/gallery` — the public showcase of shared games (SPEC §4.8).
+ * `/gallery` — the public showcase of shared games (SPEC §4.8), and a signed-in developer's own games.
  *
  * The zero-cost "take a peek" funnel: a grid of admin-approved games anyone can play (free to us — the
  * builds are static on the CDN) and, when the game has a public repository, remix. The loader reads the same
  * projection the API uses (approved only, public fields only), so the page and the API can never disagree about
  * what is public.
+ *
+ * Above the public grid a signed-in developer sees **Your games**: every game of theirs that is online, Private
+ * ones included, each with its state (D15). It is read for the caller only (`listOwnGames`), so nobody else ever
+ * sees a private game listed. A visitor who is signed out, or who has no games, sees no section.
+ *
+ * Each public card has a small **Report** link to `/report/<shareId>`: a shared game opens as itself, with
+ * nothing of ours drawn on it, so the Gallery is where anyone reports one, with or without an account.
  */
 import { json, type LoaderFunctionArgs, type MetaFunction } from '@remix-run/cloudflare';
 import { Link, useLoaderData, useNavigation } from '@remix-run/react';
@@ -12,7 +19,10 @@ import { Header } from '~/components/header/Header';
 import { CARD_FRAME, CARD_MAIN_BUTTON } from '~/components/projects/control-styles';
 import BackgroundRays from '~/components/ui/BackgroundRays';
 import { brand } from '~/config/brand';
-import { listGallery, type GalleryEntry } from '~/lib/.server/share/gallery';
+import { listGallery, listOwnGames, type GalleryEntry, type OwnGalleryEntry } from '~/lib/.server/share/gallery';
+import { getUser } from '~/lib/.server/supabase/auth';
+import { GALLERY_STATE_LABELS } from '~/lib/share/published-games-client';
+import type { GalleryStatus } from '~/types/published-game';
 import { classNames } from '~/utils/classNames';
 
 const GAMES_PER_PAGE = 48;
@@ -27,13 +37,17 @@ export const meta: MetaFunction = () => [
 
 export async function loader({ request, context }: LoaderFunctionArgs) {
   const remixableOnly = new URL(request.url).searchParams.get('remix') === '1';
-  const games = await listGallery({ limit: GAMES_PER_PAGE, remixableOnly }, context);
+  const user = await getUser(request, context);
+  const [games, ownGames] = await Promise.all([
+    listGallery({ limit: GAMES_PER_PAGE, remixableOnly }, context),
+    user ? listOwnGames(user.id, context) : Promise.resolve<OwnGalleryEntry[]>([]),
+  ]);
 
-  return json({ games, remixableOnly });
+  return json({ games, ownGames, remixableOnly });
 }
 
 export default function Gallery() {
-  const { games, remixableOnly } = useLoaderData<typeof loader>();
+  const { games, ownGames, remixableOnly } = useLoaderData<typeof loader>();
   const isLoading = useNavigation().state === 'loading';
   const hasNoGamesAtAll = games.length === 0 && !remixableOnly;
 
@@ -51,6 +65,11 @@ export default function Gallery() {
           </div>
           {!hasNoGamesAtAll && <GalleryFilter remixableOnly={remixableOnly} />}
         </div>
+
+        <YourGames games={ownGames} />
+        {ownGames.length > 0 && (
+          <h2 className="mt-10 text-lg font-semibold text-bolt-elements-textPrimary">The public Gallery</h2>
+        )}
 
         {games.length === 0 ? (
           <EmptyGallery remixableOnly={remixableOnly} />
@@ -109,14 +128,67 @@ function GalleryFilter({ remixableOnly }: { remixableOnly: boolean }) {
 function EmptyGallery({ remixableOnly }: { remixableOnly: boolean }) {
   return (
     <p className="mt-16 text-center text-bolt-elements-textSecondary">
-      {remixableOnly
-        ? 'No game in the gallery can be remixed yet.'
-        : 'No games featured yet. Be the first: build one and submit it to the gallery.'}
+      {remixableOnly ? 'No game in the gallery can be remixed yet.' : 'No games here yet. Build one and share it.'}
     </p>
   );
 }
 
-function GalleryCard({ game }: { game: GalleryEntry }) {
+/** The heading id of *Your games*, which labels the section. */
+const YOUR_GAMES_HEADING_ID = 'your-games';
+
+/** The colour of each state's chip on *Your games*. */
+const STATE_CHIP_TONES: Record<GalleryStatus, string> = {
+  none: 'bg-bolt-elements-background-depth-3 text-bolt-elements-textSecondary',
+  pending: 'bg-yellow-500/10 text-yellow-700 dark:text-yellow-400',
+  approved: 'bg-green-500/10 text-green-700 dark:text-green-400',
+  rejected: 'bg-bolt-elements-background-depth-3 text-bolt-elements-textSecondary',
+};
+
+/**
+ * *Your games*: the signed-in developer's own games that are online, Private ones included, newest first.
+ * Renders nothing when there are none.
+ */
+function YourGames({ games }: { games: OwnGalleryEntry[] }) {
+  if (games.length === 0) {
+    return null;
+  }
+
+  return (
+    <section className="mt-8" aria-labelledby={YOUR_GAMES_HEADING_ID}>
+      <h2 id={YOUR_GAMES_HEADING_ID} className="text-lg font-semibold text-bolt-elements-textPrimary">
+        Your games
+      </h2>
+      <p className="mt-1 text-sm text-bolt-elements-textSecondary">
+        Only you see this list. A private game is not in the public Gallery, and anyone with its link can still play it.
+      </p>
+      <ul className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+        {games.map((game) => (
+          <li key={game.shareId} className={CARD_FRAME}>
+            <GalleryCard game={game} state={game.galleryStatus} />
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+interface GalleryCardProps {
+  game: GalleryEntry;
+
+  /** Shown on *Your games* only: where the game stands in our Gallery. */
+  state?: GalleryStatus;
+}
+
+/** Where anyone reports a shared game, signed in or not. */
+function reportPath(shareId: string): string {
+  return `/report/${encodeURIComponent(shareId)}`;
+}
+
+/**
+ * One game: its title and description, Play, and Remix when it has a public repository. A public card has a
+ * small Report link; a card on *Your games* does not, because it is the reader's own game.
+ */
+function GalleryCard({ game, state }: GalleryCardProps) {
   const { shareId, url, title, description, canRemix } = game;
 
   return (
@@ -126,6 +198,30 @@ function GalleryCard({ game }: { game: GalleryEntry }) {
           {title}
         </h2>
         {description && <p className="text-sm text-bolt-elements-textSecondary mt-1 line-clamp-2">{description}</p>}
+        {state && (
+          <p className="mt-2 flex text-xs">
+            <span
+              className={classNames(
+                'inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium',
+                STATE_CHIP_TONES[state],
+              )}
+            >
+              {state === 'none' && <span className="i-ph:lock-simple" aria-hidden="true" />}
+              {GALLERY_STATE_LABELS[state]}
+            </span>
+          </p>
+        )}
+        {!state && (
+          <p className="mt-2 text-xs">
+            <Link
+              to={reportPath(shareId)}
+              className="text-bolt-elements-textTertiary hover:text-bolt-elements-textSecondary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 rounded"
+              aria-label={`Report ${title}`}
+            >
+              Report
+            </Link>
+          </p>
+        )}
       </div>
       <div className="flex border-t border-bolt-elements-borderColor text-sm">
         <a href={url} target="_blank" rel="noreferrer" className={CARD_MAIN_BUTTON} aria-label={`Play ${title}`}>

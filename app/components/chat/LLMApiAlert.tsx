@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import type { LlmErrorAlertType } from '~/types/actions';
+import { OutOfCreditsActions } from '~/components/billing/OutOfCreditsActions';
 import { classNames } from '~/utils/classNames';
 
 interface Props {
@@ -10,10 +11,15 @@ interface Props {
 export default function LlmErrorAlert({ alert, clearAlert }: Props) {
   const { title, description, provider, errorType } = alert;
 
+  // Out of credits is no fault: the server's own sentence says why, and the links lead on.
+  const isOutOfCredits = errorType === 'credits';
+
   const getErrorIcon = () => {
     switch (errorType) {
       case 'authentication':
         return 'i-ph:key-duotone';
+      case 'credits':
+        return 'i-ph:lightning-duotone';
       case 'rate_limit':
         return 'i-ph:clock-duotone';
       case 'quota':
@@ -71,9 +77,9 @@ export default function LlmErrorAlert({ alert, clearAlert }: Props) {
               transition={{ delay: 0.2 }}
               className="mt-2 text-sm text-bolt-elements-textSecondary"
             >
-              <p>{getErrorMessage()}</p>
+              {isOutOfCredits ? <p className="whitespace-pre-line">{description}</p> : <p>{getErrorMessage()}</p>}
 
-              {description && (
+              {description && !isOutOfCredits && (
                 <div className="text-xs text-bolt-elements-textSecondary p-2 bg-bolt-elements-background-depth-3 rounded mt-4 mb-4">
                   Error Details: {description}
                 </div>
@@ -86,7 +92,8 @@ export default function LlmErrorAlert({ alert, clearAlert }: Props) {
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.3 }}
             >
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                {isOutOfCredits && <OutOfCreditsActions />}
                 <button
                   onClick={clearAlert}
                   className={classNames(

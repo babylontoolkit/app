@@ -61,6 +61,27 @@ interface Env {
   STRIPE_SECRET_KEY: string;
   STRIPE_PUBLISHABLE_KEY: string;
   STRIPE_WEBHOOK_SECRET: string;
+  XSOLLA_MERCHANT_ID: string;
+  XSOLLA_PROJECT_ID: string;
+  XSOLLA_API_KEY: string;
+  XSOLLA_WEBHOOK_SECRET: string;
+
+  /** Xsolla takes real payments only when this is exactly "false". */
+  XSOLLA_SANDBOX: string;
+
+  /** Tests only: the local stand-in for the payment companies. Delivered so a production server can refuse it. */
+  PAYMENTS_STAND_IN_URL: string;
+
+  /** How long credits last, in days (0 = never), the country limits, and the warning before they expire. */
+  MAX_CREDIT_AGE_DAYS: string;
+  MAX_PACK_CREDIT_AGE_DAYS: string;
+  CREDIT_AGE_COUNTRY_LIMITS: string;
+  CREDIT_EXPIRY_WARNING_DAYS: string;
+
+  /** Email (Resend): its key, the sender of credit warnings, and how many may go out in a day. */
+  RESEND_API_KEY: string;
+  EMAIL_FROM: string;
+  EMAIL_DAILY_LIMIT: string;
 
   /**
    * KIE — a MEDIA provider (renders + its price list). Anthropic Managed Agents is the only LLM path since
@@ -103,7 +124,11 @@ interface Env {
   CREDIT_UNIT_COST_USD: string;
   SIGNUP_GRANT_CREDITS: string;
 
-  /** Object storage (`spec/hosting.md`) — published builds, template pins, the platform's own documents. */
+  /** The closed beta (`access/whitelist-store.ts`): the switch's starting position, and emails always allowed. */
+  WHITELIST_ENABLED: string;
+  WHITELIST_EMAILS: string;
+
+  /** Object storage (`spec/hosting.md`) — template pins and the platform's own documents. Shared games use GAMES_*. */
   S3_BUCKET: string;
   S3_REGION: string;
   S3_ACCESS_KEY_ID: string;
@@ -204,7 +229,15 @@ interface Env {
   /** Skills, git import, sharing, sandbox cost model. */
   SKILLS_EXCLUDE: string;
   GIT_CLONE_MAX_MB: string;
+  ENABLE_PROJECT_SHARING: string;
   SHARE_DOMAIN: string;
+
+  /** The codewrx.games service (`app/lib/.server/share/game-host.ts`): its own AWS account, all five or none. */
+  GAMES_S3_BUCKET: string;
+  GAMES_S3_REGION: string;
+  GAMES_S3_ACCESS_KEY_ID: string;
+  GAMES_S3_SECRET_ACCESS_KEY: string;
+  GAMES_CLOUDFRONT_DISTRIBUTION_ID: string;
   SANDBOX_VM_USD_PER_HOUR: string;
   SANDBOX_EST_VM_HOURS_PER_KCREDIT: string;
 

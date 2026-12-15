@@ -163,11 +163,11 @@ export default function SavingProjects() {
                 <strong>A chat:</strong> its file is deleted from the project folder. The game does not change.
               </li>
               <li>
-                <strong>A published game:</strong> it stays online when you delete its project, unless you tick{' '}
+                <strong>A shared game:</strong> it stays online when you delete its project, unless you tick{' '}
                 <strong>Also take the game offline</strong>. You can take it offline later from the dashboard.
               </li>
               <li>
-                <strong>Your account:</strong> your published games are deleted. The folders on your computer are not
+                <strong>Your account:</strong> your shared games are deleted. The folders on your computer are not
                 touched.
               </li>
             </ul>
@@ -175,16 +175,20 @@ export default function SavingProjects() {
 
           <Question q="Who can see my game?">
             <p>
-              Only you, until you press <strong>Share</strong>. Then we put the finished, playable game online, and
-              anyone with the link can play it. Your project files and chats stay on your computer.
+              Only you, until you press <strong>Share</strong>. Then we put the finished, playable game online and add
+              it to our Gallery, and anyone with the link can play it. It starts as <strong>Private</strong>: only you
+              see it in the Gallery. Choose <strong>Public</strong> and everyone sees it there too, after our team
+              reviews it. Your project files and chats stay on your computer.
+            </p>
+            <p>
+              <strong>Deploy</strong> is the other way: it puts a production copy on your own hosting, such as Netlify
+              or Vercel.
             </p>
             <p>
               If you add a public repository address when you share, anyone can copy the code there and make their own
               version. Leave it empty and nobody can remix your game.
             </p>
-            <p>
-              A published game is not a backup. It is only the playable version, and we may take it down at any time.
-            </p>
+            <p>A shared game is not a backup. It is only the playable version, and we may take it down at any time.</p>
           </Question>
 
           <Question q="Where do my conversations with the AI go?">

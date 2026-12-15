@@ -25,11 +25,12 @@ import { randomInt } from 'node:crypto';
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
 import { base64ByteLength, base64ToBytes } from '~/lib/binary/binary-files';
 import { stripSandboxRootPrefix } from '~/lib/common/sandbox-paths';
-import { envNumber } from '~/lib/.server/env';
+import { env, envNumber } from '~/lib/.server/env';
 import { getMonitor } from '~/lib/.server/monitoring';
 import { NotFoundError } from '~/lib/.server/projects/ownership';
 import { isSecretPath } from '~/lib/git/paths';
-import { getObjectStore, type ObjectStore, type StoredObject } from '~/lib/.server/storage';
+import { isProductionServer } from '~/lib/.server/platform-urls';
+import type { ObjectStore, StoredObject } from '~/lib/.server/storage';
 import { isSourceMap, mayReferenceSourceMap, withoutSourceMapReferences } from '~/lib/share/source-maps';
 import { MAX_DNS_LABEL, MAX_SHARE_SLUG_LENGTH, SHARE_ID_LENGTH } from '~/lib/share-host';
 import {
@@ -39,6 +40,8 @@ import {
   type PublishedGame,
 } from '~/types/published-game';
 import { createScopedLogger } from '~/utils/logger';
+import { clearGameCache, getGameStore, isGameHostConfigured } from './game-host';
+import { addLinkPreview, type LinkPreviewCard } from './link-preview';
 import { getPublishedGameStore } from './published-games';
 import { closeReportsForGame } from './reports';
 
@@ -79,7 +82,7 @@ export class UnsafeBuildPathError extends Error {
   readonly isRetryable = false;
 
   constructor(path: string) {
-    super(`That build contains a file path we cannot publish safely: ${path}`);
+    super(`That build contains a file path we cannot share safely: ${path}`);
     this.name = 'UnsafeBuildPathError';
   }
 }
@@ -150,7 +153,7 @@ export class RootAbsoluteAssetError extends Error {
       `This build cannot run at its share address: index.html points at ${refs
         .map((r) => `"${r}"`)
         .join(', ')} — root-absolute paths that break under /play/<id>/. ` +
-        `Publish again (the platform builds shares with a relative base); if the project overrides vite's ` +
+        `Share again (the platform builds shares with a relative base); if the project overrides vite's ` +
         `"base" during its build, set it to "./".`,
     );
     this.name = 'RootAbsoluteAssetError';
@@ -192,7 +195,7 @@ export class UnmountableRouterBasenameError extends Error {
         `    return new URL(import.meta.env.BASE_URL, window.location.href).pathname;\n` +
         `  }\n\n` +
         `  <BrowserRouter basename={appBasename()}>\n\n` +
-        `Then publish again. (Projects created from the current starter already do this.)`,
+        `Then share again. (Projects created from the current starter already do this.)`,
     );
     this.name = 'UnmountableRouterBasenameError';
   }
@@ -392,13 +395,38 @@ export function buildObjectKey(shareId: string, rawPath: string): string {
   return `${buildPrefix(shareId)}/${segments.join('/')}`;
 }
 
+/** The setting that turns Share on and off (D1). */
+const SHARING_SWITCH = 'ENABLE_PROJECT_SHARING';
+
+/** The only values of {@link SHARING_SWITCH} that turn sharing off. */
+const SHARING_OFF_VALUES: ReadonlySet<string> = new Set(['false', '0']);
+
+/**
+ * Is Share on for this server (D1)? On by default: nothing set, an empty value or anything but `false` / `0`
+ * keeps the switch on. A live server also needs the codewrx.games service (D8): until its settings are there,
+ * sharing is off and the App Builder goes live with Deploy alone. In development games stay in the local folder,
+ * so the switch is all it takes. With sharing off, no build is stored; games already online stay online and
+ * their owners can still edit or take them offline (D2).
+ * @param context - The request's context, for the server's settings.
+ * @returns `true` unless `ENABLE_PROJECT_SHARING` is `false` or `0`, or this is a live server without codewrx.games.
+ */
+export function isSharingEnabled(context?: unknown): boolean {
+  const setting = env(context, SHARING_SWITCH)?.trim().toLowerCase();
+
+  if (setting !== undefined && SHARING_OFF_VALUES.has(setting)) {
+    return false;
+  }
+
+  return !isProductionServer(context) || isGameHostConfigured(context);
+}
+
 /** A game staff took down. The owner may read its record; nothing may be published to it again. */
 export class GameRemovedError extends Error {
   readonly statusCode = 410;
   readonly isRetryable = false;
 
   constructor() {
-    super('Our team took this game down, so it cannot be changed or published again.');
+    super('Our team took this game down, so it cannot be changed or shared again.');
     this.name = 'GameRemovedError';
   }
 }
@@ -413,7 +441,10 @@ export interface GameCardInput {
   /** An address `readPublicRepository` returned, or `null` to clear it. Never the text the user typed. */
   repositoryUrl?: string | null;
 
-  /** Ask for a gallery review, or withdraw from the gallery. Only staff approve (§5). */
+  /**
+   * Public (`true`) or Private (`false`) in our Gallery (D15). Public asks for a review; only staff approve
+   * (§5). Absent on a new build means Private; absent on a card edit keeps the choice the owner last made.
+   */
   submitToGallery?: boolean;
 }
 
@@ -494,7 +525,7 @@ function assertBuildFits(files: Array<[string, BuildFile]>, context?: unknown): 
 
   if (files.length > fileLimit) {
     throw new BuildTooLargeError(
-      `That build has too many files (${files.length} > ${fileLimit}). Raise BUILD_MAX_FILES to publish it.`,
+      `That build has too many files (${files.length} > ${fileLimit}). Raise BUILD_MAX_FILES to share it.`,
     );
   }
 
@@ -508,7 +539,7 @@ function assertBuildFits(files: Array<[string, BuildFile]>, context?: unknown): 
     /* Say the size and the limit — "too large" alone leaves the operator nothing to act on. */
     throw new BuildTooLargeError(
       `That build is ${(bytes / BYTES_PER_MB).toFixed(1)}MB, over the ${Math.round(byteLimit / BYTES_PER_MB)}MB ` +
-        'publish limit. Raise BUILD_MAX_MB to publish it.',
+        'share limit. Raise BUILD_MAX_MB to share it.',
     );
   }
 }
@@ -595,10 +626,28 @@ function entryDocumentKey(shareId: string): string {
 }
 
 /**
+ * Write the game card into the stored copy of the entry page, so a pasted link shows the game's title and
+ * description. Only the copy on the share address changes; the user's project file is never touched.
+ */
+function withLinkPreview(
+  files: Array<[string, BuildFile]>,
+  shareId: string,
+  card: LinkPreviewCard,
+): Array<[string, BuildFile]> {
+  const entryKey = entryDocumentKey(shareId);
+
+  return files.map(([path, file]): [string, BuildFile] =>
+    !file.isBinary && buildObjectKey(shareId, path) === entryKey
+      ? [path, { ...file, content: addLinkPreview(file.content, card) }]
+      : [path, file],
+  );
+}
+
+/**
  * Everything a build writes, decided before anything is written: one bad path, a build over the caps or one
  * that cannot boot fails the publish and leaves storage as it was.
  */
-function planBuild(shareId: string, dist: SerializedFileMap, context?: unknown): PlannedFile[] {
+function planBuild(shareId: string, dist: SerializedFileMap, card: LinkPreviewCard, context?: unknown): PlannedFile[] {
   const files = Object.entries(withoutSourceMaps(dist)).filter(
     (entry): entry is [string, BuildFile] => entry[1]?.type === 'file',
   );
@@ -610,15 +659,14 @@ function planBuild(shareId: string, dist: SerializedFileMap, context?: unknown):
   assertBuildFits(files, context);
 
   const repaired = repairBuiltCode(files, shareId);
-  const planned = repaired.map(([path, file]) => ({
+
+  assertBuildBoots(repaired, shareId);
+
+  return withLinkPreview(repaired, shareId, card).map(([path, file]) => ({
     key: buildObjectKey(shareId, path),
     bytes: file.isBinary ? base64ToBytes(file.content) : new TextEncoder().encode(file.content),
     path,
   }));
-
-  assertBuildBoots(repaired, shareId);
-
-  return planned;
 }
 
 /** What each touched key held before this publish: the bytes, or `null` for a key that was not there. */
@@ -681,7 +729,7 @@ async function replaceBuild<T>(
   context?: unknown,
 ): Promise<T> {
   const { shareId, planned, saveRecord } = input;
-  const objects = getObjectStore(context);
+  const objects = getGameStore(context);
   const previous = await objects.list(buildPrefix(shareId));
   const existing = new Set(previous.map((object) => object.key));
   const undo: UndoLog = new Map();
@@ -736,27 +784,45 @@ function cleanText(text: string | undefined, maxLength: number): string | undefi
   return text?.trim().slice(0, maxLength) || undefined;
 }
 
+/** What the owner changed, for {@link galleryStatusAfter}. */
+interface GalleryChange {
+  /** Public (`true`) or Private (`false`); absent keeps the owner's last choice, or Private for a new build. */
+  submitToGallery?: boolean;
+
+  /** A new build: a new game or a new version. */
+  isNewBuild: boolean;
+
+  /** The title or the description changed. */
+  contentChanged: boolean;
+}
+
 /**
- * The gallery state after the owner changed something a visitor sees.
+ * The Gallery state after the owner shared a build or edited the card (D15, D17).
  *
- * Staff approve what they reviewed, so a new build or new words send an approved game back to review. Adding
- * or removing the repository address does not.
+ * Private is always `none`: online and never in the public list. Public is `pending` for a new game, a new
+ * version, or a game that was private, because staff review what the public list shows. On a card edit an
+ * approved game goes back to review when its title or description changed; otherwise every state is kept, so
+ * a rejected game asks again only with a new version. Adding or removing the repository address changes
+ * nothing.
  */
-function galleryStatusAfter(
-  game: PublishedGame | undefined,
-  change: { submitToGallery?: boolean; contentChanged: boolean },
-): GalleryStatus {
-  if (change.submitToGallery === false) {
+function galleryStatusAfter(game: PublishedGame | undefined, change: GalleryChange): GalleryStatus {
+  const current = game?.galleryStatus ?? 'none';
+  const lastChoiceWasPublic = !change.isNewBuild && current !== 'none';
+  const isPublic = change.submitToGallery ?? lastChoiceWasPublic;
+
+  if (!isPublic) {
     return 'none';
   }
 
-  const current = game?.galleryStatus ?? 'none';
-
-  if (current === 'approved') {
-    return change.contentChanged ? 'pending' : 'approved';
+  if (change.isNewBuild || current === 'none') {
+    return 'pending';
   }
 
-  return change.submitToGallery ? 'pending' : current;
+  if (current === 'approved' && change.contentChanged) {
+    return 'pending';
+  }
+
+  return current;
 }
 
 /** The card fields of a publish or an edit, ready to store. */
@@ -787,21 +853,30 @@ function cardAfter(game: PublishedGame | undefined, card: GameCardInput) {
  */
 export async function publishBuild(input: PublishInput, context?: unknown): Promise<PublishResult> {
   const shareId = input.game?.shareId ?? generateShareId();
-  const planned = planBuild(shareId, input.dist, context);
-  const buildBytes = planned.reduce((total, file) => total + file.bytes.byteLength, 0);
   const soloLaunch = input.soloLaunch ?? false;
   const games = getPublishedGameStore(context);
 
-  const game = await oneChangeAtATime(shareId, async () => {
+  /*
+   * Planned inside the lock: the stored entry page carries the card it is saved with, so the title a pasted
+   * link shows is the title of the record written beside it.
+   */
+  return oneChangeAtATime(shareId, async () => {
     const current = input.game && (await requireLiveGame(shareId, context));
+    const card = cardAfter(current, input);
+    const planned = planBuild(shareId, input.dist, card, context);
+    const buildBytes = planned.reduce((total, file) => total + file.bytes.byteLength, 0);
     const facts = {
-      ...cardAfter(current, input),
+      ...card,
       soloLaunch,
       buildBytes,
-      galleryStatus: galleryStatusAfter(current, { submitToGallery: input.submitToGallery, contentChanged: true }),
+      galleryStatus: galleryStatusAfter(current, {
+        submitToGallery: input.submitToGallery,
+        isNewBuild: true,
+        contentChanged: true,
+      }),
     };
 
-    return replaceBuild(
+    const game = await replaceBuild(
       {
         shareId,
         planned,
@@ -812,11 +887,11 @@ export async function publishBuild(input: PublishInput, context?: unknown): Prom
       },
       context,
     );
+
+    logger.info(`Published ${shareId}: ${planned.length} files, ${buildBytes} bytes`);
+
+    return { game, fileCount: planned.length };
   });
-
-  logger.info(`Published ${shareId}: ${planned.length} files, ${buildBytes} bytes`);
-
-  return { game, fileCount: planned.length };
 }
 
 /**
@@ -832,7 +907,11 @@ export async function updateGameCard(
     const current = await requireLiveGame(game.shareId, context);
     const next = cardAfter(current, card);
     const contentChanged = next.title !== current.title || next.description !== current.description;
-    const galleryStatus = galleryStatusAfter(current, { submitToGallery: card.submitToGallery, contentChanged });
+    const galleryStatus = galleryStatusAfter(current, {
+      submitToGallery: card.submitToGallery,
+      isNewBuild: false,
+      contentChanged,
+    });
 
     return assertNotRemoved(await getPublishedGameStore(context).update(game.shareId, { ...next, galleryStatus }));
   });
@@ -858,12 +937,18 @@ function assertNotRemoved(game: PublishedGame | null): PublishedGame {
   return game;
 }
 
+/**
+ * Delete every file of a game, then clear CloudFront's copies of them (D12). Only a takedown clears the cache:
+ * an update needs none, because hashed files get new names and the rest are checked again within a second.
+ */
 async function deleteBuildFiles(shareId: string, context?: unknown): Promise<void> {
-  const objects = getObjectStore(context);
+  const objects = getGameStore(context);
 
   for (const object of await objects.list(buildPrefix(shareId))) {
     await objects.delete(object.key);
   }
+
+  await clearGameCache(shareId, context);
 }
 
 /**

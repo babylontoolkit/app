@@ -9,7 +9,7 @@ import { createScopedLogger } from '~/utils/logger';
 import { createAdminClient, isSupabaseConfigured } from '~/lib/.server/supabase/client';
 import { LOCAL_USER } from '~/lib/.server/supabase/auth';
 import { getLedger } from '~/lib/.server/billing/ledger';
-import { findActiveSubscription } from '~/lib/.server/billing/stripe';
+import { readSubscriberAnswer } from '~/lib/.server/payments/subscriber';
 import { decideSubscriptionAccess, type SubscriptionAccess } from './subscription-access';
 
 const logger = createScopedLogger('licensing.subscriber-status');
@@ -43,26 +43,21 @@ export async function findUserIdByEmail(email: string, context?: unknown): Promi
 }
 
 /**
- * The subscription status Stripe reports for this user, or `null` when it cannot be consulted.
+ * The status of the user's live plan in our own records, from either payment company, or `null` when there is
+ * none or it cannot be read.
  *
- * 🔴 **Every failure here degrades to `null`, never to an exception and never to "active".** Stripe
- * being unconfigured, rate-limiting us, or having an incident must not decide that an entire Unity
- * install base has no licence — and it must not decide the opposite either. `null` hands the question
- * to the credits branch, which is answerable from our own database, so a pack buyer is unaffected by a
- * Stripe outage and a subscriber falls back to whatever balance they hold.
- *
- * Stripe's subscription Search is eventually consistent (~a minute for a brand-new object), which is
- * why it is not what grants credits — `invoice.paid` is (§4.6). For a read-only entitlement check a
- * minute of lag is acceptable and is documented on `findActiveSubscription` itself.
+ * 🔴 **A failed read is `null`, never an exception and never "active".** It must not decide that a subscriber
+ * has no licence, and it must not decide the opposite either. `null` hands the question to the credit balance:
+ * a pack buyer is unaffected, and a subscriber falls back to whatever balance they hold.
  */
 async function subscriptionStatusFor(userId: string, context?: unknown): Promise<string | null> {
-  try {
-    const subscription = await findActiveSubscription(userId, context);
-    return subscription?.status ?? null;
-  } catch (error) {
-    logger.warn(`Stripe subscription lookup failed; falling back to the credit balance: ${String(error)}`);
-    return null;
+  const answer = await readSubscriberAnswer(userId, context);
+
+  if (answer.state === 'unavailable') {
+    logger.warn(`Our record of the plan of ${userId} could not be read; falling back to the credit balance`);
   }
+
+  return answer.state === 'subscribed' ? answer.subscription.status : null;
 }
 
 export interface SubscriberStatus extends SubscriptionAccess {
@@ -93,11 +88,11 @@ export async function checkSubscriptionByEmail(email: string, context?: unknown)
 }
 
 /**
- * The entitlement decision for one platform user id (§4.18a: an active Stripe subscription OR credits
- * `> 0`). Shared by the email check above and the Unity Bridge automation grant (§4.17, D50), so the two
+ * The entitlement decision for one platform user id (§4.18a: an active plan from either payment
+ * company OR credits `> 0`). Shared by the email check above and the Unity Bridge automation grant (§4.17, D50), so the two
  * doors can never disagree about who is entitled.
  *
- * Same failure policy as the email check: a Stripe failure degrades to the credits branch; a ledger
+ * Same failure policy as the email check: a plan that cannot be read degrades to the credits branch; a ledger
  * failure throws (an unanswered question must not read as "no").
  */
 export async function checkAccessForUser(userId: string, context?: unknown): Promise<SubscriptionAccess> {

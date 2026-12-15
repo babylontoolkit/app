@@ -3,177 +3,12 @@ import type { VercelProjectInfo } from '~/types/vercel';
 import type { DeployFile } from '~/lib/binary/binary-files';
 import { brand } from '~/config/brand';
 import { denyUnlessVerified } from '~/lib/.server/http';
-
-// Function to detect framework from project files
-const detectFramework = (files: Record<string, string>): string => {
-  // Check for package.json first
-  const packageJson = files['package.json'];
-
-  if (packageJson) {
-    try {
-      const pkg = JSON.parse(packageJson);
-      const dependencies = { ...pkg.dependencies, ...pkg.devDependencies };
-
-      // Check for specific frameworks
-      if (dependencies.next) {
-        return 'nextjs';
-      }
-
-      if (dependencies.react && dependencies['@remix-run/react']) {
-        return 'remix';
-      }
-
-      if (dependencies.react && dependencies.vite) {
-        return 'vite';
-      }
-
-      if (dependencies.react && dependencies['@vitejs/plugin-react']) {
-        return 'vite';
-      }
-
-      if (dependencies.react && dependencies['@nuxt/react']) {
-        return 'nuxt';
-      }
-
-      if (dependencies.react && dependencies['@qwik-city/qwik']) {
-        return 'qwik';
-      }
-
-      if (dependencies.react && dependencies['@sveltejs/kit']) {
-        return 'sveltekit';
-      }
-
-      if (dependencies.react && dependencies.astro) {
-        return 'astro';
-      }
-
-      if (dependencies.react && dependencies['@angular/core']) {
-        return 'angular';
-      }
-
-      if (dependencies.react && dependencies.vue) {
-        return 'vue';
-      }
-
-      if (dependencies.react && dependencies['@expo/react-native']) {
-        return 'expo';
-      }
-
-      if (dependencies.react && dependencies['react-native']) {
-        return 'react-native';
-      }
-
-      // Generic React app
-      if (dependencies.react) {
-        return 'react';
-      }
-
-      // Check for other frameworks
-      if (dependencies['@angular/core']) {
-        return 'angular';
-      }
-
-      if (dependencies.vue) {
-        return 'vue';
-      }
-
-      if (dependencies['@sveltejs/kit']) {
-        return 'sveltekit';
-      }
-
-      if (dependencies.astro) {
-        return 'astro';
-      }
-
-      if (dependencies['@nuxt/core']) {
-        return 'nuxt';
-      }
-
-      if (dependencies['@qwik-city/qwik']) {
-        return 'qwik';
-      }
-
-      if (dependencies['@expo/react-native']) {
-        return 'expo';
-      }
-
-      if (dependencies['react-native']) {
-        return 'react-native';
-      }
-
-      // Check for build tools
-      if (dependencies.vite) {
-        return 'vite';
-      }
-
-      if (dependencies.webpack) {
-        return 'webpack';
-      }
-
-      if (dependencies.parcel) {
-        return 'parcel';
-      }
-
-      if (dependencies.rollup) {
-        return 'rollup';
-      }
-
-      // Default to Node.js if package.json exists
-      return 'nodejs';
-    } catch (error) {
-      console.error('Error parsing package.json:', error);
-    }
-  }
-
-  // Check for other framework indicators
-  if (files['next.config.js'] || files['next.config.ts']) {
-    return 'nextjs';
-  }
-
-  if (files['remix.config.js'] || files['remix.config.ts']) {
-    return 'remix';
-  }
-
-  if (files['vite.config.js'] || files['vite.config.ts']) {
-    return 'vite';
-  }
-
-  if (files['nuxt.config.js'] || files['nuxt.config.ts']) {
-    return 'nuxt';
-  }
-
-  if (files['svelte.config.js'] || files['svelte.config.ts']) {
-    return 'sveltekit';
-  }
-
-  if (files['astro.config.js'] || files['astro.config.ts']) {
-    return 'astro';
-  }
-
-  if (files['angular.json']) {
-    return 'angular';
-  }
-
-  if (files['vue.config.js'] || files['vue.config.ts']) {
-    return 'vue';
-  }
-
-  if (files['app.json'] && files['app.json'].includes('expo')) {
-    return 'expo';
-  }
-
-  if (files['app.json'] && files['app.json'].includes('react-native')) {
-    return 'react-native';
-  }
-
-  // Check for static site indicators
-  if (files['index.html']) {
-    return 'static';
-  }
-
-  // Default to unknown
-  return 'other';
-};
+import {
+  readVercelError,
+  STATIC_PROJECT_SETTINGS,
+  uploadBuildToVercel,
+  VercelUploadError,
+} from '~/lib/.server/deploy/vercel-static';
 
 // Add loader function to handle GET requests
 export async function loader({ request, context }: LoaderFunctionArgs) {
@@ -243,13 +78,12 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
 interface DeployRequestBody {
   projectId?: string;
 
-  /** Build output. `string` is the legacy text-only shape; DeployFile carries binaries as base64. */
+  /**
+   * The finished build and nothing else. `string` is the legacy text-only shape; DeployFile carries binaries
+   * as base64.
+   */
   files: Record<string, DeployFile | string>;
-
-  /** Source files, used for framework detection and framework builds — always text. */
-  sourceFiles?: Record<string, string>;
   chatId: string;
-  framework?: string;
 }
 
 // Existing action function for POST requests
@@ -261,9 +95,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
   }
 
   try {
-    const { projectId, files, sourceFiles, token, chatId, framework } = (await request.json()) as DeployRequestBody & {
-      token: string;
-    };
+    const { projectId, files, token, chatId } = (await request.json()) as DeployRequestBody & { token: string };
 
     if (!token) {
       return json({ error: 'Not connected to Vercel' }, { status: 401 });
@@ -271,14 +103,6 @@ export async function action({ request, context }: ActionFunctionArgs) {
 
     let targetProjectId = projectId;
     let projectInfo: VercelProjectInfo | undefined;
-
-    // Detect framework from the source files if not provided
-    let detectedFramework = framework;
-
-    if (!detectedFramework && sourceFiles) {
-      detectedFramework = detectFramework(sourceFiles);
-      console.log('Detected framework from source files:', detectedFramework);
-    }
 
     // If no projectId provided, create a new project
     if (!targetProjectId) {
@@ -291,7 +115,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
         },
         body: JSON.stringify({
           name: projectName,
-          framework: detectedFramework || null,
+          framework: STATIC_PROJECT_SETTINGS.framework,
         }),
       });
 
@@ -338,7 +162,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
           },
           body: JSON.stringify({
             name: projectName,
-            framework: detectedFramework || null,
+            framework: STATIC_PROJECT_SETTINGS.framework,
           }),
         });
 
@@ -361,100 +185,30 @@ export async function action({ request, context }: ActionFunctionArgs) {
       }
     }
 
-    // Prepare files for deployment
-    const deploymentFiles: { file: string; data: string; encoding?: 'base64' }[] = [];
+    const uploadedFiles = await uploadBuildToVercel(files, token);
 
     /*
-     * For frameworks that need to build on Vercel, include source files
-     * For static sites, only include build output
+     * The build is already done, so Vercel must not look for a framework to build. Without the parameter it can
+     * answer 400 and ask for a confirmation nobody is there to give.
      */
-    const shouldIncludeSourceFiles =
-      detectedFramework &&
-      ['nextjs', 'react', 'vite', 'remix', 'nuxt', 'sveltekit', 'astro', 'vue', 'angular'].includes(detectedFramework);
-
-    if (shouldIncludeSourceFiles && sourceFiles) {
-      // Include source files for frameworks that need to build
-      for (const [filePath, content] of Object.entries(sourceFiles)) {
-        // Ensure file path doesn't start with a slash for Vercel
-        const normalizedPath = filePath.startsWith('/') ? filePath.substring(1) : filePath;
-        deploymentFiles.push({
-          file: normalizedPath,
-          data: content,
-        });
-      }
-    } else {
-      // For static sites, only include build output
-      for (const [filePath, file] of Object.entries(files)) {
-        // Ensure file path doesn't start with a slash for Vercel
-        const normalizedPath = filePath.startsWith('/') ? filePath.substring(1) : filePath;
-
-        /**
-         * Binaries are handed to Vercel base64-encoded with an explicit `encoding` — its
-         * file API supports this and upstream never used it, so every deployed image, font,
-         * and .wasm was uploaded as UTF-8 text and arrived corrupted.
-         */
-        if (typeof file !== 'string' && file.encoding === 'base64') {
-          deploymentFiles.push({ file: normalizedPath, data: file.content, encoding: 'base64' });
-        } else {
-          deploymentFiles.push({ file: normalizedPath, data: typeof file === 'string' ? file : file.content });
-        }
-      }
-    }
-
-    // Create deployment configuration based on framework
-    const deploymentConfig: any = {
-      name: projectInfo.name,
-      project: targetProjectId,
-      target: 'production',
-      files: deploymentFiles,
-    };
-
-    // Add framework-specific configuration
-    if (detectedFramework === 'nextjs') {
-      deploymentConfig.buildCommand = 'npm run build';
-      deploymentConfig.outputDirectory = '.next';
-    } else if (detectedFramework === 'react' || detectedFramework === 'vite') {
-      deploymentConfig.buildCommand = 'npm run build';
-      deploymentConfig.outputDirectory = 'dist';
-    } else if (detectedFramework === 'remix') {
-      deploymentConfig.buildCommand = 'npm run build';
-      deploymentConfig.outputDirectory = 'public';
-    } else if (detectedFramework === 'nuxt') {
-      deploymentConfig.buildCommand = 'npm run build';
-      deploymentConfig.outputDirectory = '.output';
-    } else if (detectedFramework === 'sveltekit') {
-      deploymentConfig.buildCommand = 'npm run build';
-      deploymentConfig.outputDirectory = 'build';
-    } else if (detectedFramework === 'astro') {
-      deploymentConfig.buildCommand = 'npm run build';
-      deploymentConfig.outputDirectory = 'dist';
-    } else if (detectedFramework === 'vue') {
-      deploymentConfig.buildCommand = 'npm run build';
-      deploymentConfig.outputDirectory = 'dist';
-    } else if (detectedFramework === 'angular') {
-      deploymentConfig.buildCommand = 'npm run build';
-      deploymentConfig.outputDirectory = 'dist';
-    } else {
-      // For static sites, no build command needed
-      deploymentConfig.routes = [{ src: '/(.*)', dest: '/$1' }];
-    }
-
-    // Create a new deployment
-    const deployResponse = await fetch(`https://api.vercel.com/v13/deployments`, {
+    const deployResponse = await fetch('https://api.vercel.com/v13/deployments?skipAutoDetectionConfirmation=1', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(deploymentConfig),
+      body: JSON.stringify({
+        name: projectInfo.name,
+        project: targetProjectId,
+        target: 'production',
+        projectSettings: STATIC_PROJECT_SETTINGS,
+        files: uploadedFiles,
+      }),
     });
 
     if (!deployResponse.ok) {
-      const errorData = (await deployResponse.json()) as any;
-      return json(
-        { error: `Failed to create deployment: ${errorData.error?.message || 'Unknown error'}` },
-        { status: 400 },
-      );
+      const errorDetail = await readVercelError(deployResponse);
+      return json({ error: `Failed to create deployment: ${errorDetail ?? 'Unknown error'}` }, { status: 400 });
     }
 
     const deployData = (await deployResponse.json()) as any;
@@ -506,7 +260,12 @@ export async function action({ request, context }: ActionFunctionArgs) {
       project: projectInfo,
     });
   } catch (error) {
+    if (error instanceof VercelUploadError) {
+      return json({ error: error.message }, { status: 502 });
+    }
+
     console.error('Vercel deploy error:', error);
+
     return json({ error: 'Deployment failed' }, { status: 500 });
   }
 }

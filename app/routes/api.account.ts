@@ -1,5 +1,5 @@
 /**
- * The account itself — self-serve deletion (SPEC §4.5.1).
+ * The account itself — what the account screen shows, and self-serve deletion (SPEC §4.5.1).
  *
  * Its own route rather than another `intent` on `/api/auth`, because everything there is a front door
  * onto Supabase's session machinery (sign in, sign out, reset) and this is the one operation that
@@ -10,8 +10,9 @@
  * "verify your email" a precondition for deletion would be the wrong answer to the only request where
  * holding out for more of someone's data is least defensible.
  */
-import { json, type ActionFunctionArgs } from '@remix-run/cloudflare';
-import { requireUser } from '~/lib/.server/supabase/auth';
+import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from '@remix-run/cloudflare';
+import type { User } from '@supabase/supabase-js';
+import { requireUser, UnauthorizedError } from '~/lib/.server/supabase/auth';
 import { createRequestClient, isSupabaseConfigured } from '~/lib/.server/supabase/client';
 import { decideAccountDeletion, deleteAccount } from '~/lib/.server/account/delete-account';
 import { errorResponse } from '~/lib/.server/http';
@@ -19,6 +20,63 @@ import { getMonitor, FUNNEL_EVENTS } from '~/lib/.server/monitoring';
 import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('api.account');
+
+type SignInMethod = 'password' | 'google' | 'github';
+
+/** What Supabase calls each way of signing in. */
+const METHOD_OF_PROVIDER: ReadonlyMap<string, SignInMethod> = new Map([
+  ['email', 'password'],
+  ['google', 'google'],
+  ['github', 'github'],
+]);
+
+/** The ways this person can sign in, each once. */
+function readSignInMethods(user: User): SignInMethod[] {
+  const methods = new Set<SignInMethod>();
+
+  for (const { provider } of user.identities ?? []) {
+    const method = METHOD_OF_PROVIDER.get(provider);
+
+    if (method) {
+      methods.add(method);
+    }
+  }
+
+  // Set by `update-password`. The person can write it too, and it only decides what their own screen says.
+  if (user.user_metadata?.has_password === true) {
+    methods.add('password');
+  }
+
+  return [...methods];
+}
+
+/** The account of the person who is signed in. */
+export async function loader({ request, context }: LoaderFunctionArgs) {
+  if (!isSupabaseConfigured(context)) {
+    return json(
+      {
+        error: true,
+        message: 'Accounts are not configured on this server. You are signed in as the local developer.',
+        statusCode: 503,
+      },
+      { status: 503 },
+    );
+  }
+
+  try {
+    const { email, displayName } = await requireUser(request, context);
+    const { client, headers } = await createRequestClient(request, context);
+    const { data, error } = await client.auth.getUser();
+
+    if (error || !data.user) {
+      throw new UnauthorizedError();
+    }
+
+    return json({ email, displayName, methods: readSignInMethods(data.user) }, { headers });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
 
 export async function action({ request, context }: ActionFunctionArgs) {
   if (request.method !== 'POST') {

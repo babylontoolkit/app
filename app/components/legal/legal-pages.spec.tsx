@@ -3,11 +3,17 @@ import { cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { brand } from '~/config/brand';
 import Privacy from '~/routes/privacy';
-import Terms from '~/routes/terms';
 import { LegalAgreement, LegalFooter } from './LegalLinks';
+import { TermsPage } from './TermsPage';
 
 // The header mounts the whole app chrome, which these pages only borrow.
 vi.mock('~/components/header/Header', () => ({ Header: () => null }));
+
+const CREDIT_RULES = {
+  plan: 'Plan credits last 90 days after they are added.',
+  pack: 'Extra credits last 365 days after you buy them.',
+  countries: null,
+};
 
 const initialLegal = { ...brand.legal };
 
@@ -22,7 +28,7 @@ const linksOf = (element: JSX.Element) =>
 
 describe('the legal pages', () => {
   it.each([
-    ['Terms', <Terms key="terms" />],
+    ['Terms', <TermsPage key="terms" rules={CREDIT_RULES} />],
     ['Privacy', <Privacy key="privacy" />],
   ])('%s says it is a draft until a date is set', (_name, page) => {
     Object.assign(brand.legal, { effectiveDate: '' });
@@ -38,12 +44,12 @@ describe('the legal pages', () => {
 
   it('the terms name the company and the law only once they are set', () => {
     Object.assign(brand.legal, { entityName: '', governingLaw: '' });
-    expect(textOf(<Terms />)).not.toContain('Governing law');
+    expect(textOf(<TermsPage rules={CREDIT_RULES} />)).not.toContain('Governing law');
     cleanup();
 
     Object.assign(brand.legal, { entityName: 'Example Studio LLC', governingLaw: 'Exampleland' });
 
-    const text = textOf(<Terms />);
+    const text = textOf(<TermsPage rules={CREDIT_RULES} />);
     expect(text).toContain('Example Studio LLC');
     expect(text).toContain('governed by the laws of Exampleland');
   });
@@ -57,7 +63,7 @@ describe('the legal pages', () => {
   });
 
   it('the terms say users own their games and that a public repository can be copied', () => {
-    const text = textOf(<Terms />);
+    const text = textOf(<TermsPage rules={CREDIT_RULES} />);
 
     expect(text).toContain('You own the games you create');
     expect(text).toContain('anyone can copy all the code and art in that repository');

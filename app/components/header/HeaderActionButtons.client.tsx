@@ -48,6 +48,7 @@ import { useState } from 'react';
 import { useStore } from '@nanostores/react';
 import { workbenchStore } from '~/lib/stores/workbench';
 import { projectId as projectIdStore } from '~/lib/persistence';
+import { sessionStore } from '~/lib/stores/session';
 import { DeployButton } from '~/components/deploy/DeployButton';
 import { ShareButton } from '~/components/share/ShareButton';
 import { MediaButton } from '~/components/media/MediaButton';
@@ -65,6 +66,13 @@ export function HeaderActionButtons({ chatStarted: _chatStarted }: HeaderActionB
   const showWorkbench = useStore(workbenchStore.showWorkbench);
   const activeProjectId = useStore(projectIdStore);
   const activePreview = previews[activePreviewIndex];
+  const session = useStore(sessionStore);
+
+  /*
+   * Share is offered only when the server has sharing on (D1, D3). While the session is still loading it holds
+   * its place, disabled, so the row does not move when the answer arrives on a server where sharing is on.
+   */
+  const offersShare = session.sharingEnabled || session.loading;
 
   if (!activeProjectId) {
     return null;
@@ -97,10 +105,13 @@ export function HeaderActionButtons({ chatStarted: _chatStarted }: HeaderActionB
       {/* Built-in image/video generation (§4.16) — secondary. */}
       <MediaButton />
 
-      {/* Publish to a public /play build (§4.8) — the primary action, the only filled button here. */}
-      <ShareButton disabled={!activePreview} />
+      {/*
+       * Share posts the game to our Gallery and gives it a public link on codewrx.games (§4.8, D15). Not shown
+       * when this server has sharing turned off: a button that can never work tells the user nothing (D3).
+       */}
+      {offersShare && <ShareButton disabled={!activePreview || session.loading} />}
 
-      {/* Deploy to Netlify/Vercel/etc — secondary. Disables itself without a preview. */}
+      {/* Deploy puts a production copy on the user's own hosting (Netlify, Vercel). Always offered (D3). */}
       <DeployButton />
 
       {/*

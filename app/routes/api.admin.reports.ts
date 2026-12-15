@@ -4,8 +4,8 @@
  *   GET  /api/admin/reports                       → open reports on shared games
  *   POST /api/admin/reports  { id, action }       → resolve one (take the game down, or dismiss)
  *
- * Admin-only. Reports arrive from the public play page (`/api/play/:shareId/report`, anonymous
- * allowed); this is where they are actioned. `unpublish` is a staff removal: the game is gone for good and
+ * Admin-only. Reports arrive from the report page linked in our Gallery (`/report/:shareId`, which posts to
+ * `/api/play/:shareId/report`, anonymous allowed); this is where they are actioned. `unpublish` is a staff removal: the game is gone for good and
  * its owner cannot publish it again (`removeGameByStaff`). `dismiss` clears the report. Both mark the report
  * resolved so the queue stays the ACTIONABLE set.
  */
