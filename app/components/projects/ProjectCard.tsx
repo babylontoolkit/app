@@ -28,9 +28,19 @@ export interface ProjectCardProps extends ProjectCardActions {
 
   /** An action on this project is running. */
   busy: boolean;
+
+  /** The project has a Game Backend (supabase-game-backend T6). */
+  hasBackend?: boolean;
 }
 
-export function ProjectCard({ project, parentFolderName, templateTitle, busy, ...actions }: ProjectCardProps) {
+export function ProjectCard({
+  project,
+  parentFolderName,
+  templateTitle,
+  busy,
+  hasBackend = false,
+  ...actions
+}: ProjectCardProps) {
   const { folderName, entry } = project;
   const { data, chats, unreadableChats } = entry;
   const name = data.name || folderName;
@@ -74,6 +84,11 @@ export function ProjectCard({ project, parentFolderName, templateTitle, busy, ..
             </span>
           )}
           {data.gitLink && <RepositoryBadge link={data.gitLink} />}
+          {hasBackend && (
+            <span className={classNames(CHIP, 'bg-bolt-elements-background-depth-3')}>
+              <span className="i-ph:cloud" aria-hidden="true" /> Backend
+            </span>
+          )}
         </div>
 
         <div className="mt-2 text-xs text-bolt-elements-textTertiary flex items-center flex-wrap gap-x-1.5 gap-y-1">

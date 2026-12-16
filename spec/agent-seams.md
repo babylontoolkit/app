@@ -126,13 +126,13 @@ believed.
 |---|---|---|
 | `app/lib/.server/billing/sweep.ts` | `ensureBillingSweep` — starts the billing sweep lazily at the request doorway (no-unbilled-usage plan D3): stale `running` rows and unsettled managed sessions a dead process left behind are billed from here, never on the turn's own path | `proxy.ts:871` (`ensureBillingSweep`) |
 | `app/lib/.server/agent/tool-loop.ts` | `resolveToolLoopConfig` — the `AGENT_TOOL_LOOP` kill switch and its budgets, resolved once after the credit gate (tool-loop plan D2); also `resolveTurnCeiling`, `resolveMaxOutputTokens` (ASSEMBLE), `createTurnMeter` (STREAM) and `runToolLoopSegments` (STREAM → ASSEMBLE, see the straddler note above) | `proxy.ts:1031` (`resolveToolLoopConfig`) |
-| `app/lib/.server/agent-managed/engine.ts` | `runManagedGeneration` — the managed engine's twin of `runAgentGeneration`: config, then the credit gate, then (T5) the session and its event bridge (STREAM). The route dispatches to it only after the same walls, caps and claim (`engine-seam.spec.ts`) | `api.agent.ts:217` (`runManagedGeneration`) |
-| `app/lib/.server/agent/attachments.ts` | `validateAttachments` | `api.agent.ts:178` (`validateAttachments`) |
+| `app/lib/.server/agent-managed/engine.ts` | `runManagedGeneration` — the managed engine's twin of `runAgentGeneration`: config, then the credit gate, then (T5) the session and its event bridge (STREAM). The route dispatches to it only after the same walls, caps and claim (`engine-seam.spec.ts`) | `api.agent.ts:221` (`runManagedGeneration`) |
+| `app/lib/.server/agent/attachments.ts` | `validateAttachments` | `api.agent.ts:182` (`validateAttachments`) |
 | `app/lib/.server/agent/config.ts` | `getPlatformConfig`, `getPlatformModel`, `getTierModel`, `providersToPrice`, `requirePlatformKey` | `proxy.ts:865` (`providersToPrice`) |
 | `app/lib/.server/agent/discuss-note.ts` | `discussModeNote` | `proxy.ts:1277` (`discussModeNote`) |
 | `app/lib/.server/agent/effort-offer.ts` | `offeredUserEffortLevels` — the effort levels this deploy lets a USER pick (`ENABLE_MAX_EFFORT` adds `max`); the list `parseUserEffort` validates the browser's effort against (effort-selector plan D11) | `proxy.ts:2092` (`offeredUserEffortLevels`) |
 | `app/lib/.server/agent/effort-policy.ts` | `effortForTurn` | `proxy.ts:2083` (`effortForTurn`) |
-| `app/lib/.server/agent/inflight.ts` | `shouldClaimProject`, `claimProject` | `api.agent.ts:201` (`shouldClaimProject`) |
+| `app/lib/.server/agent/inflight.ts` | `shouldClaimProject`, `claimProject` | `api.agent.ts:205` (`shouldClaimProject`) |
 | `app/lib/.server/agent/media-note.ts` | `mediaProtocolNote` | `proxy.ts:1799` (`mediaProtocolNote`) |
 | `app/lib/.server/agent/project-instructions.ts` | `buildProjectInstructions` | `proxy.ts:1232` (`buildProjectInstructions`) |
 | `app/lib/.server/agent/project-notes.ts` | `buildProjectNotes` | `proxy.ts:1715` (`buildProjectNotes`) |
@@ -146,17 +146,18 @@ believed.
 | `app/lib/.server/bridge/service.ts` | `resolveBridgeTurn` — ⚠️ **ASSEMBLE + STREAM**: `settleDropped` runs in the generation's `finally`, marking bridge jobs still queued when the turn ends cancelled (§4.17; no ledger row — D53). Filed here because the turn decision is the entry point | `proxy.ts:1615` (`resolveBridgeTurn`) |
 | `app/lib/.server/bridge/finished-jobs.ts` | `readFinishedJobs` — the desktop jobs the turn's note reports. ⚠️ **ASSEMBLE + STREAM**: reading erases nothing; `confirm` empties their stored output in the generation's `finally`, only when the turn was answered and did not fail (§4.17) | `proxy.ts:1741` (`readFinishedJobs`) |
 | `app/lib/.server/bridge/game-companion.ts` | `startGameTurn` — the game this turn works for: its companion project and the name a new one gets (§4.17). A companion recorded during the turn waits here, in memory only, until a request from that game names it | `proxy.ts:1622` (`startGameTurn`) |
-| `app/lib/bridge/companions.ts` | `isCompanionName` | `api.agent.ts:243` (`isCompanionName`) |
-| `app/lib/bridge/validate.ts` | `parseProjectCompanion` — a damaged companion in the request is ignored | `api.agent.ts:242` (`parseProjectCompanion`) |
+| `app/lib/bridge/companions.ts` | `isCompanionName` | `api.agent.ts:247` (`isCompanionName`) |
+| `app/lib/bridge/validate.ts` | `parseProjectCompanion` — a damaged companion in the request is ignored | `api.agent.ts:246` (`parseProjectCompanion`) |
 | `app/lib/registry/platforms.ts` | `platformOrDefault` | `proxy.ts:1624` (`platformOrDefault`) |
 | `app/lib/.server/licensing/entitlements.ts` | `resolveByok` | `proxy.ts:898` (`resolveByok`) |
 | `app/lib/.server/media/provider.ts` | `resolveMediaProvider` | `proxy.ts:1581` (`resolveMediaProvider`) |
-| `app/lib/.server/projects/ownership.ts` | `requireOwnedProject` | `api.agent.ts:169` (`requireOwnedProject`) |
+| `app/lib/.server/game-backend/separation.ts` | `sanitizeGameBackend` — the open project's Game Backend claim reaches the per-turn note only when its ref is the project row's own and not the platform's (supabase-game-backend T10, D38) | `api.agent.ts:338` (`sanitizeGameBackend`) |
+| `app/lib/.server/projects/ownership.ts` | `requireOwnedProject` | `api.agent.ts:173` (`requireOwnedProject`) |
 | `app/lib/.server/prompt/active.ts` | `getActivePrompt` | `proxy.ts:1158` (`getActivePrompt`) |
 | `app/lib/.server/prompt/store.ts` | `getPromptStore` | `proxy.ts:1203` (`getPromptStore`) |
 | `app/lib/.server/skills/store.ts` | `getSkillStore` | `proxy.ts:784` (`getSkillStore`) |
 | `app/lib/.server/storage/index.ts` | `getObjectStore` | `proxy.ts:1589` (`getObjectStore`) |
-| `app/lib/.server/supabase/auth.ts` | `requireVerifiedUser` | `api.agent.ts:155` (`requireVerifiedUser`) |
+| `app/lib/.server/supabase/auth.ts` | `requireVerifiedUser` | `api.agent.ts:159` (`requireVerifiedUser`) |
 | `app/lib/agent/starter-note.ts` | `starterGameTypeFrom`, `starterGameTypeNote` | `proxy.ts:1781` (`starterGameTypeFrom`) |
 | `app/lib/chat/message-envelope.ts` | `stripTransportPrefix`, `splitCarriedArtifact`, `stripTransportEnvelopes`, `countUnstrippedEnvelopes` | `proxy.ts:777` (`stripTransportPrefix`) |
 | `app/lib/context/file-manifest.ts` | `buildFileManifest`, `renderFileManifest` | `proxy.ts:1417` (`renderFileManifest`) |
@@ -179,11 +180,11 @@ and a straddler for `stripReplayedReasoning` — see above.
 | `app/lib/.server/agent/action-tags.ts` | `createTagCounter`, `isTruncatedAction` | `proxy.ts:2789` (`createTagCounter`) |
 | `app/lib/.server/billing/in-flight.ts` | `trackGeneration` — marks the turn as running in this process so the billing sweep leaves its row to the turn's own settlement; released in a `finally` of its own (no-unbilled-usage plan D3) | `proxy.ts:2827` (`trackGeneration`) |
 | `app/lib/.server/billing/running-generation.ts` | `openRunningGeneration` (the durable `running` row before the first provider call), `createUsageCheckpointer` (cumulative usage after every finished step; its bounded `flush` runs before settlement) — no-unbilled-usage plan D2 | `proxy.ts:2850` (`openRunningGeneration`) |
-| `app/lib/.server/runtime/keep-alive.ts` | `keepAlive` — registers the turn's drain (route) and its settlement / refund / bridge cleanup (proxy `finally`) with the runtime's `waitUntil`, so a workerd client disconnect cannot cancel the debit (no-unbilled-usage plan D1) | `api.agent.ts:263` (`keepAlive`) |
-| `app/lib/.server/agent/heartbeat.ts` | `withGenerationHeartbeat` | `api.agent.ts:494` (`withGenerationHeartbeat`) |
-| `app/lib/.server/agent/protocol-strip.ts` | `ProtocolTagStreamFilter` | `api.agent.ts:474` (`ProtocolTagStreamFilter`) |
+| `app/lib/.server/runtime/keep-alive.ts` | `keepAlive` — registers the turn's drain (route) and its settlement / refund / bridge cleanup (proxy `finally`) with the runtime's `waitUntil`, so a workerd client disconnect cannot cancel the debit (no-unbilled-usage plan D1) | `api.agent.ts:268` (`keepAlive`) |
+| `app/lib/.server/agent/heartbeat.ts` | `withGenerationHeartbeat` | `api.agent.ts:517` (`withGenerationHeartbeat`) |
+| `app/lib/.server/agent/protocol-strip.ts` | `ProtocolTagStreamFilter` | `api.agent.ts:497` (`ProtocolTagStreamFilter`) |
 | `app/lib/.server/agent/provider-select.ts` | `recordProviderFailure`, `recordProviderSuccess` | `proxy.ts:2926` (`recordProviderFailure`) |
-| `app/lib/.server/agent/shell-strip.ts` | `ShellActionStreamFilter` | `api.agent.ts:466` (`ShellActionStreamFilter`) |
+| `app/lib/.server/agent/shell-strip.ts` | `ShellActionStreamFilter` | `api.agent.ts:489` (`ShellActionStreamFilter`) |
 | `app/lib/.server/agent/step-prefix.ts` | `stepPrefixHashes`, `prefixChanges` | `proxy.ts:2483` (`stepPrefixHashes`) |
 | `app/lib/.server/agent/step-text-separator.ts` | `createStepTextSeparator` — a paragraph break between two tool-loop steps' narration (tool-loop plan D20) | `proxy.ts:2755` (`createStepTextSeparator`) |
 | `app/lib/.server/agent/step-usage.ts` | `accumulateStepUsage`, `emptyUsage` | `proxy.ts:2189` (`emptyUsage`) |
@@ -195,7 +196,7 @@ and a straddler for `stripReplayedReasoning` — see above.
 | `app/lib/modules/llm/refusal-fallback.ts` | `describeRefusal`, `drainFallbackHandoffs` | `proxy.ts:3331` (`describeRefusal`) |
 | `app/lib/modules/llm/stop-reason-tap.ts` | `peekStopReasons`, `drainStopReasons` | `proxy.ts:3329` (`peekStopReasons`) |
 | `app/lib/modules/llm/wire-usage.ts` | `createWireUsageRecorder`, `unreportedWireUsage`, `addUnreportedUsage` — every request's wire usage (handed to the model instances), so a step the SDK never reported (a Stop, a reset, a provider retry) is still billed at settlement (no-unbilled-usage D7) | `proxy.ts:2117` (`createWireUsageRecorder`) |
-| `app/lib/.server/agent/turn-annotations.ts` | `buildTurnAnnotations` — the four end-of-turn annotations (usage, agentMeta incl. `describeTurnOutcome`, agentWorkspace, credits), built once for the stream AND the managed engine (managed-agents-engine T10) | `api.agent.ts:587` (`buildTurnAnnotations`) |
+| `app/lib/.server/agent/turn-annotations.ts` | `buildTurnAnnotations` — the four end-of-turn annotations (usage, agentMeta incl. `describeTurnOutcome`, agentWorkspace, credits), built once for the stream AND the managed engine (managed-agents-engine T10) | `api.agent.ts:610` (`buildTurnAnnotations`) |
 | `app/lib/.server/monitoring/index.ts` | `getMonitor`, `FUNNEL_EVENTS`, `ALERT_SIGNALS` — ⚠️ **ASSEMBLE + STREAM**: the monitor is obtained at the assembly doorway and fires funnel events and alerts throughout the turn. Filed here because the alerts that matter are stream-side, but it belongs to no single phase | `proxy.ts:880` (`getMonitor`) |
 
 `app/lib/.server/agent/proxy.ts` itself is the whole pipeline; `api.agent.ts` invokes it as `runAgentGeneration`.

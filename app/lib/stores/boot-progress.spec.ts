@@ -29,6 +29,8 @@ import {
 } from './boot-progress';
 
 const CREATION_PHASES: BootPhase[] = [
+  /* Up before the landing animation reveals the workspace (owner, 2026-12-15 — the split-second flash). */
+  { step: 'creating-project' },
   { step: 'creating-starter' },
   { step: 'creating-workspace' },
   { step: 'creating-mount' },

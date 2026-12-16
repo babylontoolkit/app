@@ -29,10 +29,17 @@ export const ENGINE_LABELS: Readonly<Record<CompanionEngine, string>> = Object.f
   unreal: 'Unreal',
 });
 
-/** The editor each game platform keeps its 3D content in. The one table: every other place reads this one. */
-export const COMPANION_ENGINE_BY_PLATFORM: Readonly<Record<GamePlatformId, CompanionEngine>> = Object.freeze({
+/**
+ * The editor each game platform keeps its 3D content in. The one table: every other place reads this one.
+ * `null` means the platform has no companion project — a Generic Engine game is any HTML page and a Phaser game is
+ * 2D code, both built without an editor — and every
+ * caller skips its companion line or check for it. Typed so a new platform must still answer.
+ */
+export const COMPANION_ENGINE_BY_PLATFORM: Readonly<Record<GamePlatformId, CompanionEngine | null>> = Object.freeze({
+  generic: null,
   threejs: 'blender',
   babylonjs: 'unity',
+  phaser: null,
   unity: 'unity',
   unreal: 'unreal',
 });
@@ -213,7 +220,8 @@ export function listedProjectName(hello: BridgeHello | undefined, engine: Compan
 }
 
 /**
- * The companion a game really has: one of another editor than its platform's is none, whoever wrote it down.
+ * The companion a game really has: one of another editor than its platform's is none, whoever wrote it down, and a
+ * game on a platform with no companion (Phaser, Generic Engine) has none.
  * @param companion - The companion the game's file names, if any.
  * @param platform - The game's platform.
  * @returns The companion, or undefined when the game has none it can work in.

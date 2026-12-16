@@ -41,6 +41,7 @@ import { splitCarriedArtifact, stripTransportPrefix, userTypedText } from '~/lib
 import { toProjectRelativePath } from '~/lib/common/sandbox-paths';
 import { PLAN_ARTIFACTS_DIR } from '~/lib/chat/plan-artifacts';
 import type { McpLiveTool } from '~/lib/.server/agent/mcp-tools';
+import { gameBackendNote, type GameBackendNoteInput } from '~/lib/.server/agent/project-notes';
 import { platformOrDefault } from '~/lib/registry/platforms';
 import type { GamePlatformId } from '~/types/game-registry';
 import { PLAN_MODE } from '~/types/message-marks';
@@ -260,8 +261,10 @@ export function modelComponentsNote(notes: unknown): string {
 
 /** The Agent Reference document each game platform works from, under `references/` in the mount. */
 export const PLATFORM_REFERENCE_DOCS: Record<GamePlatformId, string> = {
+  generic: 'generic-game-platform.md',
   babylonjs: 'babylon-js-platform.md',
   threejs: 'three-js-platform.md',
+  phaser: 'phaser-game-platform.md',
   unreal: 'unreal-engine-platform.md',
   unity: 'unity-engine-platform.md',
 };
@@ -271,11 +274,26 @@ const SHELL_READ_ONLY = ['src/routing/**', 'src/app.tsx'];
 
 /**
  * Each non-BabylonJS platform's play contract, in three lines taken from its Agent Reference
- * document and checked against its starter (ThreeTemplate / UnrealTemplate / UnityTemplate `src/`).
+ * document and checked against its starter (WindowTemplate / ThreeTemplate / PhaserTemplate / UnrealTemplate / UnityTemplate
+ * `src/`).
  * BabylonJS has none here: the system prompt already states its contract word for word, and `BABYLON_MODELS_RULE` is
  * the one line its note repeats.
  */
 const PLATFORM_PLAY_CONTRACTS: Record<Exclude<GamePlatformId, 'babylonjs'>, string[]> = {
+  generic: [
+    'The game is an HTML page played in an iframe on /play — any library or plain canvas code, with no game class, ' +
+      'no GameMode and no engine project. It lives in game/ (game/index.html + game/main.ts, a second Vite page ' +
+      'served same-origin at /game/index.html: npm install phaser or pixi.js and import it there, never in src/), or ' +
+      "at an external URL set as VITE_SCENE_BASE_URL in .env. Play starts via navigate('/play', { sceneUrl }) with " +
+      'a scene url from src/config/scenes.ts.',
+    'The game page includes <script src="/codewrx-bridge.js"></script> (public/codewrx-bridge.js) and calls ' +
+      'CodewrxBridge.start(), then CodewrxBridge.progress(percent, message) while it loads and ' +
+      'CodewrxBridge.complete() once it is playable; it sends events with CodewrxBridge.post and listens with ' +
+      'CodewrxBridge.on. React talks to the game only through GameManager.EventBus (src/window/globals.ts). ' +
+      'check_game needs no gameMode.',
+    'There is no companion project and no Desktop Client Bridge work: the game is code in game/. Per-frame values ' +
+      'stay inside the game page; only discrete events (score changed, game over) cross the bridge.',
+  ],
   threejs: [
     'Gameplay is a game mode in src/scripts/ that extends SceneController from @threejs-toolkit/next/scenemanager ' +
       '(createScene / update / destroy, the Babylon Toolkit lifecycle) and registers itself with ' +
@@ -293,6 +311,21 @@ const PLATFORM_PLAY_CONTRACTS: Record<Exclude<GamePlatformId, 'babylonjs'>, stri
       'blender_run_script, serve them with blender_serve and set VITE_SCENE_BASE_URL in .env to the serve URL while ' +
       'developing — never copy GLBs into the app. With no bridge, say once that Blender content creation is off (the ' +
       'cube icon in the chat box connects it) and build the scene in code.',
+  ],
+  phaser: [
+    'Gameplay is a game mode in src/scripts/: a SceneController from @phaser-toolkit/next/scenemanager ' +
+      '(loadAssets(load) / createScene(data), with the ScriptComponent lifecycle: awake, start, update, late, fixed, ' +
+      "destroy) that registers itself with SceneManager.RegisterClass('<Name>', <Name>); behaviour on game objects is " +
+      'ScriptComponents, and networking is @phaser-toolkit/next/networking (NetworkRunner). A plain Phaser.Scene ' +
+      "subclass registered the same way still works. src/phaser/system/phaser.tsx imports the project's game mode " +
+      '(registration runs on import), so import any further game-mode file from that one. Assets load in the game ' +
+      'mode’s loadAssets (a Phaser.Scene’s preload()) from public/ — there is no GLB scene.',
+    "Gameplay starts ONLY via navigate('/play', { gameMode: '<Name>' }) from useUnifiedNavigation " +
+      '(src/phaser/system/platform). Phaser renders with WebGL (Canvas fallback) — never import three, @babylonjs/*, ' +
+      '@babylonjs-toolkit/* or @threejs-toolkit/*; the toolkit here is @phaser-toolkit/next. Pass gameMode to check_game.',
+    'There is no companion project and no Desktop Client Bridge work: art is generated images and code-drawn ' +
+      'textures. The overlay talks to the game only through GameManager.EventBus (src/phaser/globals.ts) with discrete ' +
+      'events (score changed, game over), never per-frame values.',
   ],
   unreal: [
     'The game is an Unreal Engine web (Wasm) export played in an iframe on /play — there is no game class or ' +
@@ -427,6 +460,12 @@ export interface ManagedMessageInput {
 
   /** The browser's component references of the user's 3D models (`modelComponentsNote`). Untrusted. */
   assetNotes?: unknown;
+
+  /**
+   * The open project's Game Backend (supabase-game-backend T10), already checked against the project row by the
+   * route: every turn then carries `gameBackendNote`. Absent for a project without one — nothing is said.
+   */
+  gameBackend?: GameBackendNoteInput;
 }
 
 /** The turn's `user.message`, or `null` when there is nothing to send (no user text, no errors). */
@@ -455,7 +494,8 @@ export function buildManagedUserMessage(input: ManagedMessageInput): BetaManaged
 
   /*
    * The mode first (it governs everything below it), then the game platform, then the MCP notice, then the
-   * Desktop Client Bridge notes, then the user's 3D models — all before the user's words.
+   * Desktop Client Bridge notes, then the user's 3D models, then the project's Game Backend — all before the
+   * user's words.
    */
   const notes = [
     input.planMode ? managedPlanNote() : previousTurnWasPlan(input.messages) ? PLAN_MODE_ENDED_NOTE : '',
@@ -463,6 +503,7 @@ export function buildManagedUserMessage(input: ManagedMessageInput): BetaManaged
     mcpToolsNote(input.mcpTools),
     ...(input.bridgeNotes ?? []),
     modelComponentsNote(input.assetNotes),
+    gameBackendNote(input.gameBackend),
   ].filter(Boolean);
   const prefix = notes.length ? `${notes.join('\n\n')}\n\n` : '';
 

@@ -43,7 +43,13 @@ import {
   notifyPreviewReloading,
   readPreviewErrors,
 } from '~/lib/preview/bridge';
-import { LEGACY_GAME_PLATFORM, isGamePlatformId, platformOrDefault } from '~/lib/registry/platforms';
+import {
+  LEGACY_GAME_PLATFORM,
+  isFramePlatform,
+  isGamePlatformId,
+  platformOrDefault,
+  type FramePlatformId,
+} from '~/lib/registry/platforms';
 import { isAllowedShellCommand } from '~/lib/runtime/shell-allowlist';
 import { sandbox } from '~/lib/sandbox';
 import { requestPreviewReload } from '~/lib/stores/preview-reload';
@@ -615,13 +621,51 @@ const THREE_PROBE = `(() => {
 })()`;
 
 /**
- * The Unreal Engine / Unity Engine probe, run inside the preview document. The game plays in the viewer's
- * iframe (`iframe.game-frame`); the bridge is connected once the game sent `bridge:ready` and the host
- * answered (`GameManager.EventBus.IsConnected`, read from the exact `globals.ts` module URL the page
- * loaded — the `SCENE_PROBE` rule). A same-origin frame (the dev mock game) is read directly; a
- * cross-origin one counts as loaded when the page recorded its navigation.
+ * The Phaser probe, run inside the preview document. Development builds of PhaserTemplate expose the
+ * manager as `window.GameManager`, whose `DebugState` holds the running `Phaser.Game` and the game mode's
+ * scene once it was created. The game runs when the game reports `isRunning` and a scene exists; a frame is
+ * drawn once the game loop has stepped more than once; `meshes` counts the scene's display-list objects.
+ * Without a debug state, a sized canvas is the only evidence.
  */
-const FRAME_PROBE = `(async () => {
+const PHASER_PROBE = `(() => {
+  const state = window.GameManager?.DebugState ?? null;
+  const game = state?.game ?? null;
+  if (game) {
+    const running = game.isRunning === true && !!state.scene;
+    const frames = Number(game.loop?.frame ?? 0);
+    const objects = Number(state.scene?.children?.list?.length ?? 0);
+    return { hasScene: running, meshes: objects, ready: running && frames > 1, source: 'debug-state' };
+  }
+  const canvas = document.querySelector('canvas');
+  const drawn = !!canvas && canvas.width > 0 && canvas.height > 0;
+  return { hasScene: drawn, meshes: 0, ready: drawn, source: drawn ? 'canvas' : 'none' };
+})()`;
+
+/**
+ * The part of a module URL that names a frame platform's `globals.ts`, from the platform's `framework_dir` in the
+ * registry: `/src/window/globals.` for Generic Engine, `/src/unreal/globals.` and `/src/unity/globals.` for the engines.
+ * Matched as a fragment because Vite serves the module with a query string after it.
+ * @param gamePlatform - A frame platform.
+ * @returns The fragment the frame probe looks for among the page's loaded resources.
+ */
+export function frameGlobalsPathFor(gamePlatform: FramePlatformId): string {
+  return `/${platformOrDefault(gamePlatform).framework_dir}/globals.`;
+}
+
+/**
+ * The game-frame probe (Generic Engine, Unreal Engine, Unity Engine), run inside the preview document. The game plays in the
+ * viewer's iframe (`iframe.game-frame`); the bridge is connected once the game sent `bridge:ready` and the host
+ * answered (`GameManager.EventBus.IsConnected`, read from the exact `globals.ts` module URL the page loaded — the
+ * `SCENE_PROBE` rule — found through the platform's own framework folder). A same-origin frame (a Generic Engine game page
+ * in `game/`, the dev mock game) is read directly; a cross-origin one counts as loaded when the page recorded its
+ * navigation.
+ * @param gamePlatform - The frame platform whose `globals.ts` holds the EventBus.
+ * @returns The expression evaluated inside the preview document.
+ */
+export function frameProbeFor(gamePlatform: FramePlatformId): string {
+  const globalsPath = JSON.stringify(frameGlobalsPathFor(gamePlatform));
+
+  return `(async () => {
   const frame = document.querySelector('iframe.game-frame') ?? document.querySelector('iframe');
   if (!frame) { return { frame: 'missing', connected: false, src: '' }; }
   const src = frame.src || '';
@@ -636,25 +680,29 @@ const FRAME_PROBE = `(async () => {
     }
   } catch { frameState = 'unconfirmed'; }
   let connected = false;
-  const globalsUrl = entries.map((e) => e.name).find((n) => n.includes('/src/unreal/globals.') || n.includes('/src/unity/globals.'));
+  const globalsUrl = entries.map((e) => e.name).find((n) => n.includes(${globalsPath}));
   if (globalsUrl) {
     const manager = (await import(globalsUrl)).default;
     connected = manager?.EventBus?.IsConnected === true;
   }
   return { frame: frameState, connected, src };
 })()`;
+}
 
 /**
- * Read inside the Unreal Engine / Unity Engine landing page: the scene URL of the first listed scene
- * (`src/config/scenes.ts` `SCENES[0]` through its own `sceneUrlOf`) — what the Home page's first scene
- * button opens, so a check with no `sceneUrl` plays what a player would.
+ * Read inside a frame platform's landing page: the scene URL of the first listed scene (`src/config/scenes.ts`
+ * `SCENES[0]` through its own `sceneUrlOf`, which every frame starter exports) — what the Home page's first scene
+ * button opens, so a check with no `sceneUrl` plays what a player would. The entry's own `url` is a fallback for a
+ * `scenes.ts` that does not export `sceneUrlOf`.
  */
 const FIRST_SCENE_URL_PROBE = `(async () => {
   const url = performance.getEntriesByType('resource').map((e) => e.name).find((n) => n.includes('/src/config/scenes.'));
   if (!url) { return null; }
   const scenes = await import(url);
   const first = scenes.SCENES?.[0];
-  return first && typeof scenes.sceneUrlOf === 'function' ? scenes.sceneUrlOf(first) : null;
+  if (!first) { return null; }
+  if (typeof scenes.sceneUrlOf === 'function') { return scenes.sceneUrlOf(first); }
+  return typeof first.url === 'string' ? first.url : null;
 })()`;
 
 /**
@@ -667,7 +715,7 @@ export const FRAME_BRIDGE_WAIT_MS = 6_000;
 /** What a `/play` probe reports, before it is turned into the check result. */
 type SceneProbe = { hasScene?: boolean; meshes?: number; ready?: boolean; note?: string; error?: string };
 
-/** The raw answer of {@link FRAME_PROBE}. */
+/** The raw answer of {@link frameProbeFor}'s expression. */
 export interface FrameProbeAnswer {
   /** `loaded`, `loading`, `missing` (no game frame on the page) or `unconfirmed` (a cross-origin frame with no recorded load). */
   frame?: string;
@@ -680,26 +728,41 @@ export interface FrameProbeAnswer {
 }
 
 /** The fix the template's no-bridge warning names, per frame platform. */
-const NO_BRIDGE_FIX: Record<'unreal' | 'unity', string> = {
+const NO_BRIDGE_FIX: Record<FramePlatformId, string> = {
+  generic: 'include /codewrx-bridge.js in the game page and call CodewrxBridge.start() to connect it',
   unreal: 'package the export with the UnrealToolkit plugin to connect it',
   unity: 'build the player with the com.codewrx.webmessagebus package to connect it',
 };
 
+/** How a check names where a frame platform's scenes are listed, when `/play` showed no frame. */
+const SCENE_LIST_HINT: Record<FramePlatformId, string> = {
+  generic: 'list a scene in src/config/scenes.ts (with VITE_SCENE_BASE_URL unset it is the game page game/index.html)',
+  unreal: 'list a scene in src/config/scenes.ts (VITE_SCENE_LIST) with VITE_SCENE_BASE_URL set in .env',
+  unity: 'list a scene in src/config/scenes.ts (VITE_SCENE_LIST) with VITE_SCENE_BASE_URL set in .env',
+};
+
+/** What a frame platform's viewer plays when `VITE_SCENE_BASE_URL` is unset. */
+const UNSET_SCENE_BASE_PLAYS: Record<FramePlatformId, string> = {
+  generic: 'the game page in game/',
+  unreal: 'the mock game',
+  unity: 'the mock game',
+};
+
 /**
- * Turn an Unreal Engine / Unity Engine frame probe into the check's evidence (pure; exported for the spec).
+ * Turn a game-frame probe (Generic Engine, Unreal Engine, Unity Engine) into the check's evidence (pure; exported for the spec).
  *
  * Passing means the game frame runs: either the bridge connected (`bridge:ready` seen), or the frame
  * loaded and stayed silent past the template's wait — the no-bridge fallback, reported as a note that
  * does not fail the check. Anything else is a failure that names `VITE_SCENE_BASE_URL`, the one setting
  * that points the frame at the game.
  * @param answer - The probe's raw answer, or null when there was none.
- * @param gamePlatform - `unreal` or `unity`.
+ * @param gamePlatform - A frame platform: `generic`, `unreal` or `unity`.
  * @param elapsedMs - Milliseconds since `/play` was entered.
  * @returns The probe in check-result terms; `error` is set only on a failure.
  */
 export function interpretFrameProbe(
   answer: FrameProbeAnswer | null,
-  gamePlatform: 'unreal' | 'unity',
+  gamePlatform: FramePlatformId,
   elapsedMs: number,
 ): SceneProbe {
   const label = platformOrDefault(gamePlatform).label;
@@ -714,8 +777,8 @@ export function interpretFrameProbe(
       meshes: 0,
       ready: false,
       error:
-        `No ${label} game frame was shown on /play — the scene URL was empty. Pass sceneUrl, or list a scene in ` +
-        'src/config/scenes.ts (VITE_SCENE_LIST) with VITE_SCENE_BASE_URL set in .env.',
+        `No ${label} game frame was shown on /play — the scene URL was empty. Pass sceneUrl, or ` +
+        `${SCENE_LIST_HINT[gamePlatform]}.`,
     };
   }
 
@@ -738,7 +801,8 @@ export function interpretFrameProbe(
     ready: false,
     error:
       `The ${label} game frame did not load${where}. Check VITE_SCENE_BASE_URL in .env: it must point at the ` +
-      'served index.html (leave it unset to play the mock game), and that host must answer with the isolation headers.',
+      `served index.html (leave it unset to play ${UNSET_SCENE_BASE_PLAYS[gamePlatform]}), and that host must ` +
+      'answer with the isolation headers.',
   };
 }
 
@@ -755,8 +819,8 @@ interface PlayProbe {
 }
 
 /**
- * The `/play` probe for a game platform: today's Babylon scene check, the ThreeJS renderer check, or
- * the Unreal Engine / Unity Engine game-frame check.
+ * The `/play` probe for a game platform: today's Babylon scene check, the ThreeJS renderer check, the Phaser
+ * game check, or the game-frame check of Generic Engine, Unreal Engine and Unity Engine.
  * @param gamePlatform - The project's game platform.
  * @returns The probe the poll runs.
  */
@@ -768,10 +832,17 @@ export function playProbeFor(gamePlatform: GamePlatformId): PlayProbe {
         read: (answer) => (answer ?? null) as SceneProbe | null,
         isSettled: (probe) => probe.hasScene === true && probe.ready === true,
       };
+    case 'phaser':
+      return {
+        expression: PHASER_PROBE,
+        read: (answer) => (answer ?? null) as SceneProbe | null,
+        isSettled: (probe) => probe.hasScene === true && probe.ready === true,
+      };
+    case 'generic':
     case 'unreal':
     case 'unity':
       return {
-        expression: FRAME_PROBE,
+        expression: frameProbeFor(gamePlatform),
         read: (answer, elapsedMs) =>
           interpretFrameProbe((answer ?? null) as FrameProbeAnswer | null, gamePlatform, elapsedMs),
         isSettled: (probe, elapsedMs) =>
@@ -866,12 +937,12 @@ function checkPlatformOf(params: PlatformCheckParams | undefined): GamePlatformI
 }
 
 /**
- * Whether the platform plays in a game frame (Unreal Engine, Unity Engine), where `/play` needs no game mode.
+ * Whether the platform plays in a game frame (Generic Engine, Unreal Engine, Unity Engine), where `/play` needs no game mode.
  * @param gamePlatform - The project's game platform.
  * @returns True for the frame platforms.
  */
 function playsInFrame(gamePlatform: GamePlatformId): boolean {
-  return gamePlatform === 'unreal' || gamePlatform === 'unity';
+  return isFramePlatform(gamePlatform);
 }
 
 /**
@@ -890,7 +961,7 @@ async function firstListedSceneUrl(): Promise<string | null> {
 
 /**
  * The fixed game check (D8): typecheck, load the landing page, enter `/play` (with the given game mode
- * on BabylonJS and ThreeJS; always on Unreal Engine and Unity Engine, whose `/play` is the game frame),
+ * on BabylonJS, ThreeJS and Phaser; always on Generic Engine, Unreal Engine and Unity Engine, whose `/play` is the game frame),
  * probe the game the platform's way, screenshot it, and put the preview back where it was.
  */
 export async function runGameCheck(params: PlatformCheckParams): Promise<GameCheckResult> {

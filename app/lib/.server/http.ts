@@ -23,6 +23,15 @@ interface CodedError {
 
   /** Set by `RateLimitedError`; becomes the `Retry-After` header below. */
   retryAfterSeconds?: number;
+
+  /** A machine-readable cause the client can act on (e.g. `plan_required`); copied into the body. */
+  reason?: string;
+
+  /**
+   * The body `reason` when it differs from `reason` — `ManagementApiError` keeps Supabase's own cause in
+   * `reason` (`paused`) and answers the panel with `responseReason` (`supabase_paused`).
+   */
+  responseReason?: string;
 }
 
 /**
@@ -87,8 +96,26 @@ export const SAFE_ERRORS: ReadonlySet<string> = new Set([
   'WhitelistUnavailableError',
   'WhitelistEntryError',
   'WhitelistFullError',
+
+  /*
+   * The Game Backend (supabase-game-backend T1, `game-backend/errors.ts`). Each names what the developer
+   * must do next — connect Supabase, pick another project, subscribe — and carries a `reason` the panel
+   * reads. `ManagementApiError`'s message is `Supabase answered <status> for <method> <path>`: never a body.
+   */
+  'SupabaseAccessRequiredError',
+  'PlatformProjectError',
+  'PlanRequiredError',
+  'PlanUnavailableError',
+  'ManagementApiError',
 ]);
 
+/**
+ * Turns any thrown error into the uniform JSON error response.
+ * The message is kept only for errors named in `SAFE_ERRORS`; a string `reason` (or `responseReason`)
+ * on the error becomes the body's `reason` field, and an error without one has no `reason` field at all.
+ * @param error - Whatever a route handler threw.
+ * @returns The JSON response with the error's `statusCode` (500 when it has none).
+ */
 export function errorResponse(error: unknown): Response {
   const coded = error as CodedError;
   const status = coded?.statusCode ?? 500;
@@ -118,12 +145,15 @@ export function errorResponse(error: unknown): Response {
       ? { 'Retry-After': String(Math.max(1, Math.ceil(coded.retryAfterSeconds))) }
       : {};
 
+  const reason = typeof coded?.responseReason === 'string' ? coded.responseReason : coded?.reason;
+
   return json(
     {
       error: true,
       message: safe ? coded.message : 'Something went wrong on our end. Please try again.',
       statusCode: status,
       isRetryable: coded?.isRetryable ?? status >= 500,
+      ...(typeof reason === 'string' ? { reason } : {}),
     },
     { status, headers },
   );

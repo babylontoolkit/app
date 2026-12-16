@@ -17,6 +17,9 @@ import { runManagedGeneration } from '~/lib/.server/agent-managed/engine';
 import { NotConfiguredError } from '~/lib/.server/agent/config';
 import { requireVerifiedUser } from '~/lib/.server/supabase/auth';
 import { requireOwnedProject } from '~/lib/.server/projects/ownership';
+import { readGameBackendNoteInput, type GameBackendNoteInput } from '~/lib/.server/agent/project-notes';
+import { sanitizeGameBackend } from '~/lib/.server/game-backend/separation';
+import type { Project } from '~/lib/.server/projects/types';
 import { validateAttachments } from '~/lib/.server/agent/attachments';
 import { claimProject, resolveClaimTtlMs, shouldClaimProject } from '~/lib/.server/agent/inflight';
 import { env } from '~/lib/.server/env';
@@ -96,11 +99,12 @@ async function agentAction({ context, request }: ActionFunctionArgs) {
     creationPhase?: string;
 
     /**
-     * A connected Game Backend (§4.15). The client sends only the PUBLIC facts — connected? which
-     * project ref? RLS confirmed? — never the management PAT (that stays in the browser). The proxy
-     * turns this into an RLS-first system note; it is never used to reach the user's Supabase from here.
+     * The open project's Game Backend (§4.15, supabase-game-backend T10): `{ projectRef, gameId, services }` from
+     * its committed `src/config/game-backend.json`. Only public facts, never a key. Untrusted: read by
+     * `readGameBackendNoteInput` and kept only when the ref is the project row's own (`sanitizeGameBackend`); it
+     * becomes the per-turn Game Backend note and is never used to reach the user's Supabase from here.
      */
-    gameBackend?: { connected: boolean; projectRef?: string; rlsConfirmed?: boolean };
+    gameBackend?: unknown;
 
     /**
      * The game's companion project and the name to create one under (§4.17), from the user's own project folder.
@@ -243,6 +247,7 @@ async function agentAction({ context, request }: ActionFunctionArgs) {
       companionName: isCompanionName(body.companionName) ? body.companionName : undefined,
 
       assetNotes: body.assetNotes,
+      gameBackend: checkedGameBackend(body.gameBackend, project ?? null, context),
 
       /* Plan mode (§4.2.9, read-only by the dispatcher's wall, D1) and the live MCP tools (§4.14, `mcp_*`, D4). */
       chatMode: body.chatMode,
@@ -313,6 +318,24 @@ async function agentAction({ context, request }: ActionFunctionArgs) {
 /** A tab id is an opaque short token; anything else is treated as absent (an older bundle). */
 function parseClientId(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 && value.length <= 64 ? value : undefined;
+}
+
+/**
+ * The Game Backend the agent may be told about this turn (supabase-game-backend T10, D38): the body's claim, read
+ * strictly, and kept only when its ref is this project row's own `gameBackendRef` and not the platform's.
+ * @param claim - The body's `gameBackend` (untrusted).
+ * @param project - The owned project row of this turn, or `null` for a turn with no project.
+ * @param context - The Remix load context.
+ * @returns The note input, or `undefined` — no note — for anything else.
+ */
+function checkedGameBackend(
+  claim: unknown,
+  project: Project | null,
+  context: unknown,
+): GameBackendNoteInput | undefined {
+  const noteInput = readGameBackendNoteInput(claim);
+
+  return sanitizeGameBackend(noteInput, context, project) ? noteInput : undefined;
 }
 
 /** The visible stream: prose + actions, then the annotations the client's badges are built from. */

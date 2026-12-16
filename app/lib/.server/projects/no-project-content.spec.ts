@@ -38,6 +38,24 @@ const ALLOWED_WRITES: Record<string, string[]> = {
   'lib/.server/sandbox/template-pin.ts': ['SANDBOX_TEMPLATE_PIN_KEY'],
   'lib/.server/billing/market-price-store.ts': ['versionKey(provider, versionId)', 'pointerKey(provider)'],
 
+  /*
+   * Admin test renders of a media model (data-driven-media-model-catalogue T3): model id, wire family,
+   * pass/fail, vendor message, output URL and cost — the platform's own catalogue state, never a project.
+   */
+  'lib/.server/billing/model-test-store.ts': ['modelTestsKey(provider)'],
+
+  /*
+   * The daily vendor model check (data-driven-media-model-catalogue T9): a signature of each vendor's model
+   * set and when it last alerted — the platform's own catalogue state, never a project.
+   */
+  'lib/.server/billing/vendor-model-check.ts': ['VENDOR_CHECK_KEY'],
+
+  /*
+   * An admin test render in flight (data-driven-media-model-catalogue T10): model id, gateway task id, price
+   * and result — platform spend on its own catalogue, never a project.
+   */
+  'lib/.server/media/test-render.ts': ['testRenderKey(stored.provider, stored.taskId)'],
+
   // The closed-beta invite list: emails and domains of people, never a project (closed-beta-whitelist T1).
   'lib/.server/access/whitelist-store.ts': ['WHITELIST_KEY'],
 
@@ -48,6 +66,12 @@ const ALLOWED_WRITES: Record<string, string[]> = {
   'lib/.server/git/token-store.ts': ['{…}'],
   'lib/.server/git/resolve.ts': ['updated'],
   'lib/.server/payments/store.ts': ['saved', '{…}'],
+
+  // game_backends, local mode: a Supabase project ref, its owner and the SHA-256 of its key — never a game.
+  'lib/.server/game-backend/backends.ts': ['stored'],
+
+  // game_backend_notices, local mode: an owner and the dates of an ended plan's notice and its emails.
+  'lib/.server/game-backend/notices.ts': ['{…}', 'notice'],
   'routes/api.git.callback.$provider.ts': ['{…}'],
 };
 

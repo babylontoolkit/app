@@ -42,6 +42,7 @@ import {
 } from '~/lib/.server/agent/proxy';
 import type { GenerationUsage } from '~/lib/.server/agent/step-usage';
 import { bridgeTurnNotes } from '~/lib/.server/agent/bridge-notes';
+import type { GameBackendNoteInput } from '~/lib/.server/agent/project-notes';
 import { cancelGenerationToolCalls } from '~/lib/.server/agent/mcp-relay';
 import { NO_FINISHED_JOBS, readFinishedJobs, type FinishedJobsReport } from '~/lib/.server/bridge/finished-jobs';
 import { startGameTurn } from '~/lib/.server/bridge/game-companion';
@@ -78,7 +79,7 @@ import { describeManagedGeneration, managedAssistantId } from './managed-reply';
 import { createCreditsEstimator, type CreditsEstimator } from './credits-estimate';
 import type { ApiUsageLike } from './session-cost';
 import { recordManagedBuildPhases } from './build-complete';
-import { ensureManagedAgentRecord, getManagedAgentRecord } from './provision';
+import { ensureManagedAgentRecord } from './provision';
 import { REFERENCE_MOUNT_PATH } from './system-prompt';
 import { MANAGED_BRIDGE_TOOLS, MANAGED_BUILTIN_TOOLSET, MANAGED_CUSTOM_TOOLS } from './tools';
 import { getManagedSettledAt, getOrCreateManagedSession, ManagedSessionError } from './sessions';
@@ -115,8 +116,8 @@ const CARRIED_CHARGE_LABEL = `${MANAGED_CHARGE_LABEL} — carried over`;
  * What a managed turn needs — the subset of `AgentRequest` that means something on this engine.
  *
  * Absent on purpose: BYOK (`apiKeys`/`providerSettings`/`model` — Managed Agents runs on the platform's
- * Anthropic key only, D8), and the legacy prompt-assembly inputs (`creationPhase`, `gameBackend`)
- * that T9 re-introduces as first-message guidance where they still apply.
+ * Anthropic key only, D8), and the legacy prompt-assembly input `creationPhase` that T9 re-introduced as
+ * first-message guidance. `gameBackend` came back with supabase-game-backend T10 as a per-turn note.
  * `chatMode` and `mcpTools` arrived 2026-10-03 (`_specs/managed-only_plan.md`): Plan turns and MCP turns
  * run here too.
  */
@@ -180,6 +181,12 @@ export interface ManagedTurnRequest {
 
   /** The components of the user's 3D models (§4.9) — untrusted; capped by `modelComponentsNote`. */
   assetNotes?: unknown;
+
+  /**
+   * The project's Game Backend (supabase-game-backend T10): its settings file's ref, game ID and Ready services,
+   * which the route has checked against the project row. Absent without a backend.
+   */
+  gameBackend?: GameBackendNoteInput;
 
   /** Remix context — the only source of server env. */
   context?: unknown;
@@ -414,8 +421,12 @@ export async function runManagedGeneration(request: ManagedTurnRequest): Promise
     }
   }
 
-  /* The Standard agent. Never provisioned is a describable state, never a crash. */
-  record ??= await getManagedAgentRecord(request.context, config.model);
+  /*
+   * The Standard agent, provisioned on demand like the paid rungs: an admin can promote a new Standard model
+   * from the Anthropic price list (its `rungs`), and its first turn must not wait for a Synchronize. One that
+   * cannot be provisioned is a describable state, never a crash.
+   */
+  record ??= await ensureManagedAgentRecord(request.context, config.model);
 
   if (!record) {
     throw new NotConfiguredError('The managed agent', NOT_PROVISIONED_HINT);
@@ -731,6 +742,7 @@ export async function runManagedGeneration(request: ManagedTurnRequest): Promise
           companionName: request.companionName,
         }),
         assetNotes: request.assetNotes,
+        gameBackend: request.gameBackend,
       });
 
   if (!request.resume && !userMessage) {

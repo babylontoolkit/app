@@ -36,12 +36,11 @@ import { action as gitlabBranchesAction } from '~/routes/api.gitlab-branches';
 import { action as gitlabProjectsAction } from '~/routes/api.gitlab-projects';
 import { loader as netlifyUserLoader, action as netlifyUserAction } from '~/routes/api.netlify-user';
 import { loader as vercelUserLoader, action as vercelUserAction } from '~/routes/api.vercel-user';
-import { loader as supabaseUserLoader, action as supabaseUserAction } from '~/routes/api.supabase-user';
 import { action as netlifyDeployAction } from '~/routes/api.netlify-deploy';
 import { loader as vercelDeployLoader, action as vercelDeployAction } from '~/routes/api.vercel-deploy';
-import { action as supabaseQueryAction } from '~/routes/api.supabase.query';
-import { action as supabaseVariablesAction } from '~/routes/api.supabase.variables';
-import { action as supabaseAction } from '~/routes/api.supabase';
+import { loader as gameBackendLoader, action as gameBackendAction } from '~/routes/api.game-backend.supabase';
+import { loader as gameBackendAuthorizeLoader } from '~/routes/api.game-backend.supabase.authorize';
+import { loader as gameBackendCallbackLoader } from '~/routes/api.game-backend.supabase.callback';
 
 /*
  * The five added 2026-07-20. The original sweep looked for routes named after VENDORS and these are
@@ -131,14 +130,15 @@ const cases: Array<{ name: string; call: () => Promise<Response> }> = [
   { name: 'netlify-user action', call: () => (netlifyUserAction as Handler)(args('POST')) },
   { name: 'vercel-user loader', call: () => (vercelUserLoader as Handler)(args('GET')) },
   { name: 'vercel-user action', call: () => (vercelUserAction as Handler)(args('POST')) },
-  { name: 'supabase-user loader', call: () => (supabaseUserLoader as Handler)(args('GET')) },
-  { name: 'supabase-user action', call: () => (supabaseUserAction as Handler)(args('POST')) },
   { name: 'netlify-deploy action', call: () => (netlifyDeployAction as Handler)(args('POST')) },
   { name: 'vercel-deploy loader', call: () => (vercelDeployLoader as Handler)(args('GET')) },
   { name: 'vercel-deploy action', call: () => (vercelDeployAction as Handler)(args('POST')) },
-  { name: 'supabase.query action', call: () => (supabaseQueryAction as Handler)(args('POST')) },
-  { name: 'supabase.variables action', call: () => (supabaseVariablesAction as Handler)(args('POST')) },
-  { name: 'supabase action', call: () => (supabaseAction as Handler)(args('POST')) },
+
+  /* The developer's own Supabase access (supabase-game-backend T1), which replaced the four `api.supabase*` routes. */
+  { name: 'game-backend.supabase loader', call: () => (gameBackendLoader as Handler)(args('GET')) },
+  { name: 'game-backend.supabase action', call: () => (gameBackendAction as Handler)(args('POST')) },
+  { name: 'game-backend.supabase.authorize loader', call: () => (gameBackendAuthorizeLoader as Handler)(args('GET')) },
+  { name: 'game-backend.supabase.callback loader', call: () => (gameBackendCallbackLoader as Handler)(args('GET')) },
 
   /*
    * `system.git-info` only reaches GitHub on an `action=` query — the bare route returns compile-time

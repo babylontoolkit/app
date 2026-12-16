@@ -9,8 +9,17 @@
  * The sentences are the MCP's (`kie-sound`), kept verbatim — the model has seen them before.
  */
 import { describe, expect, it } from 'vitest';
-import { SOUND_MODELS } from './provider-defaults';
+import { soundModelsFor, type SoundModels } from './provider-defaults';
 import { validateSoundRequest } from './sound-request';
+
+/**
+ * Each gateway's sound models as its BAKED catalogue resolves them — the ids the validators, the tools
+ * and the quote accept when nothing is promoted (they replaced the deleted `SOUND_MODELS` id table).
+ */
+const BAKED_SOUND: Readonly<Record<'KIE' | 'FAL', SoundModels>> = {
+  KIE: soundModelsFor('KIE')!,
+  FAL: soundModelsFor('FAL')!,
+};
 
 /** Narrow to the success shape, failing loudly with the refusal when a test expected one. */
 function ok(args: Record<string, unknown>) {
@@ -33,9 +42,9 @@ function error(args: Record<string, unknown>): string {
 
 describe('kind routing', () => {
   it('defaults to a sound effect and resolves each kind to its PRICED model id', () => {
-    expect(ok({ prompt: 'coin chime' })).toMatchObject({ kind: 'sound_effect', model: SOUND_MODELS.KIE.effect });
-    expect(ok({ kind: 'music', prompt: 'synthwave' })).toMatchObject({ model: SOUND_MODELS.KIE.music });
-    expect(ok({ kind: 'speech', prompt: 'Go' })).toMatchObject({ model: SOUND_MODELS.KIE.speech[0] });
+    expect(ok({ prompt: 'coin chime' })).toMatchObject({ kind: 'sound_effect', model: BAKED_SOUND.KIE.effect });
+    expect(ok({ kind: 'music', prompt: 'synthwave' })).toMatchObject({ model: BAKED_SOUND.KIE.music });
+    expect(ok({ kind: 'speech', prompt: 'Go' })).toMatchObject({ model: BAKED_SOUND.KIE.speech[0] });
   });
 
   it('refuses an unknown kind', () => {
@@ -50,13 +59,13 @@ describe('kind routing', () => {
   it('carries a Suno version as an option, never as the priced model', () => {
     const request = ok({ prompt: 'coin chime', model: 'V5_5' });
 
-    expect(request.model).toBe(SOUND_MODELS.KIE.effect);
+    expect(request.model).toBe(BAKED_SOUND.KIE.effect);
     expect(request.options.sunoModel).toBe('V5_5');
   });
 
   it('treats a speech model id as the priced model itself', () => {
-    expect(ok({ kind: 'speech', prompt: 'Go', model: SOUND_MODELS.KIE.speech[1] }).model).toBe(
-      SOUND_MODELS.KIE.speech[1],
+    expect(ok({ kind: 'speech', prompt: 'Go', model: BAKED_SOUND.KIE.speech[1] }).model).toBe(
+      BAKED_SOUND.KIE.speech[1],
     );
   });
 
@@ -162,11 +171,11 @@ describe('speech options', () => {
 
   it('accepts language_code only on turbo 2.5, and only as ISO 639-1', () => {
     expect(
-      ok({ kind: 'speech', prompt: 'x', model: SOUND_MODELS.KIE.speech[1], language_code: 'fr' }).options.languageCode,
+      ok({ kind: 'speech', prompt: 'x', model: BAKED_SOUND.KIE.speech[1], language_code: 'fr' }).options.languageCode,
     ).toBe('fr');
 
     expect(error({ kind: 'speech', prompt: 'x', language_code: 'fr' })).toMatch(/only supported by/);
-    expect(error({ kind: 'speech', prompt: 'x', model: SOUND_MODELS.KIE.speech[1], language_code: 'FRA' })).toMatch(
+    expect(error({ kind: 'speech', prompt: 'x', model: BAKED_SOUND.KIE.speech[1], language_code: 'FRA' })).toMatch(
       /at most 2 characters|two-letter/,
     );
   });
@@ -239,7 +248,7 @@ describe('file_name', () => {
  * door, a different catalogue — every rule here is one fal would otherwise enforce AFTER the debit.
  */
 describe('FAL', () => {
-  const fal = SOUND_MODELS.FAL;
+  const fal = BAKED_SOUND.FAL;
 
   function falOk(args: Record<string, unknown>) {
     const result = validateSoundRequest(args, 'FAL');
@@ -321,7 +330,7 @@ describe('FAL', () => {
     expect(falError({ kind: 'music', prompt: 'synthwave track', custom_mode: true })).toMatch(
       /custom_mode is not supported for music/,
     );
-    expect(falError({ kind: 'speech', prompt: 'Go', model: SOUND_MODELS.KIE.speech[0] })).toMatch(
+    expect(falError({ kind: 'speech', prompt: 'Go', model: BAKED_SOUND.KIE.speech[0] })).toMatch(
       /Unsupported speech model/,
     );
   });

@@ -62,7 +62,7 @@ import {
 } from './provider';
 import { KieMediaProvider } from './kie-client';
 import { FalMediaProvider } from './fal-client';
-import { FAL_ROUTES } from '~/lib/media/fal-routes';
+import { bakedMediaCatalogue, findCatalogueModel } from '~/lib/media/media-catalogue';
 import { getMediaTask, putMediaTask, type MediaTaskRecord } from './store';
 import { setMediaDispatcher } from './dispatch';
 import { downloadMediaResult, pollMediaTask, startMediaTask } from './service';
@@ -392,14 +392,24 @@ describe('an in-flight task is polled by the gateway that CREATED it', () => {
      */
     await grant(100);
 
-    const provider = new FakeProvider('KIE');
+    /*
+     * Driven on fal: since 2026-12-15 a transparent KIE request renders natively on Nano Banana 3 in ONE
+     * task (no stage 2 to chain), so fal is the gateway whose transparency is still two calls.
+     */
+    const provider = new FakeProvider('FAL');
     const objectStore = memoryStore();
     const started = await startMediaTask(
-      imageInput({ provider, objectStore, prompt: 'a wordmark', options: { resolution: '2K', transparent: true } }),
+      imageInput({
+        provider,
+        objectStore,
+        model: 'fal-ai/nano-banana-2',
+        prompt: 'a wordmark',
+        options: { resolution: '2K', transparent: true },
+      }),
     );
 
-    vi.stubEnv('MEDIA_PROVIDER', 'FAL');
-    provider.state = { state: 'succeeded', resultUrl: 'https://cdn.kie.ai/render.jpg' };
+    vi.stubEnv('MEDIA_PROVIDER', 'KIE');
+    provider.state = { state: 'succeeded', resultUrl: 'https://fal.media/render.jpg' };
 
     const asked: MediaProviderName[] = [];
     const mid = await pollMediaTask({
@@ -412,23 +422,26 @@ describe('an in-flight task is polled by the gateway that CREATED it', () => {
       objectStore,
     });
 
-    expect(asked).toEqual(['KIE']);
+    expect(asked).toEqual(['FAL']);
     expect(mid).toMatchObject({ status: 'pending', stage: 'cutout' });
-    expect(provider.created[1]?.model).toBe('recraft/remove-background');
+    expect(provider.created[1]?.model).toBe('fal-ai/bria/background/remove');
   });
 });
 
 describe('fal.ai — routing and the poll rule (media-gateways T3)', () => {
   beforeEach(() => vi.stubEnv('BILLING_ENFORCED', 'true'));
 
+  /** fal's baked catalogue — every model the platform can submit to fal when nothing is promoted. */
+  const FAL_CATALOGUE = bakedMediaCatalogue('FAL');
+
   /** A request each fal family can price: video needs its exact duration, Grok its resolution. */
   function requestFor(model: string): Partial<Parameters<typeof startMediaTask>[0]> {
-    switch (FAL_ROUTES[model].family) {
-      case 'video-veo':
+    switch (findCatalogueModel(FAL_CATALOGUE, model)?.family) {
+      case 'fal-video-veo':
         return { model, prompt: 'a kart drifts', options: { sound: false }, durationSeconds: 8 };
 
-      case 'video-kling':
-      case 'video-grok':
+      case 'fal-video-kling':
+      case 'fal-video-grok':
         return { model, prompt: 'a kart drifts', options: { sound: false }, durationSeconds: 5 };
 
       default:
@@ -436,12 +449,12 @@ describe('fal.ai — routing and the poll rule (media-gateways T3)', () => {
     }
   }
 
-  const SUBMITTABLE = Object.keys(FAL_ROUTES).filter((model) => FAL_ROUTES[model].family !== 'cutout');
+  const SUBMITTABLE = FAL_CATALOGUE.models.filter((model) => model.role !== 'cutout').map((model) => model.id);
 
   it('CONTROL — there are image AND video fal models to route', () => {
     // A loop over an empty or image-only list would pass the routing assertion below by vacuity.
-    expect(SUBMITTABLE.some((m) => FAL_ROUTES[m].family.startsWith('image'))).toBe(true);
-    expect(SUBMITTABLE.some((m) => FAL_ROUTES[m].family.startsWith('video'))).toBe(true);
+    expect(SUBMITTABLE.some((m) => findCatalogueModel(FAL_CATALOGUE, m)?.kind === 'image')).toBe(true);
+    expect(SUBMITTABLE.some((m) => findCatalogueModel(FAL_CATALOGUE, m)?.kind === 'video')).toBe(true);
   });
 
   it('routes every FAL model to fal-queue', async () => {

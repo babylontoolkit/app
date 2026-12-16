@@ -460,7 +460,7 @@ function companionText(companion: ProjectCompanion, suggestedName: string, proje
 /**
  * The note of the game's own companion project: which one it is, or that there is none yet and how to make it.
  * @param input - The turn's hello, the game's platform, its companion and the name suggested for one.
- * @returns The note, or an empty string when the game's platform is not known.
+ * @returns The note, or an empty string when the game's platform is not known or has no companion (Phaser, Generic Engine).
  */
 function companionNote({ bridgeTurn, gamePlatform, companion, companionName }: BridgeTurnNotesInput): string {
   if (!gamePlatform) {
@@ -468,6 +468,12 @@ function companionNote({ bridgeTurn, gamePlatform, companion, companionName }: B
   }
 
   const engine = COMPANION_ENGINE_BY_PLATFORM[gamePlatform];
+
+  // A platform with no companion (Phaser, Generic Engine) has no note to give.
+  if (!engine) {
+    return '';
+  }
+
   const projects = knownProjects(bridgeTurn.hello, engine);
   const suggestedName = companionName ?? FALLBACK_COMPANION_NAME;
   const text = companion

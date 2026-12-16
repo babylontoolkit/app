@@ -24,7 +24,6 @@ import { EventLogsTab } from '~/components/@settings/tabs/event-logs/EventLogsTa
 import GitHubTab from '~/components/@settings/tabs/github/GitHubTab';
 import GitLabTab from '~/components/@settings/tabs/gitlab/GitLabTab';
 import { useByokUnlocked } from '~/lib/hooks/useSession';
-import SupabaseTab from '~/components/@settings/tabs/supabase/SupabaseTab';
 import VercelTab from '~/components/@settings/tabs/vercel/VercelTab';
 import NetlifyTab from '~/components/@settings/tabs/netlify/NetlifyTab';
 import CloudProvidersTab from '~/components/@settings/tabs/providers/cloud/CloudProvidersTab';
@@ -32,6 +31,7 @@ import LocalProvidersTab from '~/components/@settings/tabs/providers/local/Local
 import McpTab from '~/components/@settings/tabs/mcp/McpTab';
 import { AssetsTab } from '~/components/@settings/tabs/assets/AssetsTab';
 import { AdminTab } from '~/components/@settings/tabs/admin/AdminTab';
+import GameBackendsTab from '~/components/@settings/tabs/game-backends/GameBackendsTab';
 
 interface ControlPanelProps {
   open: boolean;
@@ -171,7 +171,7 @@ export const ControlPanel = ({ open, onClose }: ControlPanelProps) => {
       case 'gitlab':
         return <GitLabTab />;
       case 'supabase':
-        return <SupabaseTab />;
+        return <GameBackendsTab />;
       case 'vercel':
         return <VercelTab />;
       case 'netlify':

@@ -80,7 +80,7 @@ export const TAB_LABELS: Record<TabType, string> = {
   gitlab: 'GitLab',
   netlify: 'Netlify',
   vercel: 'Vercel',
-  supabase: 'Game Backend',
+  supabase: 'Game Backends',
   'event-logs': 'Event Logs',
   mcp: 'MCP Servers',
   assets: 'Assets',

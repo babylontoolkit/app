@@ -130,8 +130,10 @@ Measured on KIE (2026-07-16/17, `spec/context-budget.md` §MEASURED) **at the ol
 current `CREDIT_MARGIN = 4.0` every figure below is ~1.2× higher: a full playable-game creation ran
 **163–513 credits** (→ ~195–615 at 4.0) depending on difficulty; a **warm edit is ~11–65 credits** (→
 ~13–78; sticky block routing); a trivial edit measured **18** (→ ~22). **Media is billed separately per
-task** (§4.16): a 2K image is ~24 credits at 4.0, a video clip runs from ~60 (veo3_lite) into the
-hundreds (kling-3.0 pro) — debited up-front at the exact price shown on the Generate button.
+task** (§4.16): on the default image model, Nano Banana 3 (since 2026-12-15), a 1K image is **8** credits
+and a 2K image **12** at 4.0 (Nano Banana 2 was 16 and 24); a video clip runs from ~60 (`veo3_lite`, the
+only Veo kie still offers) into the hundreds (kling-3.0 pro, Kling 4.0, Seedance 2.5) — debited up-front at
+the exact price shown on the Generate button.
 
 **The signup grant is planned in a range: 1,000 credits (low end, the `SIGNUP_GRANT_CREDITS` code
 default) to 1,500 (high end)** (owner, 2026-11-22). Its real cost on the managed engine with Claude

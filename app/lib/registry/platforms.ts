@@ -2,9 +2,9 @@
  * The game platform table (SPEC §4.4) — which starter a project is cloned from, and the folder
  * layout creation, template validation and the agent rely on for it.
  *
- * Four platforms share ONE React app shell (home page, chrome, splash, preloader, overlay, routing,
- * message contract); only the viewer folder differs: a canvas for BabylonJS and ThreeJS, an iframe
- * plus postMessage for Unreal Engine and Unity Engine. The rows live in `game-registry.json` beside the genre
+ * Five platforms share ONE React app shell (home page, chrome, splash, preloader, overlay, routing,
+ * message contract); only the viewer folder differs: a canvas for BabylonJS, ThreeJS and Phaser, an iframe
+ * plus postMessage for Generic Engine (any HTML game), Unreal Engine and Unity Engine. The rows live in `game-registry.json` beside the genre
  * entries — data, not code — and these helpers are pure, so the client, the server routes and the
  * local snapshot loader all read the same answer.
  */
@@ -35,11 +35,30 @@ export const LEGACY_GAME_PLATFORM: GamePlatformId = 'babylonjs';
  */
 export const DEFAULTABLE_PLATFORMS: readonly GamePlatformId[] = ['babylonjs', 'threejs'];
 
-/** Every game platform, in the order the picker lists them (ThreeJS first — display order only, not the default). */
+/**
+ * Every game platform, in the order the picker lists them: Phaser, ThreeJS, BabylonJS, Unity Engine, Unreal Engine,
+ * Generic Engine (owner, 2026-12-15). Display order only — BabylonJS is the default.
+ */
 export const GAME_PLATFORMS: GamePlatform[] = registryData.platforms as GamePlatform[];
 
+/** The platforms whose game plays in the viewer's iframe and talks over postMessage, rather than on a page canvas. */
+export type FramePlatformId = Extract<GamePlatformId, 'generic' | 'unreal' | 'unity'>;
+
+/** Every frame platform: Generic Engine (any HTML game page), Unreal Engine and Unity Engine. */
+export const FRAME_PLATFORMS: readonly FramePlatformId[] = ['generic', 'unreal', 'unity'];
+
 /**
- * Whether a value is one of the four platform ids — the guard for anything arriving over the wire
+ * Whether a platform's game plays in the viewer's iframe — where `/play` needs no game mode and the check judges the
+ * frame and its message bridge, never a canvas scene.
+ * @param platformId - A platform id.
+ * @returns True for Generic Engine, Unreal Engine and Unity Engine.
+ */
+export function isFramePlatform(platformId: GamePlatformId): platformId is FramePlatformId {
+  return (FRAME_PLATFORMS as readonly GamePlatformId[]).includes(platformId);
+}
+
+/**
+ * Whether a value is one of the platform ids — the guard for anything arriving over the wire
  * (a request body, a stored choice, a project row).
  * @param value - Any value.
  * @returns True when `value` names a platform in the table.
@@ -88,7 +107,7 @@ export function platformOrDefault(id: string | null | undefined): GamePlatform {
 
 /**
  * The platform whose starter lives in a GitHub repo — how the template routes refuse a repo that is
- * not one of the four starters, and validate a snapshot by its own framework folder.
+ * not one of the platform starters, and validate a snapshot by its own framework folder.
  * @param repo - `owner/repo`, compared case-insensitively (GitHub names are).
  * @returns The row, or null when no platform starts from that repo.
  */

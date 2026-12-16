@@ -2,8 +2,9 @@
  * The server half of the Desktop Client Bridge creation gate (SPEC §4.4a; validate-desktop-client-bridge T5,
  * bridge-consent-import-gate T3).
  *
- * A project on a platform whose game is a build of a companion project (Unity Engine → Unity, Unreal Engine →
- * Unreal) cannot be built while the bridge cannot serve it. Two routes ask the same question:
+ * A project on a platform gated on the bridge — one whose game is a build of a companion project (Unity Engine →
+ * Unity, Unreal Engine → Unreal), or Generic Engine (owner, 2026-12-15) — cannot be built while the bridge cannot
+ * serve it. Two routes ask the same question:
  * `POST /api/projects` before it creates a starter project, and `PATCH /api/projects/:id` before it relabels a
  * starter project to such a platform. One module answers it, so the two can never drift apart.
  */
@@ -61,7 +62,7 @@ async function serverBridgeReadiness(userId: string, context: unknown): Promise<
 
 /**
  * Why the bridge cannot serve a project on this platform, or null when it can (or the platform never needs it).
- * A platform that never needs the bridge (ThreeJS, BabylonJS) returns null without reading the bridge store.
+ * A platform that never needs the bridge (ThreeJS, BabylonJS, Phaser) returns null without reading the bridge store.
  * @param platform - The platform the create or relabel names.
  * @param userId - The signed-in user.
  * @param context - The Remix load context.

@@ -26,11 +26,20 @@ import {
   gamePlatformPanelOpen,
 } from '~/lib/stores/game-platform';
 import { classNames } from '~/utils/classNames';
-import { EFFORT_PILL_CLASS } from './EffortPill';
 import { GAME_PLATFORM_PILL_ATTR } from './GamePlatformPanel';
+import { platformIcon } from './platform-icons';
 
 /**
- * The pill: an icon and the chosen platform's label, in the effort pill's look.
+ * The pill's class string — `IconButton`'s plain base look, like the composer's other buttons; the
+ * composer toolbar (`.composer-toolbar`, index.scss) gives every one of them the same purple fill (owner,
+ * 2026-12-15). A plain `<button>` because `IconButton` does not forward ARIA or data attributes. Exported
+ * so a spec can pin it.
+ */
+export const GAME_PLATFORM_PILL_CLASS =
+  'flex items-center gap-1 rounded-md px-1 py-1 transition-all bg-transparent text-bolt-elements-item-contentDefault hover:text-bolt-elements-item-contentActive hover:bg-bolt-elements-item-backgroundActive focus:outline-none';
+
+/**
+ * The pill: the chosen platform's icon and label.
  * @returns The pill button.
  */
 export function GamePlatformPill() {
@@ -49,14 +58,14 @@ export function GamePlatformPill() {
       aria-label={`Game platform: ${label}`}
       aria-haspopup="dialog"
       aria-expanded={open}
-      className={classNames(EFFORT_PILL_CLASS, {
+      className={classNames(GAME_PLATFORM_PILL_CLASS, {
         '!bg-bolt-elements-item-backgroundAccent !text-bolt-elements-item-contentAccent': open,
       })}
       onClick={() => gamePlatformPanelOpen.set(!gamePlatformPanelOpen.get())}
       {...{ [GAME_PLATFORM_PILL_ATTR]: '' }}
     >
       <span className="relative flex">
-        <div className="i-ph:cube text-base" />
+        <div className={classNames(platformIcon(chosen), 'text-base')} />
         {block && (
           <span
             aria-hidden="true"

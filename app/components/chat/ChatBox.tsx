@@ -16,7 +16,6 @@ import { EffortPanel } from './EffortPanel';
 import { EffortPill } from './EffortPill';
 import { GamePlatformPanel } from './GamePlatformPanel';
 import { GamePlatformPill } from './GamePlatformPill';
-import { SupabaseConnection } from './SupabaseConnection';
 import { ExpoQrModal } from '~/components/workbench/ExpoQrModal';
 import styles from './BaseChat.module.scss';
 import type { ProviderInfo } from '~/types/model';
@@ -357,8 +356,12 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
             <kbd className="kdb px-1.5 py-0.5 rounded bg-bolt-elements-background-depth-2">Return</kbd> for a new line
           </div>
         ) : null}
-        <div className="flex justify-between items-center text-sm p-4 pt-2">
-          <div className="flex gap-1 items-center">
+        {/*
+         * The composer TOOLBAR (`.composer-toolbar` in index.scss, owner 2026-12-15): purple-filled 28px buttons,
+         * 4px apart. The left group and its Build button take the spare width, so the row ends flush.
+         */}
+        <div className="composer-toolbar flex items-center gap-1 text-sm p-4 pt-2">
+          <div className="flex flex-1 gap-1 items-center">
             {/*
              * The design-scheme picker is HIDDEN, not deleted (upstream code — the hide-don't-delete
              * rule): it feeds `designScheme` through to the prompt, so removing the component would
@@ -399,6 +402,10 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
              * visible, always-labeled button showing the CURRENT mode; click to switch. The inherited
              * version was an unlabeled icon that only appeared mid-chat and only grew its label once
              * active — nobody found it.
+             *
+             * `flex-1`: it takes the toolbar's spare width, so the row ends flush (`.composer-toolbar`). Its
+             * own padding is `px-1` so the landing row still fits with the widest model label beside the
+             * platform pill (measured 2026-12-15: `px-1.5` overflowed the right padding by 2px with "Sonnet 5.5").
              */}
             <IconButton
               title={
@@ -409,11 +416,11 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
                     : 'Build mode — the agent writes and edits your project files. Click to switch to Plan.'
               }
               className={classNames(
-                'transition-all flex items-center gap-1 px-1.5',
+                'flex-1 justify-center transition-all flex items-center gap-1 px-1',
                 effectiveChatMode === 'discuss'
                   ? '!bg-bolt-elements-item-backgroundAccent !text-bolt-elements-item-contentAccent'
                   : 'bg-bolt-elements-item-backgroundDefault text-bolt-elements-item-contentDefault',
-                !planAvailable ? 'opacity-50' : '',
+                !planAvailable ? 'composer-toolbar-dimmed' : '',
               )}
               onClick={() => {
                 if (!planAvailable) {
@@ -452,16 +459,6 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
             )}
           </div>
           {/*
-           * The Game Backend (§4.15). Its TRIGGER is hidden — the action lives in the ⋯ main menu now —
-           * but the component stays mounted here because it owns the dialog, the `open-supabase-connection`
-           * listener that menu fires, and the per-chat project persistence (see `SupabaseConnection`).
-           *
-           * ⚠️ It renders an empty `relative` div, which is still a flex CHILD: left where it was, after
-           * the model pill, it sat between the pill and the row's right edge and kept the pill off it.
-           * Ahead of the pill it costs nothing and the pill is genuinely last.
-           */}
-          <SupabaseConnection />
-          {/*
            * ── The RIGHT end of the composer row ──────────────────────────────────────
            *
            * The MODEL TIER picker (§4.6.1a) — a credits-mode control, deliberately NOT behind
@@ -469,29 +466,29 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
            * operator-configured rungs, so it never reveals a free-form model picker.
            *
            * It sits at the RIGHT end (owner, 2026-08-04), in the slot the hidden Game Backend mark used
-           * to occupy. Everything to the left acts on THIS message — attach, enhance, dictate, plan vs
+           * to occupy, followed only by the effort meter (owner, 2026-12-15). Everything to the left acts on THIS message — attach, enhance, dictate, plan vs
            * build; the model is a standing property of the session, so it reads as a status rather than
            * as one more thing to press before sending.
            *
            * The PANEL sits beside the pill rather than inside it: its anchor must be a permanent flex
            * child so opening the popup cannot shift the row (§4.1a), and the pill is a plain
            * `IconButton` whose own box the absolutely-positioned popup would otherwise be measured
-           * against. Same arrangement as `EffortPill` + `EffortPanel` just before it.
+           * against. Same arrangement as `EffortPill` + `EffortPanel` just after it.
            *
            * ⚠️ `items-center` is required on the wrapper: the left group sets its own, and without one
            * here the pill stretches to the row's height and its accent fill grows with it.
            *
            * ⚠️ And the anchor comes AFTER the pill, as `EffortPanel`'s does after its pill. The popup is
            * `absolute … right-0`, so its right edge lands on its anchor's — which on the left of the
-           * pill would hang the 320px panel 4px short of the row's edge for no reason. Last child puts
-           * it flush with the composer.
+           * pill would hang the 320px panel 4px short of the pill's edge for no reason. The effort
+           * anchor, the row's last child, puts that panel flush with the composer.
            */}
           <div className="flex gap-1 items-center">
             {/*
-             * The EFFORT pill + picker (`_specs/effort-selector_plan.md` D7), just before the model pill:
-             * both are standing properties of the session that move the bill. Fixed width, so changing the
-             * level never shifts the row (§4.1a); COMPACT (a level meter) once a project is open, because the
-             * fixed-width chat column leaves no room for a label (see `EffortPill`). Unconditional (no `chatStarted` gate): the first build
+             * The EFFORT pill + picker (`_specs/effort-selector_plan.md` D7), last, just after the model pill:
+             * both are standing properties of the session that move the bill. A fixed-width level meter in
+             * both composers, so changing the level never shifts the row (§4.1a; see `EffortPill`).
+             * Unconditional (no `chatStarted` gate): the first build
              * turn takes the user's effort like every other turn, so it must be settable before the first
              * send. The panel's anchor comes AFTER the pill for the same reason as `ModelTierPanel`'s.
              */}
@@ -499,11 +496,9 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
              * The GAME PLATFORM pill + picker first: it decides what the send creates, so it leads the
              * standing properties. Same pill/anchor arrangement as the effort pair beside it.
              *
-             * ⚠️ ROOM (§4.1a, measured live 2026-12-09 at 1440px): the landing composer row is 468px of
-             * content, the left group 228px, the labelled effort pill 87px and the model pill 81px — 60px
-             * spare. The platform pill is ~106px (fixed at "Unreal Engine"), so while it is shown the
-             * effort pill takes its COMPACT meter (26px, level named in its tooltip), exactly as it does
-             * in an open project. Labelled, the two would push the model pill past the composer's border.
+             * Then the MODEL pill, then the EFFORT meter last (owner, 2026-12-15). The effort pill is always
+             * its 26px meter (level named in its tooltip) — the labelled 87px pill pushed the model pill past
+             * the composer's border beside the ~106px platform pill (measured live 2026-12-09 at 1440px).
              */}
             {platformPillShown && (
               <>
@@ -511,10 +506,10 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
                 <GamePlatformPanel />
               </>
             )}
-            <EffortPill compact={props.chatStarted || platformPillShown} />
-            <EffortPanel />
             <ModelTierPill />
             <ModelTierPanel />
+            <EffortPill />
+            <EffortPanel />
           </div>
           <ExpoQrModal open={props.qrModalOpen} onClose={() => props.setQrModalOpen(false)} />
         </div>

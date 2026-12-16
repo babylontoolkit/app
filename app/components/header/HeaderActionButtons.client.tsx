@@ -52,6 +52,7 @@ import { sessionStore } from '~/lib/stores/session';
 import { DeployButton } from '~/components/deploy/DeployButton';
 import { ShareButton } from '~/components/share/ShareButton';
 import { MediaButton } from '~/components/media/MediaButton';
+import { BackendPanelHost } from '~/components/game-backend/BackendPanelHost';
 import { GitStatusChip } from './GitStatusChip.client';
 import { OverflowMenu } from './OverflowMenu.client';
 import { TOOLBAR_ICON_BUTTON } from './toolbar-button';
@@ -104,6 +105,12 @@ export function HeaderActionButtons({ chatStarted: _chatStarted }: HeaderActionB
 
       {/* Built-in image/video generation (§4.16) — secondary. */}
       <MediaButton />
+
+      {/*
+       * The open project's Game Backend panel (supabase-game-backend T6). No button of its own: it is opened from
+       * the ⋯ project menu's Backend row, because the top bar was getting crowded. Renders nothing while closed.
+       */}
+      <BackendPanelHost />
 
       {/*
        * Share posts the game to our Gallery and gives it a public link on codewrx.games (§4.8, D15). Not shown

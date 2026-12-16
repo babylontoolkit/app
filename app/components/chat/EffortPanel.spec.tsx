@@ -176,60 +176,21 @@ describe('EffortPill — the always-visible readout', () => {
     expect(effortPanelOpen.get()).toBe(false);
   });
 
-  /*
-   * The row-width pin. jsdom has no layout, so the honest static assertion is the mechanism: the class
-   * string does not depend on the level, and EVERY label is rendered into the sizer (only the current
-   * one visible) — so the pill is as wide as the widest label whatever is selected. Measured live too.
-   */
-  it('its class string and its sizer do not change with the level', () => {
-    const seen: Array<{ className: string; labels: string[] }> = [];
-
-    for (const level of ['medium', 'xhigh', 'high'] as const) {
-      setBaseEffort(level);
-
-      const { unmount } = render(<EffortPill />);
-      const pill = screen.getByRole('button', { name: /^Thinking effort:/ });
-      const sizer = screen.getByTestId('effort-pill-label');
-
-      seen.push({
-        className: pill.className,
-        labels: Array.from(sizer.children).map((child) => child.textContent ?? ''),
-      });
-      unmount();
-    }
-
-    expect(new Set(seen.map((entry) => entry.className)).size).toBe(1);
-    expect(seen[0].className).toContain(EFFORT_PILL_CLASS);
-
-    for (const entry of seen) {
-      expect(entry.labels).toEqual(['Medium', 'High', 'Extra high', 'Max']);
-    }
-  });
-
-  it('only the current label is visible', () => {
-    setBaseEffort('xhigh');
-    render(<EffortPill />);
-
-    const sizer = screen.getByTestId('effort-pill-label');
-    const visible = Array.from(sizer.children).filter((child) => child.className.includes(' visible'));
-
-    expect(visible.map((child) => child.textContent)).toEqual(['Extra high']);
-  });
-
-  describe('compact (the open-project row — measured: no room for a label)', () => {
+  describe('the meter (both composers — owner, 2026-12-15: always the little graph bar)', () => {
     it('renders a meter with one bar per offered level, filled up to the current one', () => {
       setBaseEffort('high');
-      render(<EffortPill compact />);
+      render(<EffortPill />);
 
       const bars = Array.from(screen.getByTestId('effort-pill-meter').children);
       expect(bars.map((bar) => bar.getAttribute('data-filled'))).toEqual(['true', 'true', 'false']);
       expect(screen.queryByTestId('effort-pill-label')).toBeNull();
+      expect(screen.getByRole('button').textContent).toBe('');
     });
 
     it('shows four bars when Max is offered', () => {
       session(EFFORT_LEVELS);
       setBaseEffort('max');
-      render(<EffortPill compact />);
+      render(<EffortPill />);
 
       const bars = Array.from(screen.getByTestId('effort-pill-meter').children);
       expect(bars.map((bar) => bar.getAttribute('data-filled'))).toEqual(['true', 'true', 'true', 'true']);
@@ -237,7 +198,7 @@ describe('EffortPill — the always-visible readout', () => {
 
     it('still names the level in its accessible name and tooltip', () => {
       setBaseEffort('xhigh');
-      render(<EffortPill compact />);
+      render(<EffortPill />);
 
       const pill = screen.getByRole('button', { name: 'Thinking effort: Extra high' });
       expect(pill).toHaveAttribute('title', expect.stringContaining('Extra high'));
@@ -254,7 +215,7 @@ describe('EffortPill — the always-visible readout', () => {
         session(levels);
         setBaseEffort(level);
 
-        const { unmount } = render(<EffortPill compact />);
+        const { unmount } = render(<EffortPill />);
         boxes.add(screen.getByTestId('effort-pill-meter').className);
         boxes.add(screen.getByRole('button').className);
         unmount();
@@ -262,6 +223,7 @@ describe('EffortPill — the always-visible readout', () => {
 
       expect(boxes.size).toBe(2);
       expect([...boxes].some((cls) => cls.includes('w-[18px]'))).toBe(true);
+      expect(boxes.has(EFFORT_PILL_CLASS)).toBe(true);
     });
   });
 });

@@ -41,6 +41,7 @@
  * `seedance-2.0` (priced per token) and `ideogram/v3/generate-transparent` (transparency here is the
  * two-stage cut-out, as on KIE). An unlisted model has no row, so it is REFUSED — never guessed.
  */
+import { withBakedCatalogue } from '~/lib/media/baked-catalogue';
 import type { MarketPriceList } from './market-prices';
 
 /** One citation per row: the model page the variant multipliers came from, plus the API base price. */
@@ -73,7 +74,8 @@ export const FAL_PRICE_SOURCES: Record<string, string> = {
     'https://fal.ai/models/fal-ai/minimax-music/v2.6/llms.txt ($0.15/audio) + pricing API $0.15 audios',
 };
 
-export const BAKED_FAL_PRICES: MarketPriceList = {
+/** The fal price rows as captured, before the baked catalogue fields are attached by id. */
+const BAKED_FAL_PRICE_ROWS: MarketPriceList = {
   schemaVersion: 1,
   capturedAt: '2026-10-01',
   source:
@@ -243,4 +245,14 @@ export const BAKED_FAL_PRICES: MarketPriceList = {
       variants: [{ options: {}, usd: 0.15 }],
     },
   },
+};
+
+/**
+ * THE BAKED FAL LIST: the rows above with the baked catalogue fields attached by id
+ * (`lib/media/baked-catalogue.ts`, `data-driven-media-model-catalogue` T3), in catalogue (panel) order.
+ * Prices are untouched; only `catalogue` is added and the media rows are ordered as the panel lists them.
+ */
+export const BAKED_FAL_PRICES: MarketPriceList = {
+  ...BAKED_FAL_PRICE_ROWS,
+  media: withBakedCatalogue('FAL', BAKED_FAL_PRICE_ROWS.media),
 };

@@ -41,7 +41,7 @@ tools (`unity_project`, `unity_command`, `unity_cli`, `unity_run_script`, `blend
 turns where those tools are offered to you.
 
 - A game's 3D content lives in its **companion project**: Blender for ThreeJS, Unity for BabylonJS and Unity Engine,
-  Unreal for Unreal Engine. The bridge's note names this game's companion, or the name to create it under when the work
+  Unreal for Unreal Engine; Phaser and Generic Engine games have none. The bridge's note names this game's companion, or the name to create it under when the work
   first needs it. A tool that names no project works in the companion; name any other project the note lists to work in
   that one instead. When the user asks to use another project for this game, open or create it with `companion` true.
 

@@ -111,22 +111,24 @@ describe('`unity` is an ordinary MCP server name, and buildProjectNotes never sp
 });
 
 describe('the Game Backend note (§4.15)', () => {
-  it('is absent when no backend is connected — no "remind the user" noise every turn', () => {
+  const backend = {
+    projectRef: 'abcdefghijklmnop',
+    gameId: 'kart-racer',
+    services: ['signIn' as const, 'saves' as const],
+  };
+
+  it('is absent without a backend — no "remind the user" noise every turn', () => {
     expect(gameBackendNote(undefined)).toBeNull();
-    expect(gameBackendNote({ connected: false })).toBeNull();
   });
 
-  it('tells the model to scaffold RLS-first when a backend is connected', () => {
-    const note = gameBackendNote({ connected: true });
+  it('names the game, the Supabase project and the Ready services, and points at the Discord Game Client', () => {
+    const note = gameBackendNote(backend);
 
-    expect(note).toMatch(/RLS-first/);
-    expect(note).toMatch(/anon key/);
-    expect(note).toMatch(/never the platform database/i);
-    expect(note).toMatch(/service-role/i);
-  });
-
-  it('escalates the warning when RLS is not yet confirmed', () => {
-    expect(gameBackendNote({ connected: true, rlsConfirmed: false })).toMatch(/not yet confirmed/i);
+    expect(note).toContain('`kart-racer`');
+    expect(note).toContain('`abcdefghijklmnop`');
+    expect(note).toContain('Ready services: sign-in, saves.');
+    expect(note).toContain('@codewrx/discord-game-client');
+    expect(note).not.toMatch(/RLS|anon key|service-role/i);
   });
 });
 
@@ -134,13 +136,17 @@ describe('combining notes', () => {
   it('drops empties and keeps only real notes', () => {
     const notes = buildProjectNotes({
       files: files({ 'src/x.ts': 'x' }), // no mcp
-      gameBackend: { connected: true }, // one note
+      gameBackend: { projectRef: 'abcdefghijklmnop', gameId: 'kart-racer', services: [] }, // one note
       assetNotes: ['# Asset Component Reference: car\n- StandardCarController'],
     });
 
     expect(notes).toHaveLength(2);
     expect(notes.some((n) => n.includes('Game Backend'))).toBe(true);
     expect(notes.some((n) => n.includes('StandardCarController'))).toBe(true);
+  });
+
+  it('gives no note for the legacy connected state', () => {
+    expect(buildProjectNotes({ gameBackend: { connected: true, projectRef: 'abcdefghijklmnop' } })).toEqual([]);
   });
 
   it('returns nothing for a bare project', () => {

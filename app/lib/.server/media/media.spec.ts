@@ -17,7 +17,8 @@ import { BAKED_MARKET_PRICES } from '~/lib/.server/billing/baked-market-prices';
 import { setObjectStore, type ObjectStore } from '~/lib/.server/storage';
 import type { CreateMediaTaskInput, MediaProvider, MediaProviderName, MediaTaskState } from './provider';
 import { parseSunoTaskState, parseTaskState } from './kie-client';
-import { SOUND_MODELS } from '~/lib/media/provider-defaults';
+import { soundModelsFor, type SoundModels } from '~/lib/media/provider-defaults';
+import { imageModelCapability } from '~/lib/media/image-capabilities';
 import { createMediaTools } from '~/lib/.server/agent/media-tools';
 import { getMediaTask, putMediaTask } from './store';
 import { setMediaDispatcher } from './dispatch';
@@ -32,6 +33,15 @@ import {
   startMediaTask,
 } from './service';
 import { MediaCreateError } from './create-failure';
+
+/**
+ * Each gateway's sound models as its BAKED catalogue resolves them — the ids the validators, the tools
+ * and the quote accept when nothing is promoted (they replaced the deleted `SOUND_MODELS` id table).
+ */
+const BAKED_SOUND: Readonly<Record<'KIE' | 'FAL', SoundModels>> = {
+  KIE: soundModelsFor('KIE')!,
+  FAL: soundModelsFor('FAL')!,
+};
 
 const USER = 'user-1';
 const PROJECT = 'proj-1';
@@ -190,6 +200,39 @@ afterEach(async () => {
   invalidateMarketPricesCache();
 });
 
+/**
+ * A KIE list promoted BEFORE the native-alpha models existed (no Nano Banana 3, no Seedream 5.5) — the
+ * one configuration in which a transparent KIE request still takes the cut-out pass (D2/D7: until the
+ * operator adopts the baked updates). Every cut-out test on KIE runs under it; native renders are
+ * pinned in `.agents/specs/update-all-kie-models/tests/kie-models.spec.ts`.
+ *
+ * Built in its TRUE pre-catalogue shape: the rows carry no `catalogue` fields (a version promoted before
+ * the catalogue existed), so each takes the baked row's fields by id (FR4). Keeping the fields would make
+ * it a catalogue list with no image default, which promotion refuses (FR2) — not the list this models.
+ */
+const WITHOUT_NATIVE_ALPHA = {
+  ...BAKED_MARKET_PRICES,
+  media: Object.fromEntries(
+    Object.entries(BAKED_MARKET_PRICES.media)
+      .filter(([id]) => !imageModelCapability('KIE', id)?.nativeAlpha)
+      .map(([id, row]) => [id, withoutCatalogueFields(row)]),
+  ),
+};
+
+/** A price row as it was before the catalogue: everything but its `catalogue` fields. */
+function withoutCatalogueFields<Row extends { catalogue?: unknown }>(row: Row): Omit<Row, 'catalogue'> {
+  const { catalogue: _catalogue, ...pricing } = row;
+
+  return pricing;
+}
+
+/** Promote `WITHOUT_NATIVE_ALPHA` as the active KIE list (the promote fills the in-process cache). */
+async function promoteWithoutNativeAlpha() {
+  expect((await promoteMarketPrices(priceStore, 'KIE', WITHOUT_NATIVE_ALPHA)).ok, 'the trimmed list is valid').toBe(
+    true,
+  );
+}
+
 async function grant(credits: number) {
   await ledger.append({ userId: USER, delta: credits, reason: 'grant' });
 }
@@ -216,8 +259,10 @@ describe('quoting', () => {
 
   it('refuses an unknown model by name, listing what IS available', () => {
     expect(() => quoteMediaRequest({ model: 'imagen-9', prompt: 'x', options: {} }, 'KIE')).toThrow(MediaRefusedError);
+
+    // The catalogue refuses first (FR7) and names the gateway's visible models.
     expect(() => quoteMediaRequest({ model: 'imagen-9', prompt: 'x', options: {} }, 'KIE')).toThrow(
-      /not in the Marketplace/,
+      /"imagen-9" is not in the KIE media catalogue.*Available: .*nano-banana-2/,
     );
   });
 
@@ -227,10 +272,10 @@ describe('quoting', () => {
     ).toThrow(/durationSeconds/);
   });
 
-  it('refuses options no variant prices, listing the priced variants', () => {
+  it('refuses options the model does not offer, naming the offered values (FR7)', () => {
     expect(() =>
       quoteMediaRequest({ model: 'nano-banana-2', prompt: 'x', options: { resolution: '8K' } }, 'KIE'),
-    ).toThrow(/Priced variants/);
+    ).toThrow(/does not offer resolution "8K" — it offers "1K", "2K", "4K"/);
   });
 
   it('prices kling-2.6, whose variants are keyed on DURATION', () => {
@@ -268,7 +313,9 @@ describe('quoting', () => {
     expect(withSound.kind).toBe('video');
   });
 
-  it('prices a transparent image as render + cut-out, in ONE number', () => {
+  it('prices a transparent image as render + cut-out, in ONE number (a list without native alpha)', async () => {
+    await promoteWithoutNativeAlpha();
+
     /*
      * $0.06 render + $0.005 cut-out = $0.065 → 26 credits. The user asked for one asset and gets one
      * debit; the button, the debit and the ledger note all come from this quote.
@@ -303,7 +350,9 @@ describe('quoting', () => {
     expect(quote.cutoutUsd).toBeUndefined();
   });
 
-  it('refuses 4K + transparent up front — the cut-out pass caps at 4096px a side', () => {
+  it('refuses 4K + transparent up front — the cut-out pass caps at 4096px a side', async () => {
+    await promoteWithoutNativeAlpha();
+
     /*
      * Refused in the QUOTE, so the panel says so before any spend. Discovering it at stage 2 would
      * mean paying for a render whose cut-out then fails and refunds — correct, but a wasted round
@@ -747,7 +796,10 @@ describe('polling', () => {
  * always "say so and refund", never "hand over the opaque one".
  */
 describe('the cut-out pass', () => {
-  beforeEach(() => vi.stubEnv('BILLING_ENFORCED', 'true'));
+  beforeEach(async () => {
+    vi.stubEnv('BILLING_ENFORCED', 'true');
+    await promoteWithoutNativeAlpha();
+  });
 
   const RENDER_URL = 'https://cdn.kie.ai/render.jpg';
   const CUTOUT_URL = 'https://cdn.kie.ai/cutout.png';
@@ -1020,11 +1072,11 @@ describe('a stored Comet task', () => {
 describe('a transparency with no mechanism refuses before the debit', () => {
   beforeEach(() => vi.stubEnv('BILLING_ENFORCED', 'true'));
 
-  /** The shipped KIE list with its ONE transparency capability removed. */
+  /** The shipped KIE list with EVERY transparency mechanism removed: the native-alpha rows and the cut-out. */
   const WITHOUT_CUTOUT = {
-    ...BAKED_MARKET_PRICES,
+    ...WITHOUT_NATIVE_ALPHA,
     media: Object.fromEntries(
-      Object.entries(BAKED_MARKET_PRICES.media).filter(([id]) => id !== 'recraft/remove-background'),
+      Object.entries(WITHOUT_NATIVE_ALPHA.media).filter(([id]) => id !== 'recraft/remove-background'),
     ),
   };
 
@@ -1050,6 +1102,7 @@ describe('a transparency with no mechanism refuses before the debit', () => {
      * a "safe" failure that silently removes the feature.
      */
     await grant(100);
+    await promoteWithoutNativeAlpha();
 
     const provider = new FakeProvider('KIE');
     const started = await startMediaTask(
@@ -1081,14 +1134,14 @@ describe('wire shapes', () => {
   const deliveryFor = (request: Parameters<typeof quoteMediaRequest>[0]) =>
     quoteMediaRequest({ ...request, options: { resolution: '2K', ...request.options } }, 'KIE').delivery;
   it('builds the Veo flat payload', () => {
-    const payload = buildProviderPayload('veo3_fast', {
-      model: 'veo3_fast',
+    const payload = buildProviderPayload('veo3_lite', {
+      model: 'veo3_lite',
       prompt: 'a fox',
       options: { resolution: '1080p', aspectRatio: '16:9' },
       durationSeconds: 8,
     });
 
-    expect(payload).toMatchObject({ model: 'veo3_fast', resolution: '1080p', duration: 8, prompt: 'a fox' });
+    expect(payload).toMatchObject({ model: 'veo3_lite', resolution: '1080p', duration: 8, prompt: 'a fox' });
   });
 
   it('builds the kling-3.0 jobs input with mode and stringified duration', () => {
@@ -1110,7 +1163,9 @@ describe('wire shapes', () => {
     expect(payload).toMatchObject({ resolution: '2K', aspect_ratio: '1:1', output_format: 'jpg' });
   });
 
-  it('RENDERS a cut-out as jpg — the alpha comes from stage 2, and Recraft caps its input at 5MB', () => {
+  it('RENDERS a cut-out as jpg — the alpha comes from stage 2, and Recraft caps its input at 5MB', async () => {
+    await promoteWithoutNativeAlpha();
+
     /*
      * The instinct is to render transparency-needing art as png. That buys nothing (no image model on
      * KIE emits alpha) and actively breaks the pass that does: a 2K PNG measured 4-6MB against
@@ -1122,7 +1177,9 @@ describe('wire shapes', () => {
     expect(payload).toMatchObject({ output_format: 'jpg' });
   });
 
-  it('appends the flat-backdrop directive to a cut-out prompt, and only to a cut-out prompt', () => {
+  it('appends the flat-backdrop directive to a cut-out prompt, and only to a cut-out prompt', async () => {
+    await promoteWithoutNativeAlpha();
+
     const cutRequest = { model: 'nano-banana-2', prompt: 'a team logo', options: { transparent: true } };
     const plainRequest = { model: 'nano-banana-2', prompt: 'a photographic sunset', options: {} };
     const cut = buildProviderPayload('nano-banana-2', cutRequest, deliveryFor(cutRequest));
@@ -1232,7 +1289,7 @@ describe('destination paths', () => {
 describe('sound', () => {
   function soundInput(overrides: Partial<Parameters<typeof startMediaTask>[0]> = {}) {
     return {
-      model: SOUND_MODELS.KIE.effect,
+      model: BAKED_SOUND.KIE.effect,
       prompt: 'arcade coin pickup chime',
       options: {},
       userId: USER,
@@ -1245,9 +1302,9 @@ describe('sound', () => {
 
   describe('quoting', () => {
     it('prices a sound effect as audio, not video — $0.0125 → 5 credits', () => {
-      const quote = quoteMediaRequest({ model: SOUND_MODELS.KIE.effect, prompt: 'coin chime', options: {} }, 'KIE');
+      const quote = quoteMediaRequest({ model: BAKED_SOUND.KIE.effect, prompt: 'coin chime', options: {} }, 'KIE');
 
-      expect(quote).toMatchObject({ model: SOUND_MODELS.KIE.effect, kind: 'audio', usd: 0.0125, credits: 5 });
+      expect(quote).toMatchObject({ model: BAKED_SOUND.KIE.effect, kind: 'audio', usd: 0.0125, credits: 5 });
     });
 
     /*
@@ -1264,9 +1321,9 @@ describe('sound', () => {
     });
 
     it('scales a speech quote with the length of the text it will speak', () => {
-      const short = quoteMediaRequest({ model: SOUND_MODELS.KIE.speech[0], prompt: 'Go!', options: {} }, 'KIE');
+      const short = quoteMediaRequest({ model: BAKED_SOUND.KIE.speech[0], prompt: 'Go!', options: {} }, 'KIE');
       const long = quoteMediaRequest(
-        { model: SOUND_MODELS.KIE.speech[0], prompt: 'x'.repeat(1000), options: {} },
+        { model: BAKED_SOUND.KIE.speech[0], prompt: 'x'.repeat(1000), options: {} },
         'KIE',
       );
 
@@ -1306,7 +1363,7 @@ describe('sound', () => {
       await grant(100);
 
       const provider = new FakeProvider();
-      await startMediaTask(soundInput({ provider, model: SOUND_MODELS.KIE.speech[0], prompt: 'Lap record!' }));
+      await startMediaTask(soundInput({ provider, model: BAKED_SOUND.KIE.speech[0], prompt: 'Lap record!' }));
 
       expect(provider.created[0].endpoint).toBe('jobs');
       expect(provider.created[0].payload).toMatchObject({ text: 'Lap record!' });
@@ -1317,7 +1374,7 @@ describe('sound', () => {
       await grant(100);
 
       const provider = new FakeProvider();
-      await startMediaTask(soundInput({ provider, model: SOUND_MODELS.KIE.music, prompt: 'driving synthwave' }));
+      await startMediaTask(soundInput({ provider, model: BAKED_SOUND.KIE.music, prompt: 'driving synthwave' }));
 
       expect(provider.created[0].endpoint).toBe('suno-music');
       expect(provider.created[0].payload).toMatchObject({
@@ -1334,7 +1391,7 @@ describe('sound', () => {
     it('refuses music with no resolvable callback and spends nothing', async () => {
       await grant(100);
 
-      await expect(startMediaTask(soundInput({ model: SOUND_MODELS.KIE.music, prompt: 'synthwave' }))).rejects.toThrow(
+      await expect(startMediaTask(soundInput({ model: BAKED_SOUND.KIE.music, prompt: 'synthwave' }))).rejects.toThrow(
         /callback/i,
       );
       expect(await ledger.balance(USER)).toBe(100);
@@ -1349,9 +1406,9 @@ describe('sound', () => {
 
       for (const url of ['http://localhost:5173/api/media/kie-callback', 'http://192.168.1.10/cb']) {
         vi.stubEnv('MEDIA_CALLBACK_URL', url);
-        await expect(
-          startMediaTask(soundInput({ model: SOUND_MODELS.KIE.music, prompt: 'synthwave' })),
-        ).rejects.toThrow(/callback/i);
+        await expect(startMediaTask(soundInput({ model: BAKED_SOUND.KIE.music, prompt: 'synthwave' }))).rejects.toThrow(
+          /callback/i,
+        );
       }
 
       expect(await ledger.balance(USER)).toBe(100);
@@ -1363,7 +1420,7 @@ describe('sound', () => {
 
       const provider = new FakeProvider();
       await startMediaTask(soundInput({ provider }));
-      await startMediaTask(soundInput({ provider, model: SOUND_MODELS.KIE.speech[0], prompt: 'Go' }));
+      await startMediaTask(soundInput({ provider, model: BAKED_SOUND.KIE.speech[0], prompt: 'Go' }));
 
       expect(provider.created[0].payload).not.toHaveProperty('callBackUrl');
       expect(provider.created[1].payload).not.toHaveProperty('callBackUrl');
@@ -1513,10 +1570,10 @@ describe('fal.ai — images and video (T3)', () => {
   it('prices against FAL rows, never KIE ones (the lists are separate)', () => {
     // KIE prices `nano-banana-2`; fal does not — and vice versa. Each refusal names the gateway's own list.
     expect(() => quoteMediaRequest({ model: 'nano-banana-2', prompt: 'x', options: {} }, 'FAL')).toThrow(
-      /not in the Marketplace/,
+      /not in the FAL media catalogue/,
     );
     expect(() => quoteMediaRequest({ model: 'fal-ai/nano-banana-2', prompt: 'x', options: {} }, 'KIE')).toThrow(
-      /not in the Marketplace/,
+      /not in the KIE media catalogue/,
     );
   });
 
@@ -1639,7 +1696,7 @@ describe('fal.ai — images and video (T3)', () => {
 
     await expect(
       startMediaTask(imageInput({ provider, model: 'fal-ai/veo3/fast', prompt: 'x', options: {}, durationSeconds: 5 })),
-    ).rejects.toThrow(/4, 6, 8 seconds only/);
+    ).rejects.toThrow(/does not offer durationSeconds 5 — it offers 4, 6, 8/);
 
     expect(provider.created).toEqual([]);
     expect((await ledger.list(USER)).length).toBe(before);
@@ -1818,6 +1875,7 @@ describe('fal.ai — transparent images, the cut-out pass per gateway (T4)', () 
   it("KIE's cut-out payload is unchanged", async () => {
     // CONTROL: the per-gateway table must leave KIE's stage 2 byte-identical — `{ image }` on `jobs`.
     await grant(100);
+    await promoteWithoutNativeAlpha();
 
     const provider = new FakeProvider('KIE');
     const objectStore = memoryStore();
@@ -1847,9 +1905,9 @@ describe('fal.ai — transparent images, the cut-out pass per gateway (T4)', () 
 describe('fal.ai — sound (T6)', () => {
   beforeEach(() => vi.stubEnv('BILLING_ENFORCED', 'true'));
 
-  const FAL_EFFECT = SOUND_MODELS.FAL.effect;
-  const FAL_MUSIC = SOUND_MODELS.FAL.music;
-  const FAL_SPEECH = SOUND_MODELS.FAL.speech[0];
+  const FAL_EFFECT = BAKED_SOUND.FAL.effect;
+  const FAL_MUSIC = BAKED_SOUND.FAL.music;
+  const FAL_SPEECH = BAKED_SOUND.FAL.speech[0];
 
   function falSound(provider: FakeProvider, overrides: Partial<Parameters<typeof startMediaTask>[0]> = {}) {
     return imageInput({ model: FAL_EFFECT, prompt: 'arcade coin pickup chime', options: {}, provider, ...overrides });
@@ -1959,7 +2017,7 @@ describe('fal.ai — sound (T6)', () => {
     const provider = new FakeProvider('KIE');
 
     await expect(
-      startMediaTask(imageInput({ model: SOUND_MODELS.KIE.music, prompt: 'synthwave', options: {}, provider })),
+      startMediaTask(imageInput({ model: BAKED_SOUND.KIE.music, prompt: 'synthwave', options: {}, provider })),
     ).rejects.toThrow(/callback/i);
     expect(provider.created).toHaveLength(0);
     expect(await ledger.balance(USER)).toBe(100);
@@ -1975,7 +2033,7 @@ describe('fal.ai — sound (T6)', () => {
 
     // Turbo is half the rate.
     expect(
-      quoteMediaRequest({ model: SOUND_MODELS.FAL.speech[1], prompt: 'x'.repeat(1000), options: {} }, 'FAL').usd,
+      quoteMediaRequest({ model: BAKED_SOUND.FAL.speech[1], prompt: 'x'.repeat(1000), options: {} }, 'FAL').usd,
     ).toBeCloseTo(0.05, 9);
 
     await grant(100);

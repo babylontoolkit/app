@@ -184,6 +184,10 @@ interface Env {
   BRIDGE_GRANT_PRIVATE_KEY: string;
   BRIDGE_GRANT_TTL_HOURS: string;
   GAME_BACKEND_PASS_PRIVATE_KEY: string;
+  /** Game Backend (supabase-game-backend T1): the session cookie key and the optional Supabase OAuth app. */
+  GAME_BACKEND_ACCESS_COOKIE_KEY: string;
+  SUPABASE_OAUTH_CLIENT_ID: string;
+  SUPABASE_OAUTH_CLIENT_SECRET: string;
 
   /*
    * Read by the app but missing from this file until 2026-10-03 — so in production each one was

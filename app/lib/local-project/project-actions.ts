@@ -12,6 +12,7 @@
  * first, and only then touches the folder: a refusal leaves everything as it was.
  */
 import { IMPORT_ORIGIN, IMPORT_TEMPLATE_ID } from '~/lib/registry/import-origin';
+import { parseProjectBackendSettings, PROJECT_BACKEND_SETTINGS_PATH } from '~/lib/game-backend/project-settings';
 import { detectPlatformFromFiles } from '~/lib/registry/platforms';
 import { ApiError, createProject, deleteProject, MAX_PROJECT_NAME_LENGTH } from '~/lib/persistence/projects';
 import { createScopedLogger } from '~/utils/logger';
@@ -464,14 +465,78 @@ async function copyFile(source: ProjectFolder, destination: ProjectFolder, path:
 }
 
 /**
+ * Which Game Backend a duplicate gets (supabase-game-backend D38): `none` — the copy starts without one; `same` —
+ * the copy shares the original's backend, game ID, players and data (for example a test copy).
+ */
+export type DuplicateBackendChoice = 'none' | 'same';
+
+/** The sentence shown when a copy that was meant to share the backend could not be linked to it. */
+export const BACKEND_LINK_FAILED_MESSAGE = 'The copy was made without the backend; open it and set one up.';
+
+/**
+ * Whether a project's committed Game Backend settings name a Supabase project, so *Duplicate* has to ask which
+ * backend the copy gets. Changes nothing.
+ * @param folderName - The project's folder in the projects folder.
+ * @returns `true` when `src/config/game-backend.json` has a `supabaseRef`; `false` without one or when unreadable.
+ */
+export async function projectHasBackend(folderName: string): Promise<boolean> {
+  try {
+    const folder = await openLocalFolderByName(folderName);
+    const settingsText = folder ? await folder.readText(PROJECT_BACKEND_SETTINGS_PATH) : undefined;
+
+    return parseProjectBackendSettings(settingsText).supabaseRef !== null;
+  } catch (error) {
+    logger.warn(`Could not read the backend settings of "${folderName}"`, error);
+    return false;
+  }
+}
+
+/**
+ * Removes a copy's Game Backend settings file, so the copy has no backend.
+ * @param folder - The copy's folder.
+ */
+async function removeBackendSettings(folder: ProjectFolder): Promise<void> {
+  if ((await folder.readText(PROJECT_BACKEND_SETTINGS_PATH)) !== undefined) {
+    await folder.remove(PROJECT_BACKEND_SETTINGS_PATH);
+  }
+}
+
+/**
+ * Asks the server to give the copy's record the original's backend (`link-copy`). Never throws.
+ * @param copyProjectId - The new project.
+ * @param sourceProjectId - The project it was copied from.
+ * @returns `true` when the server linked it.
+ */
+async function linkCopyToBackend(copyProjectId: string, sourceProjectId: string): Promise<boolean> {
+  try {
+    const response = await fetch(`/api/projects/${encodeURIComponent(copyProjectId)}/backend`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'link-copy', sourceProjectId }),
+    });
+
+    return response.ok;
+  } catch (error) {
+    logger.warn('Could not link the copy to the original backend', error);
+    return false;
+  }
+}
+
+/**
  * Copy a project into a new folder beside it, as a new project of its own.
  *
  * Files are copied byte for byte. Left behind: installed packages, Git history, the chats, the repository
- * link and the published game. Free, like any import.
+ * link and the published game. Free, like any import. The Game Backend follows `backendChoice`: with `none` the
+ * copy's settings file is removed; with `same` it is kept and the server links the copy's record to the original's
+ * backend — when that is refused the file is removed too and the result says `backendLinkFailed`.
+ * @param folderName - The original's folder.
+ * @param backendChoice - Which backend the copy gets; `none` by default.
+ * @returns The copy, or why there is none.
  */
 export function duplicateProject(
   folderName: string,
-): Promise<ActionResult<{ projectId: string; folderName: string; name: string }>> {
+  backendChoice: DuplicateBackendChoice = 'none',
+): Promise<ActionResult<{ projectId: string; folderName: string; name: string; backendLinkFailed: boolean }>> {
   return runAction(folderName, async () => {
     const original = await requireOwnProject(folderName);
 
@@ -482,7 +547,9 @@ export function duplicateProject(
     const copyOptions = { isExcludedDir: (name: string) => NOT_COPIED.includes(name) };
     const source = new ProjectFolder(await projectsFolder.getDirectoryHandle(folderName), copyOptions);
     const name = `${original.name.slice(0, MAX_PROJECT_NAME_LENGTH - ' copy'.length)} copy`;
-    let copyName = '';
+
+    // Filled inside the registration callback; an object, because a `let` set in a callback reads as never set.
+    const made: { folder: ProjectFolder | null } = { folder: null };
 
     const { projectId } = await registerThen(
       {
@@ -493,10 +560,15 @@ export function duplicateProject(
       },
       async (data) => {
         const destination = new ProjectFolder(await createFreeFolder(projectsFolder, name), copyOptions);
-        copyName = destination.name;
+        made.folder = destination;
 
         try {
           await copyFiles(source, destination);
+
+          if (backendChoice === 'none') {
+            await removeBackendSettings(destination);
+          }
+
           await writeProjectData(destination, data);
 
           // Last, so a copy cut short by a closed tab never looks like a finished project.
@@ -510,7 +582,15 @@ export function duplicateProject(
       },
     );
 
-    return { status: 'done', projectId, folderName: copyName, name };
+    const copy = made.folder;
+    const backendLinkFailed =
+      backendChoice === 'same' && copy !== null && !(await linkCopyToBackend(projectId, original.projectId));
+
+    if (backendLinkFailed && copy) {
+      await removeBackendSettings(copy);
+    }
+
+    return { status: 'done', projectId, folderName: copy?.name ?? '', name, backendLinkFailed };
   });
 }
 

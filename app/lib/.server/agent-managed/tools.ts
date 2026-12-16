@@ -29,13 +29,13 @@ import {
   UNITY_PROJECT_NAME_DESCRIPTION,
   UNREAL_ARGUMENT_DESCRIPTIONS,
 } from '~/lib/.server/agent/bridge-tools';
-import { SOUND_MODELS } from '~/lib/media/provider-defaults';
+import { SOUND_GATEWAY_FACTS } from '~/lib/media/provider-defaults';
 
 /**
- * The per-second effect length the managed `duration` text quotes — read from the catalogue, never
+ * The per-second effect length the managed `duration` text quotes — read from fal's sound facts, never
  * typed, so the two cannot drift. A constant of the code, so the provisioned text stays deterministic.
  */
-const FAL_EFFECT_SECONDS = SOUND_MODELS.FAL.effectSeconds ?? { min: 0.5, max: 22, default: 5 };
+const FAL_EFFECT_SECONDS = SOUND_GATEWAY_FACTS.FAL.effectSeconds ?? { min: 0.5, max: 22, default: 5 };
 
 type JsonSchema = Record<string, unknown>;
 
@@ -270,16 +270,18 @@ export const MANAGED_CUSTOM_TOOLS: readonly BetaManagedAgentsCustomToolParams[] 
   custom(
     'check_game',
     'Verify the game actually works: type-checks the project, loads the landing page, enters /play and checks ' +
-      "the game runs the project's game platform's way — on BabylonJS and ThreeJS with `gameMode` (the " +
-      'registered game mode, which must create and draw its scene); on Unreal Engine and Unity Engine `gameMode` is ' +
+      "the game runs the project's game platform's way — on BabylonJS, ThreeJS and Phaser with `gameMode` (the " +
+      'registered game mode, which must create and draw its scene); on Generic Engine, Unreal Engine and Unity Engine `gameMode` is ' +
       'optional and the game frame is checked (loaded, and its bridge connected or the no-bridge fallback ' +
       'reported). Collects runtime errors and returns a screenshot. Call it after you change files, fix what it ' +
       'reports, and call it again until it passes. Your turn is not done until it passes.',
     {
       gameMode: str(
-        'The registered game mode to play, e.g. KartRacerMode — needed on BabylonJS and ThreeJS, optional on Unreal Engine and Unity Engine',
+        'The registered game mode to play, e.g. KartRacerMode — needed on BabylonJS, ThreeJS and Phaser, optional on Generic Engine, Unreal Engine and Unity Engine',
       ),
-      sceneUrl: str('Optional scene URL to play (Unreal Engine / Unity Engine: defaults to the first listed scene)'),
+      sceneUrl: str(
+        'Optional scene URL to play (Generic Engine / Unreal Engine / Unity Engine: defaults to the first listed scene)',
+      ),
     },
   ),
   custom(
@@ -342,11 +344,13 @@ export const MANAGED_CUSTOM_TOOLS: readonly BetaManagedAgentsCustomToolParams[] 
     {
       prompt: str('What to generate. Detailed and style-specific works best.'),
       model: str('Image model. Leave unset for the default.'),
-      resolution: str('1K, 2K or 4K. Default 2K. 1K is cheaper; 4K costs more.'),
+      resolution: str('1K, 2K or 4K (8K on models that offer it). Default 2K. 1K is cheaper; larger costs more.'),
       aspect_ratio: str('e.g. 16:9, 1:1, 9:16, 4:3. Default 16:9.'),
       transparent: bool(
         'Set true when the art must sit OVER other content with nothing behind it (a logo over a hero, an ' +
-          'emblem, a sprite, a UI icon): it is cut out into a real RGBA PNG for a couple of extra credits. ' +
+          'emblem, a sprite, a UI icon): it is delivered as a real RGBA PNG — rendered with native alpha where ' +
+          'the gateway has a model for it (the request may move to that model, at its price), otherwise cut ' +
+          'out in a second pass for a couple of extra credits. ' +
           'Never ask for a transparent background in the prompt text — the generator paints a fake ' +
           'checkerboard; this flag is the only thing that produces real transparency.',
       ),
@@ -392,9 +396,9 @@ export const MANAGED_CUSTOM_TOOLS: readonly BetaManagedAgentsCustomToolParams[] 
       voice: str('Speech only: ElevenLabs voice name or id.'),
       stability: num('Speech only: 0-1.'),
       similarity_boost: num('Speech only: 0-1.'),
-      speech_style: num('Speech only: style exaggeration, 0-1.'),
-      speed: num('Speech only: 0.7-1.2.'),
-      language_code: str('Speech only, turbo 2.5 model only: two-letter ISO 639-1 code.'),
+      speech_style: num('Speech only: style exaggeration, 0-1. Not every speech model takes it.'),
+      speed: num('Speech only: 0.7-1.2. Not every speech model takes it.'),
+      language_code: str('Speech only, on the models that take one: two-letter ISO 639-1 code.'),
       instrumental: bool('Music only: no vocals. Default true.'),
       custom_mode: bool('Music only: exact lyrics/style mode; needs style+title.'),
       style: str('Custom music only: genre/mood.'),

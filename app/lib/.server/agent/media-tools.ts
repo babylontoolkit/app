@@ -14,6 +14,13 @@
  *
  * Schema rule (`tools.ts`): every parameter optional, validated in `execute` — a zod violation kills
  * the whole generation, and a missing prompt should be a friendly tool_result the model corrects.
+ *
+ * **One source of models and defaults (FR8, FR10).** Every model id, default model and default option
+ * these tools name or send comes from the gateway's RESOLVED media catalogue — the same catalogue the
+ * Media panel and the money path read (`active-catalogue.ts`). The text is built when the tools are
+ * built, from the catalogue already in memory (`activeMediaCatalogue`: the factory is synchronous and
+ * its callers — the proxy, the managed engine — construct it in straight-line code); each `execute`
+ * re-reads it with `loadActiveMediaCatalogue`, so a call always takes the CURRENT defaults.
  */
 import { tool } from 'ai';
 import { z } from 'zod';
@@ -21,14 +28,17 @@ import { createScopedLogger } from '~/utils/logger';
 import type { ObjectStore } from '~/lib/.server/storage';
 import type { MediaProvider } from '~/lib/.server/media/provider';
 import { MediaRefusedError, startMediaTask, type StartedMediaTask } from '~/lib/.server/media/service';
+import { activeMediaCatalogue, loadActiveMediaCatalogue } from '~/lib/.server/media/active-catalogue';
 import {
-  isGoogleVideoModel,
-  mediaModelDefaults,
-  soundModelsFor,
-  type MediaModelDefaults,
-  type SoundDialect,
-  type SoundModels,
-} from '~/lib/media/provider-defaults';
+  catalogueModels,
+  defaultModelFor,
+  findCatalogueModel,
+  type CatalogueModel,
+  type MediaCatalogue,
+} from '~/lib/media/media-catalogue';
+import type { MediaOptionValue, MediaRole } from '~/lib/media/media-catalogue-types';
+import { wireFamilyFor } from '~/lib/media/wire-families';
+import { soundModelsFor, type SoundDialect, type SoundModels } from '~/lib/media/provider-defaults';
 import { SOUND_KIND_KEYS, validateSoundRequest } from '~/lib/media/sound-request';
 
 const logger = createScopedLogger('media-tools');
@@ -110,10 +120,63 @@ export interface MediaToolContext {
   emit: (event: MediaTaskEvent) => void;
 
   /**
-   * The gateway's defaults, injected only by tests (e.g. a gateway with `sound: null`). Production
-   * reads `mediaModelDefaults(provider.name)` — the ONE table the Media panel reads too.
+   * The gateway's resolved catalogue, injected by tests (e.g. a gateway that serves no audio). Production
+   * leaves it unset and reads the ACTIVE catalogue — the one the Media panel and the money path read too.
    */
-  defaults?: MediaModelDefaults;
+  catalogue?: MediaCatalogue;
+}
+
+/** The sound roles: `generate_sound` exists only on a gateway that serves at least one of them. */
+const SOUND_ROLES: readonly MediaRole[] = ['sound-effect', 'speech', 'music'];
+
+/** The aspect sent when a model offers no aspect choice (the bodies' own default). */
+const FALLBACK_ASPECT_RATIO = '16:9';
+
+/** The clip length sent when a model offers no length choice, in seconds. */
+const FALLBACK_CLIP_SECONDS = 5;
+
+/** The image resolution sent when a model offers no resolution choice (the bodies ignore it then). */
+const FALLBACK_IMAGE_RESOLUTION = '2K';
+
+/** Veo's clip length when its model offers no length choice, in seconds. */
+const VEO_FALLBACK_SECONDS = 8;
+
+/**
+ * The catalogue a call runs against: the injected one (tests), else the gateway's ACTIVE catalogue,
+ * loaded with the stores' 60-second cache. The managed dispatcher routes with the same answer.
+ * @param ctx The media tools' context.
+ * @returns The gateway's resolved catalogue.
+ */
+export async function loadToolCatalogue(ctx: Pick<MediaToolContext, 'catalogue' | 'provider' | 'context'>) {
+  return ctx.catalogue ?? loadActiveMediaCatalogue(ctx.provider.name, ctx.context);
+}
+
+/**
+ * Whether a model id names Google Veo on this gateway, read from the catalogue's `google-video` role:
+ * a visible model of that role, a hidden row whose wire family has it, or a retired id whose replacement
+ * does (KIE's retired `veo3_fast` points at `veo3_lite`). An id the catalogue does not know is NOT Veo
+ * here — the money path refuses it as unknown, before any debit.
+ * @param catalogue The gateway's resolved catalogue.
+ * @param model The requested model id (or alias).
+ * @returns True when the id is a Google video model.
+ */
+export function isGoogleVideoRequest(catalogue: MediaCatalogue, model: string): boolean {
+  const id = model.trim();
+  const visible = findCatalogueModel(catalogue, id);
+
+  if (visible) {
+    return visible.role === 'google-video';
+  }
+
+  const hidden = catalogue.hidden.find((entry) => entry.id === id);
+
+  if (hidden?.family) {
+    return wireFamilyFor(hidden.family)?.role === 'google-video';
+  }
+
+  const retirement = Object.hasOwn(catalogue.retired, id) ? catalogue.retired[id] : undefined;
+
+  return retirement ? findCatalogueModel(catalogue, retirement.replacement)?.role === 'google-video' : false;
 }
 
 interface CommonArgs {
@@ -138,16 +201,23 @@ export const MEDIA_TOOL_NAMES = [
 
 export function createMediaTools(ctx: MediaToolContext) {
   /*
-   * 🔴 PER GATEWAY, NEVER A LITERAL (T9, 2026-08-11 — see `media/provider-defaults.ts` for the
-   * measurement). These ids used to be inlined KIE models, so on another gateway every call that did not
-   * name a model was refused and the turn spent a whole extra round rediscovering the catalogue. The
-   * DESCRIPTIONS below are built from the same source: they ride in the cached prompt, so advertising
-   * `nano-banana-2` on a fal deploy misleads the agent on every turn of every conversation.
+   * 🔴 PER GATEWAY, NEVER A LITERAL (T9, 2026-08-11). These ids used to be inlined KIE models, so on another
+   * gateway every call that did not name a model was refused and the turn spent a whole extra round
+   * rediscovering the catalogue. The DESCRIPTIONS below are built from the same source: they ride in the
+   * cached prompt, so advertising `nano-banana-2` on a fal deploy misleads the agent on every turn.
+   *
+   * Since `data-driven-media-model-catalogue` T8 that source is the resolved catalogue (FR8, FR10): the
+   * text names only VISIBLE models, and a promoted, tested model is listed without a code change. Built
+   * synchronously from the catalogue in memory — the factory's callers construct it in straight-line
+   * code — while every `execute` re-reads the active catalogue (`loadToolCatalogue`).
    */
-  const defaults = ctx.defaults ?? mediaModelDefaults(ctx.provider.name);
-  const soundModels = defaults.sound ? soundModelsFor(ctx.provider.name) : null;
-  const soundText = soundModels ? SOUND_TOOL_TEXT[soundModels.dialect](soundModels) : null;
-  const googleResolutions = defaults.googleVideoResolutions;
+  const catalogue = ctx.catalogue ?? activeMediaCatalogue(ctx.provider.name);
+  const imageDefault = defaultModelFor(catalogue, 'image');
+  const videoDefault = defaultModelFor(catalogue, 'video');
+  const googleDefault = defaultModelFor(catalogue, 'google-video');
+  const googleResolutions = googleVideoResolutions(googleDefault);
+  const soundModels = servesSound(catalogue) ? soundModelsFor(ctx.provider.name, catalogue) : null;
+  const soundText = soundModels ? SOUND_TOOL_TEXT[soundModels.dialect](soundModels, catalogue) : null;
 
   const start = async (input: {
     model: string;
@@ -198,22 +268,26 @@ export function createMediaTools(ctx: MediaToolContext) {
   return {
     generate_image: tool({
       description:
-        `Generate an image with the built-in AI image generator (default model ${defaults.image}) and save it ` +
+        `Generate an image with the built-in AI image generator (${defaultClause(imageDefault)}) and save it ` +
         'into the project under public/assets/generated/. Costs the user credits (shown in the result). ' +
         'Use for textures, sprites, backgrounds, logos, UI art.',
       parameters: z.object({
         prompt: z.string().optional().describe('What to generate. Detailed and style-specific works best.'),
-        model: z.string().optional().describe(`Image model. Default ${defaults.image}.`),
-        resolution: z.string().optional().describe('1K, 2K or 4K. Default 2K. 1K is cheaper; 4K costs more.'),
-        aspect_ratio: z.string().optional().describe('e.g. 16:9, 1:1, 9:16, 4:3. Default 16:9.'),
+        model: z
+          .string()
+          .optional()
+          .describe(`Image model. ${modelChoices(catalogue, 'image', imageDefault)}`),
+        resolution: z.string().optional().describe(imageResolutionHint(catalogue, imageDefault)),
+        aspect_ratio: z.string().optional().describe(aspectHint(imageDefault, 'e.g. ')),
         transparent: z
           .boolean()
           .optional()
           .describe(
             'Set true when the art must sit OVER other content with nothing behind it — a logo or ' +
               'wordmark over a hero, an emblem, a sprite, a cut-out character, a UI icon. The image is ' +
-              'then rendered and automatically cut out into a real RGBA PNG, which costs a couple of ' +
-              'extra credits. Leave unset/false for anything with its own background (heroes, ' +
+              'then delivered as a real RGBA PNG — rendered with native alpha where a model supports it ' +
+              '(the request may move to that model, at its own price), otherwise cut out in a second ' +
+              'pass for a couple of extra credits. Leave unset/false for anything with its own background (heroes, ' +
               'backdrops, textures, scenery, panels). NEVER ask for a transparent background in the ' +
               'prompt text — the generator cannot make one and will paint a fake checkerboard instead; ' +
               'this flag is the only thing that produces real transparency.',
@@ -233,12 +307,21 @@ export function createMediaTools(ctx: MediaToolContext) {
           return 'generate_image needs a "prompt" describing the image.';
         }
 
+        const current = await loadToolCatalogue(ctx);
+        const model = args.model?.trim() || defaultModelFor(current, 'image')?.id;
+
+        if (!model) {
+          return 'generate_image has no image model on this gateway, so it cannot run. Build without generated images.';
+        }
+
+        const entry = findCatalogueModel(current, model);
+
         return start({
-          model: args.model?.trim() || defaults.image,
+          model,
           prompt: args.prompt,
           options: {
-            resolution: args.resolution || '2K',
-            aspectRatio: args.aspect_ratio || '16:9',
+            resolution: args.resolution || stringDefault(entry, 'resolution', FALLBACK_IMAGE_RESOLUTION),
+            aspectRatio: args.aspect_ratio || stringDefault(entry, 'aspectRatio', FALLBACK_ASPECT_RATIO),
 
             /*
              * Both included ONLY when the model set them; left unset, `resolveImageDelivery` decides
@@ -258,13 +341,13 @@ export function createMediaTools(ctx: MediaToolContext) {
       /*
        * The description tells the truth about a gateway with no non-Google video: an advertised
        * default that does not exist buys a refused call and a wasted round, which is the very thing
-       * the defaults table was built to stop.
+       * the catalogue's defaults exist to stop.
        */
       description:
         'Generate a video clip with the built-in AI video generator and save it into the project ' +
         `under public/assets/generated/. ${
-          defaults.video
-            ? `Default model ${defaults.video}.`
+          videoDefault
+            ? `Default model ${videoDefault.id}.`
             : 'This gateway serves only Google Veo video, which must be requested through ' +
               'generate_google_video — so this tool needs an explicit non-Google model here.'
         } Costs the user credits (video is expensive — hundreds of credits). Renders take minutes ` +
@@ -275,8 +358,8 @@ export function createMediaTools(ctx: MediaToolContext) {
           .string()
           .optional()
           .describe(
-            defaults.video
-              ? `Video model. Default ${defaults.video}.${defaults.videoAlternatives}`
+            videoDefault
+              ? `Video model. ${modelChoices(catalogue, 'video', videoDefault)}`
               : 'Required on this gateway — it has no non-Google default. Google Veo ids are refused ' +
                   'here; call generate_google_video for those.',
           ),
@@ -286,11 +369,25 @@ export function createMediaTools(ctx: MediaToolContext) {
          * knob these described a control that cannot act, in the cached prefix, forever. An empty hint
          * leaves the parameter present (the shape is shared) but says nothing about it.
          */
-        mode: z.string().optional().describe(defaults.videoModeHint),
-        sound: z.boolean().optional().describe('Generate audio with the video. Default false.'),
-        duration_seconds: z.number().optional().describe('Clip length in seconds. Default 5.'),
-        resolution: z.string().optional().describe(defaults.videoResolutionHint),
-        aspect_ratio: z.string().optional().describe('16:9, 9:16 or 1:1. Default 16:9.'),
+        mode: z
+          .string()
+          .optional()
+          .describe(perModelOptionHint(catalogue, 'video', 'mode', 'Quality tier')),
+        sound: z
+          .boolean()
+          .optional()
+          .describe(`Generate audio with the video. Default ${String(videoDefault?.defaults.sound ?? false)}.`),
+        duration_seconds: z
+          .number()
+          .optional()
+          .describe(
+            `Clip length in seconds. Default ${numberDefault(videoDefault, 'durationSeconds', FALLBACK_CLIP_SECONDS)}.`,
+          ),
+        resolution: z
+          .string()
+          .optional()
+          .describe(perModelOptionHint(catalogue, 'video', 'resolution', 'Output resolution')),
+        aspect_ratio: z.string().optional().describe(aspectHint(videoDefault, '')),
         file_name: z.string().optional().describe('Preferred file name (without extension).'),
       }),
       execute: async (
@@ -303,13 +400,14 @@ export function createMediaTools(ctx: MediaToolContext) {
         /*
          * 🔴 THIS TOOL NEVER PRODUCES GOOGLE VIDEO (owner rule, 2026-08-11). Veo is the most expensive
          * video on either catalogue and `generate_google_video` exists so it is chosen deliberately.
-         * Both doors are shut here, BEFORE any debit: no Google default to drift onto, and a Veo id
-         * named on this tool is refused rather than served.
+         * Both doors are shut here, BEFORE any debit: the catalogue's `video` role never holds Veo (its
+         * family's role is `google-video`), and a Veo id named on this tool is refused rather than served.
          *
          * Refusals, never fatals — a `MediaRefusedError`-shaped string the model can act on. It names
          * the other tool, so the recovery is one round and obvious.
          */
-        const model = args.model?.trim() || defaults.video;
+        const current = await loadToolCatalogue(ctx);
+        const model = args.model?.trim() || defaultModelFor(current, 'video')?.id;
 
         if (!model) {
           return (
@@ -319,28 +417,20 @@ export function createMediaTools(ctx: MediaToolContext) {
           );
         }
 
-        if (isGoogleVideoModel(model)) {
+        if (isGoogleVideoRequest(current, model)) {
           return (
             `"${model}" is a Google Veo model, and Veo is generated through generate_google_video so ` +
             'that its cost is chosen on purpose. Call that tool instead, or name a non-Google model here.'
           );
         }
 
-        const options: Record<string, string | number | boolean> = {
-          sound: args.sound ?? false,
-          aspectRatio: args.aspect_ratio || '16:9',
-
-          // Pricing keys: kling-3.0 prices on mode; seedance/grok on resolution + no image input (v1).
-          ...(model.startsWith('kling-3.0') ? { mode: args.mode || 'std' } : {}),
-          ...(args.resolution ? { resolution: args.resolution } : {}),
-          ...(model.startsWith('bytedance/') ? { imageInput: false } : {}),
-        };
+        const entry = findCatalogueModel(current, model);
 
         return start({
           model,
           prompt: args.prompt,
-          options,
-          durationSeconds: args.duration_seconds ?? 5,
+          options: videoOptions(entry, args),
+          durationSeconds: args.duration_seconds ?? numberDefault(entry, 'durationSeconds', FALLBACK_CLIP_SECONDS),
           fileName: args.file_name,
         });
       },
@@ -348,18 +438,23 @@ export function createMediaTools(ctx: MediaToolContext) {
 
     generate_google_video: tool({
       description:
-        `Generate a video with Google Veo (default model ${defaults.googleVideo} on this gateway) and save ` +
+        `Generate a video with Google Veo (${defaultClause(googleDefault)} on this gateway) and save ` +
         'it into the project under public/assets/generated/. Costs the user credits (video is expensive). ' +
         'Renders take minutes and complete in the background.',
       parameters: z.object({
         prompt: z.string().optional().describe('What happens in the video.'),
-        model: z.string().optional().describe(`Veo model id on this gateway. Default ${defaults.googleVideo}.`),
+        model: z
+          .string()
+          .optional()
+          .describe(`Veo model id on this gateway. ${modelChoices(catalogue, 'google-video', googleDefault)}`),
         resolution: z
           .string()
           .optional()
-          .describe(`${joinOr(googleResolutions)}. Default ${googleResolutions[0]}.`),
-        aspect_ratio: z.string().optional().describe('16:9 or 9:16. Default 16:9.'),
-        duration_seconds: z.number().optional().describe('4, 6 or 8 seconds. Default 8.'),
+          .describe(
+            `${joinOr(googleResolutions)}. Default ${stringDefault(googleDefault, 'resolution', googleResolutions[0] ?? '')}.`,
+          ),
+        aspect_ratio: z.string().optional().describe(aspectHint(googleDefault, '')),
+        duration_seconds: z.number().optional().describe(durationHint(googleDefault)),
         file_name: z.string().optional().describe('Preferred file name (without extension).'),
       }),
       execute: async (args: CommonArgs & { resolution?: string; duration_seconds?: number }) => {
@@ -367,33 +462,45 @@ export function createMediaTools(ctx: MediaToolContext) {
           return 'generate_google_video needs a "prompt" describing the video.';
         }
 
+        const current = await loadToolCatalogue(ctx);
+        const fallback = defaultModelFor(current, 'google-video');
+        const model = args.model?.trim() || fallback?.id;
+
+        if (!model) {
+          return 'generate_google_video was refused: this gateway serves no Google Veo model.';
+        }
+
+        // The requested model's own options; an id the catalogue does not know takes the default's (and is refused by the money path).
+        const entry = findCatalogueModel(current, model) ?? fallback;
+        const resolutions = googleVideoResolutions(entry);
+
         /*
          * Validated here, never with `z.enum` (a zod violation kills a paid generation): a resolution the
-         * gateway cannot render is refused BEFORE the debit. fal's Veo has no 4k, and its payload drops
+         * model cannot render is refused BEFORE the debit. fal's Veo has no 4k, and its payload drops
          * anything but 720p/1080p — so without this a "4k" request is billed as asked and rendered at 720p.
          */
         const resolution = args.resolution?.trim();
 
         // The gateway's OWN spelling is what is forwarded — "1080P" from the model becomes "1080p".
         const canonical = resolution
-          ? googleResolutions.find((r) => r.toLowerCase() === resolution.toLowerCase())
-          : googleResolutions[0];
+          ? resolutions.find((choice) => choice.toLowerCase() === resolution.toLowerCase())
+          : stringDefault(entry, 'resolution', resolutions[0] ?? '');
 
         if (!canonical) {
           return (
             `generate_google_video was refused: resolution "${resolution}" is not rendered on this gateway. ` +
-            `Use ${joinOr(googleResolutions)}.`
+            `Use ${joinOr(resolutions)}.`
           );
         }
 
         return start({
-          model: args.model?.trim() || defaults.googleVideo,
+          model,
           prompt: args.prompt,
           options: {
             resolution: canonical,
-            aspectRatio: args.aspect_ratio || '16:9',
+            aspectRatio: args.aspect_ratio || stringDefault(entry, 'aspectRatio', FALLBACK_ASPECT_RATIO),
           },
-          durationSeconds: args.duration_seconds ?? 8,
+          durationSeconds: args.duration_seconds ?? numberDefault(entry, 'durationSeconds', VEO_FALLBACK_SECONDS),
           fileName: args.file_name,
         });
       },
@@ -402,21 +509,22 @@ export function createMediaTools(ctx: MediaToolContext) {
     /*
      * 🔴 PRESENT ONLY ON A GATEWAY THAT SERVES AUDIO. Advertising this on a gateway with no
      * sound routes would buy a refused call on every turn that wants a sound effect — the wasted round the
-     * defaults table exists to remove. `undefined` keys are stripped below, so the tool is genuinely
+     * catalogue's defaults exist to remove. `undefined` keys are stripped below, so the tool is genuinely
      * absent rather than present-and-broken.
      */
-    ...(soundText
+    ...(soundText && soundModels
       ? {
           generate_sound: tool({
             description: soundText.description,
-            parameters: z.object(soundParameters(soundModels!.dialect, soundText.params)),
+            parameters: z.object(soundParameters(soundModels.dialect, soundText.params)),
             execute: async (args: Record<string, unknown>) => {
               /*
                * Every rule lives in one pure validator shared with the Media panel, and a refusal is a
                * SENTENCE, never a throw: a zod-shaped failure would kill a generation the user has
                * already paid for, where this is something the model fixes on the next round.
                */
-              const request = validateSoundRequest(args, ctx.provider.name);
+              const current = await loadToolCatalogue(ctx);
+              const request = validateSoundRequest(withSpeechDefault(args, current), ctx.provider.name, current);
 
               if (!request.ok) {
                 return `generate_sound was refused: ${request.error}`;
@@ -434,6 +542,168 @@ export function createMediaTools(ctx: MediaToolContext) {
         }
       : {}),
   };
+}
+
+/** The values a model offers for one option, as strings, in catalogue order (none when it offers none). */
+function offeredValues(model: CatalogueModel | null, key: string): string[] {
+  return (model?.offers[key] ?? []).map((value) => String(value));
+}
+
+/**
+ * A model's default for a string option, or the fallback when the model has no default for it.
+ * @param model The catalogue entry (null for an id the catalogue does not know).
+ * @param key The request option name.
+ * @param fallback What to send when the model names no default.
+ */
+function stringDefault(model: CatalogueModel | null, key: string, fallback: string): string {
+  const value = model?.defaults[key];
+
+  return typeof value === 'string' ? value : fallback;
+}
+
+/**
+ * A model's default for a numeric option, or the fallback when the model has no default for it.
+ * @param model The catalogue entry (null for an id the catalogue does not know).
+ * @param key The request option name (`durationSeconds` is the request's clip length).
+ * @param fallback What to send when the model names no default.
+ */
+function numberDefault(model: CatalogueModel | null, key: string, fallback: number): number {
+  const value = model?.defaults[key];
+
+  return typeof value === 'number' ? value : fallback;
+}
+
+/**
+ * `generate_video`'s request options for one model: the stated values, else the model's catalogue
+ * defaults (FR8). `mode` is sent only to a model that offers it — a tier sent to a model without one
+ * prices against no variant — and a model priced as prompt-only (`imageInput: false`) says so.
+ */
+function videoOptions(
+  entry: CatalogueModel | null,
+  args: { mode?: string; sound?: boolean; resolution?: string; aspect_ratio?: string },
+): Record<string, MediaOptionValue> {
+  const offersMode = entry !== null && Object.hasOwn(entry.offers, 'mode');
+  const resolution = args.resolution || stringDefault(entry, 'resolution', '');
+  const soundDefault = entry?.defaults.sound;
+  const sound = args.sound ?? (typeof soundDefault === 'boolean' ? soundDefault : false);
+
+  return {
+    sound,
+    aspectRatio: args.aspect_ratio || stringDefault(entry, 'aspectRatio', FALLBACK_ASPECT_RATIO),
+    ...(offersMode ? { mode: args.mode || stringDefault(entry, 'mode', '') } : {}),
+    ...(resolution ? { resolution } : {}),
+    ...(entry?.capabilities.imageInput === false ? { imageInput: false } : {}),
+  };
+}
+
+/** The resolutions a Veo model renders: its offers, else its wire family's schema (fal's are not offers). */
+function googleVideoResolutions(model: CatalogueModel | null): string[] {
+  const offered = offeredValues(model, 'resolution');
+
+  if (offered.length > 0 || !model) {
+    return offered;
+  }
+
+  const schema = wireFamilyFor(model.family)?.options.resolution;
+
+  return schema?.kind === 'enum' ? [...schema.values] : [];
+}
+
+/** Whether the gateway serves any audio role, which is what puts `generate_sound` in the tool set. */
+function servesSound(catalogue: MediaCatalogue): boolean {
+  return SOUND_ROLES.some((role) => catalogueModels(catalogue, role).length > 0);
+}
+
+/**
+ * Fills the catalogue's default speech model into a speech request that names none, so the speech
+ * default comes from the catalogue like every other default. Other kinds are left to the validator:
+ * their `model` argument is a Suno version on KIE, not a catalogue id.
+ */
+function withSpeechDefault(args: Record<string, unknown>, catalogue: MediaCatalogue): Record<string, unknown> {
+  const speechDefault = defaultModelFor(catalogue, 'speech');
+
+  if (args.kind !== 'speech' || args.model !== undefined || !speechDefault) {
+    return args;
+  }
+
+  return { ...args, model: speechDefault.id };
+}
+
+/** "default model X", or a plain statement that the role has no model on this gateway. */
+function defaultClause(model: CatalogueModel | null): string {
+  return model ? `default model ${model.id}` : 'no model is available';
+}
+
+/** "Default X. Also: a, b." — a role's default and the other visible models, for a `model` parameter. */
+function modelChoices(catalogue: MediaCatalogue, role: MediaRole, defaultModel: CatalogueModel | null): string {
+  if (!defaultModel) {
+    return 'None is available on this gateway.';
+  }
+
+  const others = catalogueModels(catalogue, role)
+    .filter((model) => model.id !== defaultModel.id)
+    .map((model) => model.id);
+
+  return `Default ${defaultModel.id}.${others.length > 0 ? ` Also: ${others.join(', ')}.` : ''}`;
+}
+
+/**
+ * The image resolutions: the default model's, any others some model offers, and the default — or a
+ * neutral sentence when the default offers no resolution choice.
+ */
+function imageResolutionHint(catalogue: MediaCatalogue, defaultModel: CatalogueModel | null): string {
+  const own = offeredValues(defaultModel, 'resolution');
+
+  if (own.length === 0) {
+    return 'Output size, on models that offer one. Leave unset for the model default.';
+  }
+
+  const extra = [
+    ...new Set(catalogueModels(catalogue, 'image').flatMap((model) => offeredValues(model, 'resolution'))),
+  ].filter((value) => !own.includes(value));
+  const extraClause = extra.length > 0 ? ` (${joinOr(extra)} on models that offer it)` : '';
+
+  return (
+    `${joinOr(own)}${extraClause}. Default ${stringDefault(defaultModel, 'resolution', own[0])}. ` +
+    'Smaller is cheaper; larger costs more.'
+  );
+}
+
+/** "16:9, 9:16 or 1:1. Default 16:9." from a model's aspect offers (empty when it offers none). */
+function aspectHint(model: CatalogueModel | null, prefix: string): string {
+  const aspects = offeredValues(model, 'aspectRatio');
+
+  if (aspects.length === 0) {
+    return '';
+  }
+
+  return `${prefix}${joinOr(aspects)}. Default ${stringDefault(model, 'aspectRatio', aspects[0])}.`;
+}
+
+/** "4, 6 or 8 seconds. Default 8." from a model's clip-length offers. */
+function durationHint(model: CatalogueModel | null): string {
+  const seconds = offeredValues(model, 'durationSeconds');
+  const fallback = numberDefault(model, 'durationSeconds', VEO_FALLBACK_SECONDS);
+
+  return seconds.length > 0
+    ? `${joinOr(seconds)} seconds. Default ${fallback}.`
+    : `Clip length in seconds. Default ${fallback}.`;
+}
+
+/**
+ * One option's values per model of a role — "Quality tier, per model — kling-3.0/video: std, pro or 4K
+ * (default std)." — or '' when no visible model of the role offers it, so a knob the gateway cannot
+ * serve is never described.
+ */
+function perModelOptionHint(catalogue: MediaCatalogue, role: MediaRole, key: string, label: string): string {
+  const lines = catalogueModels(catalogue, role)
+    .filter((model) => offeredValues(model, key).length > 0)
+    .map((model) => {
+      const values = offeredValues(model, key);
+      return `${model.id}: ${joinOr(values)} (default ${stringDefault(model, key, values[0])})`;
+    });
+
+  return lines.length > 0 ? `${label}, per model — ${lines.join('; ')}. Leave unset for the default.` : '';
 }
 
 /** "a, b or c" — the shape every list in these descriptions is written in. */
@@ -469,57 +739,72 @@ interface SoundToolText {
 }
 
 /**
- * `generate_sound`'s prose per DIALECT, built from the gateway's catalogue.
+ * `generate_sound`'s prose per DIALECT, built from the gateway's resolved catalogue (speech models, their
+ * default, fal's voices and effect length default) and the dialect's validator facts (`SoundModels`:
+ * Suno versions, which speech models take a language code — facts that are not catalogue offers).
  *
  * 🔴 It sits in the CACHED prompt, so it must name only what THIS gateway serves: a Suno version or a
  * KIE voice id shown on fal is a refused call on every turn that believes it, and the reverse is the
  * same. Deterministic for a given catalogue — no clock, no config — so the prefix stays byte-stable.
  * The Suno text is the pre-T6 text, byte for byte.
  */
-const SOUND_TOOL_TEXT: Record<SoundDialect, (models: SoundModels) => SoundToolText> = {
-  suno: () => ({
-    description:
-      'Generate a sound effect, a line of speech, or a music track with the built-in audio ' +
-      'generator and save it into the project under public/assets/generated/ as an MP3. ' +
-      'Costs the user credits (shown in the result). ' +
-      'kind=sound_effect (the default) for gameplay audio — jumps, pickups, engines, impacts, ' +
-      'UI clicks, ambience; it has no exact duration control. ' +
-      'kind=speech for spoken lines (announcer, narration, character voice). ' +
-      'kind=music for a backing track — only when the user actually asked for music; it is ' +
-      'several times the price of an effect. ' +
-      'Pass ONLY the fields that belong to the chosen kind. ' +
-      'Renders happen in the background: DO NOT wait or poll — reference the returned path now.',
-    params: {
-      prompt:
-        'Effects: describe the sound (max 500 chars). Speech: the exact words to say ' +
-        '(max 5000). Music: describe the track (max 3000).',
-      kind: 'sound_effect (default), speech, or music.',
-      model:
-        'Effects/music: a Suno version (V5 default, V5_5; music also V4, V4_5, V4_5PLUS, ' +
-        'V4_5ALL). Speech: an ElevenLabs model id. Leave unset for the default.',
-      file_name: 'Preferred file name (without extension).',
-      loop: 'Effects only: make it loopable (ambience, engines).',
-      tempo: 'Effects only: requested BPM, 1-300.',
-      key: 'Effects only: musical key such as C or Am. Omit for any.',
-      voice: 'Speech only: ElevenLabs voice name or id.',
-      stability: 'Speech only: 0-1.',
-      similarity_boost: 'Speech only: 0-1.',
-      speech_style: 'Speech only: style exaggeration, 0-1.',
-      speed: 'Speech only: 0.7-1.2.',
-      language_code: 'Speech only, turbo 2.5 model only: two-letter ISO 639-1 code.',
-      instrumental: 'Music only: no vocals. Default true.',
-      custom_mode: 'Music only: exact lyrics/style mode; needs style+title.',
-      style: 'Custom music only: genre/mood.',
-      title: 'Custom music only: track title.',
-      negative_tags: 'Custom music only: styles to avoid.',
-      vocal_gender: 'Custom vocal music only: m or f.',
-      duration: 'Custom music only, V5_5 only: seconds, 10-360.',
-    },
-  }),
+const SOUND_TOOL_TEXT: Record<SoundDialect, (models: SoundModels, catalogue: MediaCatalogue) => SoundToolText> = {
+  suno: (models, catalogue) => {
+    const speech = speechModelIds(catalogue);
 
-  'elevenlabs-minimax': (models) => {
-    const seconds = models.effectSeconds;
-    const voices = models.voices ?? [];
+    return {
+      description:
+        'Generate a sound effect, a line of speech, or a music track with the built-in audio ' +
+        'generator and save it into the project under public/assets/generated/ as an MP3. ' +
+        'Costs the user credits (shown in the result). ' +
+        'kind=sound_effect (the default) for gameplay audio — jumps, pickups, engines, impacts, ' +
+        'UI clicks, ambience; it has no exact duration control. ' +
+        'kind=speech for spoken lines (announcer, narration, character voice). ' +
+        'kind=music for a backing track — only when the user actually asked for music; it is ' +
+        'several times the price of an effect. ' +
+        'Pass ONLY the fields that belong to the chosen kind. ' +
+        'Renders happen in the background: DO NOT wait or poll — reference the returned path now.',
+      params: {
+        prompt:
+          'Effects: describe the sound (max 500 chars). Speech: the exact words to say ' +
+          '(max 5000). Music: describe the track (max 3000).',
+        kind: 'sound_effect (default), speech, or music.',
+        model:
+          `Effects: a Suno version (${joinOr(models.musicOptions?.effectVersions ?? [])}; V5 default). ` +
+          `Music: ${joinOr(models.musicOptions?.musicVersions ?? [])} (V5 default). ` +
+          `Speech: ${joinOr(speech)} (default ${speech[0]}). Leave unset for the default.`,
+        file_name: 'Preferred file name (without extension).',
+        loop: 'Effects only: make it loopable (ambience, engines).',
+        tempo: 'Effects only: requested BPM, 1-300.',
+        key: 'Effects only: musical key such as C or Am. Omit for any.',
+        voice: 'Speech only: ElevenLabs voice name or id.',
+        stability: 'Speech only: 0-1.',
+        similarity_boost: 'Speech only: 0-1.',
+        speech_style: `Speech only: style exaggeration, 0-1. Not on ${joinOr(visibleOf(models.speechWithoutSpeedOrStyle, speech))}.`,
+        speed: `Speech only: 0.7-1.2. Not on ${joinOr(visibleOf(models.speechWithoutSpeedOrStyle, speech))}.`,
+        language_code: `Speech only, ${joinOr(visibleOf(models.speechLanguageModels, speech))} only: two-letter ISO 639-1 code.`,
+        instrumental: 'Music only: no vocals. Default true.',
+        custom_mode: 'Music only: exact lyrics/style mode; needs style+title.',
+        style: 'Custom music only: genre/mood.',
+        title: 'Custom music only: track title.',
+        negative_tags: 'Custom music only: styles to avoid.',
+        vocal_gender: 'Custom vocal music only: m or f.',
+        duration: 'Custom music only, V5_5 only: seconds, 10-360.',
+      },
+    };
+  },
+
+  'elevenlabs-minimax': (models, catalogue) => {
+    const range = models.effectSeconds;
+    const seconds = range
+      ? {
+          ...range,
+          default: numberDefault(defaultModelFor(catalogue, 'sound-effect'), 'durationSeconds', range.default),
+        }
+      : null;
+    const speech = speechModelIds(catalogue);
+    const offeredVoices = offeredValues(defaultModelFor(catalogue, 'speech'), 'voice');
+    const voices = offeredVoices.length > 0 ? offeredVoices : (models.voices ?? []);
 
     return {
       description:
@@ -540,7 +825,7 @@ const SOUND_TOOL_TEXT: Record<SoundDialect, (models: SoundModels) => SoundToolTe
           '(max 5000). Music: describe the style and mood of the track (10-2000 chars).',
         kind: 'sound_effect (default), speech, or music.',
         model:
-          `Speech: ${joinOr(models.speech)} (default ${models.speech[0]}). Effects and music have one ` +
+          `Speech: ${joinOr(speech)} (default ${speech[0]}). Effects and music have one ` +
           'model each here. Leave unset for the default.',
         file_name: 'Preferred file name (without extension).',
         loop: 'Effects only: make it loopable (ambience, engines).',
@@ -552,3 +837,18 @@ const SOUND_TOOL_TEXT: Record<SoundDialect, (models: SoundModels) => SoundToolTe
     };
   },
 };
+
+/** The visible speech model ids, the catalogue default FIRST (the order the tool text names them in). */
+function speechModelIds(catalogue: MediaCatalogue): string[] {
+  const speechDefault = defaultModelFor(catalogue, 'speech');
+  const others = catalogueModels(catalogue, 'speech')
+    .map((model) => model.id)
+    .filter((id) => id !== speechDefault?.id);
+
+  return speechDefault ? [speechDefault.id, ...others] : others;
+}
+
+/** The ids of a validator fact list that the catalogue shows, so the text never names a hidden model. */
+function visibleOf(ids: readonly string[], visible: readonly string[]): string[] {
+  return ids.filter((id) => visible.includes(id));
+}

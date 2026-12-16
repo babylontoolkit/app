@@ -2,7 +2,7 @@
  * The game registry (SPEC §4.4).
  *
  * Genres are registry DATA, not repos: there is ONE starter per game platform (`codewrxai/AppTemplate`
- * for BabylonJS, ThreeTemplate, UnrealTemplate, UnityTemplate — all private to `codewrxai`, fetched server-side
+ * for BabylonJS, ThreeTemplate, PhaserTemplate, UnrealTemplate, UnityTemplate, WindowTemplate for Generic Engine — all private to `codewrxai`, fetched server-side
  * with the platform's GitHub token), and a genre is a row that names its
  * platform and which demo class to copy out of that starter's read-only library. Adding a genre is
  * adding a row — never a new repo, never a new snapshot pipeline.
@@ -10,8 +10,8 @@
  * Field names are snake_case because these rows become a Supabase table verbatim in Stage 3. Keeping
  * the shape identical now means the swap is a store implementation, not a refactor of every caller.
  */
-/** The four game platforms a project can be built on (SPEC §4.4). BabylonJS is the default. */
-export type GamePlatformId = 'babylonjs' | 'threejs' | 'unreal' | 'unity';
+/** The five game platforms a project can be built on (SPEC §4.4). BabylonJS is the default. */
+export type GamePlatformId = 'generic' | 'babylonjs' | 'threejs' | 'phaser' | 'unreal' | 'unity';
 
 /**
  * Optional hosted sample build an Unreal Engine or Unity Engine project points its viewer at. Written into the
@@ -28,7 +28,7 @@ export interface GamePlatformSampleGame {
 
 /**
  * One game platform row: which starter repo a project of this platform is cloned from, and the
- * folder layout creation, validation and the agent rely on. All four starters are the same React
+ * folder layout creation, validation and the agent rely on. All five starters are the same React
  * app shell; only the viewer folder (`framework_dir`) differs.
  */
 export interface GamePlatform {
@@ -40,6 +40,9 @@ export interface GamePlatform {
 
   /** One-line description for non-developers. */
   description: string;
+
+  /** A two- or three-word tag the platform card shows under the label ("3D · Full Engine"). */
+  tag?: string;
 
   /** GitHub `owner/repo` of the platform's starter (the pin / snapshot key). */
   starter_repo: string;
@@ -53,10 +56,10 @@ export interface GamePlatform {
   /** Files that must exist in a valid snapshot (and must be visible after the mount). */
   sentinel_files: string[];
 
-  /** Where the §4.4b scaffold copies its `source_class` from. Absent for Unreal Engine and Unity Engine. */
+  /** Where the §4.4b scaffold copies its `source_class` from. Absent for Generic Engine, Unreal Engine and Unity Engine. */
   class_library_dir?: string;
 
-  /** The file the scaffold registers the copied class in. Absent for Unreal Engine and Unity Engine. */
+  /** The file the scaffold registers the copied class in. Absent for Generic Engine, Unreal Engine and Unity Engine. */
   globals_path?: string;
 
   /** Optional hosted sample build (Unreal Engine / Unity Engine). */

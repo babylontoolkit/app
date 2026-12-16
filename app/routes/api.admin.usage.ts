@@ -14,6 +14,7 @@ import { json, type LoaderFunctionArgs } from '@remix-run/cloudflare';
 import { requireAdmin } from '~/lib/.server/supabase/auth';
 import { getGenerationStore } from '~/lib/.server/billing/generations';
 import { buildUsageReport } from '~/lib/.server/admin/usage-report';
+import { loadPlatformTestRenderRecords } from '~/lib/.server/media/test-render';
 import { getProviderBalance } from '~/lib/.server/billing/provider-balance';
 import { getSandboxUsageStore } from '~/lib/.server/sandbox/usage-store';
 import { getSandboxProviderStatus } from '~/lib/.server/sandbox/provider-status';
@@ -97,7 +98,8 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
       logger.warn(`WebContainer session report unavailable: ${(error as Error)?.message}`);
     }
 
-    const report = buildUsageReport(records);
+    // Admin test renders are platform spend (FR14, OQ3): counted here, never debited from a user.
+    const report = buildUsageReport(records, await loadPlatformTestRenderRecords(context));
 
     /*
      * ⚠️ `sampled` is ROWS READ, and `report.generations` is TURNS AGGREGATED — they stopped being the

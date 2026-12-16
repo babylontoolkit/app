@@ -59,6 +59,17 @@
  *
  * ⚠️ The THRESHOLDS stay env numbers with in-code fallbacks (`envNumber`), and that asymmetry is
  * deliberate: a fallback for a credit threshold is correct, a fallback for a PRICE is catastrophic.
+ *
+ * ## A rung's model may also be chosen in Admin (OQ1, `data-driven-media-model-catalogue` T12)
+ *
+ * The active ANTHROPIC price list may carry `rungs: { standard?, premium?, platinum? }`. A rung set
+ * there WINS over its env selector (`LLM_MODEL` / `PREMIUM_MODEL` / `PLATINUM_MODEL`); clearing it
+ * returns to the env var. On Cloudflare Pages an env change needs a redeploy, a promotion does not.
+ * The precedence is stated ONCE, by `chooseRungModel` below; `rates.ts` `configuredRungModel` binds it
+ * to the active list and the env, and every reader of a rung's model goes through that one door —
+ * `getPlatformModel`, `getModelTier` and the managed engine's Standard model — so they cannot disagree.
+ * A rung must be priced by the list that names it (`validateMarketPriceList`), so model and price
+ * stay one fact.
  */
 
 /** The rungs, in LADDER order (ascending capability). Order is meaningful — it is the ladder. ⚠️ Capability order, not price order: the two agree on every gateway today, and that is a coincidence to re-check, never a rule to reorder by. */
@@ -213,6 +224,80 @@ export const PAID_MODEL_TIERS: readonly ModelTierDefinition[] = [
 
 /** The user-facing name of the free rung. Standard has no definition row — it has nothing to configure. */
 export const STANDARD_TIER_LABEL = 'Standard';
+
+/** The env var naming the STANDARD rung's model — the platform model. Standard has no definition row. */
+export const STANDARD_MODEL_ENV_KEY = 'LLM_MODEL';
+
+/**
+ * The only price list whose `rungs` field is read — every turn runs on Anthropic Managed Agents, so a
+ * rung chosen on another gateway's list would name a model nothing serves (validation refuses it).
+ */
+export const RUNG_MODELS_PRICE_PROVIDER = 'Anthropic';
+
+/** Admin-chosen rung models, as stored on the Anthropic price list. An absent key means "use the env var". */
+export type RungModels = Partial<Record<ModelTierId, string>>;
+
+/** Where a rung's model came from: the promoted Anthropic list (Admin) or the rung's env var. */
+export type RungModelSource = 'admin' | 'env';
+
+/** A rung's configured model and the setting that named it. */
+export interface RungModelChoice {
+  model: string;
+  source: RungModelSource;
+}
+
+/**
+ * The env var that names a rung's model — `LLM_MODEL` for Standard, the definition's key otherwise.
+ *
+ * @param id - The rung.
+ * @returns The env var name, e.g. `PREMIUM_MODEL`.
+ */
+export function rungModelEnvKey(id: ModelTierId): string {
+  return id === 'standard' ? STANDARD_MODEL_ENV_KEY : paidModelTierDefinition(id).modelEnvKey;
+}
+
+/**
+ * THE precedence rule for a rung's model: the Admin-chosen rung, else the env var, else nothing (the
+ * caller applies its own in-code default). Pure, so the rule is stated in exactly one place.
+ *
+ * @param id - The rung.
+ * @param adminRungs - The active Anthropic list's `rungs` field, if any.
+ * @param envValue - The raw value of the rung's env var, if set.
+ * @returns The chosen model and its source, or `undefined` when neither names one.
+ */
+export function chooseRungModel(
+  id: ModelTierId,
+  adminRungs: RungModels | undefined,
+  envValue: string | undefined,
+): RungModelChoice | undefined {
+  const adminModel = adminRungs?.[id]?.trim();
+
+  if (adminModel) {
+    return { model: adminModel, source: 'admin' };
+  }
+
+  const envModel = envValue?.trim();
+
+  return envModel ? { model: envModel, source: 'env' } : undefined;
+}
+
+/**
+ * How an error message names the setting behind a rung's model, so an operator is sent to the right
+ * place — the Admin rung selector or the env var.
+ *
+ * @param id - The rung.
+ * @param choice - The resolved choice; `undefined` means the in-code default applied.
+ * @returns E.g. `PREMIUM_MODEL` or `the Premium rung in the Anthropic price list`.
+ */
+export function rungSelectorName(id: ModelTierId, choice: RungModelChoice | undefined): string {
+  if (choice?.source !== 'admin') {
+    return rungModelEnvKey(id);
+  }
+
+  const label = id === 'standard' ? STANDARD_TIER_LABEL : paidModelTierDefinition(id).label;
+
+  return `the ${label} rung in the ${RUNG_MODELS_PRICE_PROVIDER} price list`;
+}
 
 /** The definition for a paid rung. Total over `PaidModelTierId`, so callers need no null check. */
 export function paidModelTierDefinition(id: PaidModelTierId): ModelTierDefinition {

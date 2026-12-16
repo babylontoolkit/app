@@ -613,3 +613,44 @@ body.sidebar-docked {
   // Firefox support for inverted colors
   scrollbar-color: color-mix(in srgb, var(--bolt-elements-textPrimary), transparent 50%) transparent;
 }
+
+// THE COMPOSER TOOLBAR (owner, 2026-12-15) — both chat boxes, the landing page's and an open project's.
+//
+// Every toolbar button wears the primary-button look (the bridge warning's Set up button: a light purple
+// fill in the brand colour), is 28px tall, and sits 4px from its neighbours (the row's `gap-1`); Build takes
+// the row's spare width (`flex-1` in ChatBox.tsx), so the last button ends as far from the right edge as
+// the first starts from the left.
+//
+// ⚠️ `:not(.absolute *)`: the model, effort and platform panels are children of this row, and the buttons
+// inside them (the options, the close X) keep their own size and look. Without it each model option was
+// squeezed to 28px with its description spilling out underneath — seen live.
+//
+// No `!important`: the rule's specificity already beats a button's plain colour and hover utilities, and a
+// button's deliberate `!` state (Plan mode, an open panel's pill) still wins, so active states stay visible.
+.composer-toolbar {
+  button:not(.absolute *) {
+    height: 28px;
+    background-color: var(--bolt-elements-button-primary-background);
+    color: var(--bolt-elements-button-primary-text);
+
+    &:disabled {
+      opacity: 0.5;
+    }
+
+    &:not(:disabled):hover {
+      background-color: var(--bolt-elements-button-primary-backgroundHover);
+    }
+  }
+
+  // The panels' anchors are zero-width flex children; give back the gap each would otherwise add, so the
+  // right group's buttons are 4px apart like the left group's.
+  > div:last-child > .relative {
+    margin-left: -4px;
+  }
+}
+
+// A locked toolbar button (Build while Plan mode is unavailable) dims its label, never its fill, so it
+// reads as the same size as its neighbours.
+.composer-toolbar-dimmed > * {
+  opacity: 0.5;
+}

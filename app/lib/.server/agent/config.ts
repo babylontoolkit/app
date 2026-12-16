@@ -7,13 +7,22 @@
  */
 import { DEFAULT_MODEL } from '~/utils/constants';
 import { env, envFlag, NotConfiguredError } from '~/lib/.server/env';
-import { getModelTier, nativeProviderRates, providerRates } from '~/lib/.server/billing/rates';
+import { configuredRungModel, getModelTier, nativeProviderRates, providerRates } from '~/lib/.server/billing/rates';
 import {
   ENABLE_EXTENDED_MODELS_ENV_KEY,
   modelTierEnabled,
   extendedModelsEnabled,
 } from '~/lib/.server/billing/premium-model-flag';
-import { PAID_MODEL_TIERS, paidModelTierDefinition, type PaidModelTierId } from '~/lib/.server/billing/model-tiers';
+import {
+  MODEL_TIER_IDS,
+  PAID_MODEL_TIERS,
+  paidModelTierDefinition,
+  rungModelEnvKey,
+  rungSelectorName,
+  type ModelTierId,
+  type PaidModelTierId,
+} from '~/lib/.server/billing/model-tiers';
+import { DEFAULT_MANAGED_MODEL } from '~/lib/.server/agent-managed/config';
 import { providerUnhealthyUntil, selectPlatformProvider } from './provider-select';
 import { createScopedLogger } from '~/utils/logger';
 
@@ -225,10 +234,12 @@ export function getPlatformModel(context?: unknown, providerOverride?: PlatformP
   const priced = providerRates(context)[provider] ?? {};
 
   if (!priced[model]) {
+    const selector = rungSelectorName('standard', configuredRungModel('standard', context));
+
     throw new NotConfiguredError(
-      `LLM_MODEL="${model}" on provider ${provider}`,
+      `${selector}="${model}" on provider ${provider}`,
       `We have no rates for it, so we cannot bill it. ${UNPRICED_MODEL_FIX[provider]} Then point ` +
-        `LLM_MODEL at it. Priced models: ${Object.keys(priced).join(', ') || '(none)'}.`,
+        `${selector} at it. Priced models: ${Object.keys(priced).join(', ') || '(none)'}.`,
     );
   }
 
@@ -410,7 +421,7 @@ export function getTierModel(id: PaidModelTierId, context?: unknown, providerOve
    */
   const provider = providerOverride ?? getPlatformProvider(context);
   const { model, label } = getModelTier(id, context);
-  const { modelEnvKey } = definition;
+  const selector = rungSelectorName(id, configuredRungModel(id, context));
   const priced = providerRates(context)[provider] ?? {};
 
   if (!priced[model]) {
@@ -425,7 +436,7 @@ export function getTierModel(id: PaidModelTierId, context?: unknown, providerOve
      * setting that was never broken.
      */
     throw new NotConfiguredError(
-      `${modelEnvKey}="${model}" (the ${label} tier) on provider ${provider}`,
+      `${selector}="${model}" (the ${label} tier) on provider ${provider}`,
       'We have no rates for it, so we cannot bill it. Add its row (input + output USD per million tokens) ' +
         `in Settings → Admin → Marketplace prices, then promote. Priced models on ${provider}: ${
           Object.keys(priced).join(', ') || '(none)'
@@ -492,7 +503,9 @@ function warnIgnoredProvider(context: unknown, key: string, raw: string | undefi
 }
 
 /**
- * Which model a given provider would run — `LLM_MODEL` if set, else that provider's default.
+ * Which model a given provider would run — the Standard rung chosen in Admin (the active Anthropic
+ * list's `rungs.standard`), else `LLM_MODEL`, else that provider's default. Both selectors are read
+ * through `configuredRungModel`, the one door every rung reader shares.
  *
  * Extracted so `getPlatformModel` (which validates and throws) and the auto-select ladder (which must
  * QUIETLY skip a rung it cannot price) ask the same question. Two spellings of "which model would
@@ -500,7 +513,44 @@ function warnIgnoredProvider(context: unknown, key: string, raw: string | undefi
  * model bills through `ratesFor`'s most-expensive fallback.
  */
 function platformModelFor(provider: PlatformProviderName, context?: unknown): string {
-  return env(context, 'LLM_MODEL')?.trim() || defaultModelFor(provider);
+  return configuredRungModel('standard', context)?.model ?? defaultModelFor(provider);
+}
+
+/** One rung's environment fallback, as the Admin rung selector shows it ("Use environment default"). */
+export interface RungEnvironmentDefault {
+  /** The env var that names this rung's model, e.g. `PREMIUM_MODEL`. */
+  envKey: string;
+
+  /**
+   * The model the rung runs when no Admin rung is set: the env var's value, else the in-code default —
+   * for Standard, the managed engine's (`DEFAULT_MANAGED_MODEL`), since every turn runs there.
+   */
+  model: string;
+
+  /** True when the env var is set; false when the in-code default applies. */
+  fromEnv: boolean;
+}
+
+/**
+ * What each rung falls back to when its Admin choice is cleared — for the Marketplace prices rung
+ * selector, so an admin sees what "Use environment default" means before promoting. Reads the env only,
+ * never the price list, and never throws (an admin page must render while a rung is misconfigured).
+ *
+ * @param context - The request context (`env()` reads `context.cloudflare.env`).
+ * @returns The env key, fallback model and its source, per rung.
+ */
+export function rungEnvironmentDefaults(context?: unknown): Record<ModelTierId, RungEnvironmentDefault> {
+  const defaults = {} as Record<ModelTierId, RungEnvironmentDefault>;
+
+  for (const id of MODEL_TIER_IDS) {
+    const envKey = rungModelEnvKey(id);
+    const envModel = env(context, envKey)?.trim();
+    const inCodeDefault = id === 'standard' ? DEFAULT_MANAGED_MODEL : paidModelTierDefinition(id).defaultModel;
+
+    defaults[id] = { envKey, model: envModel || inCodeDefault, fromEnv: Boolean(envModel) };
+  }
+
+  return defaults;
 }
 
 /** The flag that turns the ladder on. OFF by default — see `provider-select.ts` for why. */

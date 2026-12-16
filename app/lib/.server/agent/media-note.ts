@@ -40,7 +40,23 @@
  * both would pay twice for two copies that can disagree.
  */
 
-import { mediaModelDefaults, type MediaModelDefaults } from '~/lib/media/provider-defaults';
+import { activeMediaCatalogue } from '~/lib/.server/media/active-catalogue';
+import { isMediaGateway } from '~/lib/media/baked-catalogue';
+import { catalogueModels, defaultModelFor, type MediaCatalogue } from '~/lib/media/media-catalogue';
+import type { MediaRole } from '~/lib/media/media-catalogue-types';
+
+/** The roles `generate_sound` serves; the note names that tool only when the catalogue has one of them. */
+const SOUND_ROLES: readonly MediaRole[] = ['sound-effect', 'speech', 'music'];
+
+/** The roles the model guidance names, with the words the note uses for each (cut-out is never picked). */
+const GUIDED_ROLES: ReadonlyArray<readonly [MediaRole, string]> = [
+  ['image', 'Images (`generate_image`)'],
+  ['video', 'Video (`generate_video`)'],
+  ['google-video', 'Google Veo video (only when the user asks for Veo — the most expensive video)'],
+  ['sound-effect', 'Sound effects (`generate_sound`, kind=sound_effect)'],
+  ['speech', 'Speech (`generate_sound`, kind=speech)'],
+  ['music', 'Music (`generate_sound`, kind=music)'],
+];
 
 export interface MediaNoteInput {
   /** Media tools are actually in this turn's tool set — never advertise a capability that is absent. */
@@ -63,25 +79,101 @@ export interface MediaNoteInput {
 
   /**
    * The media gateway this turn's tools were built for. `generate_sound` is named only when its
-   * defaults (`mediaModelDefaults` — the SAME table `createMediaTools` gates the tool on) have a
-   * non-null `sound`: the tool is absent on a gateway with no audio, and a note naming it there
-   * advertises a capability the turn does not have.
+   * catalogue serves an audio role (the SAME rule `createMediaTools` gates the tool on): the tool is
+   * absent on a gateway with no audio, and a note naming it there advertises a capability the turn
+   * does not have.
    */
   mediaProvider?: string | null;
 
-  /** Overrides the table lookup — tests only (a stub gateway with `sound: null`). */
-  defaults?: Pick<MediaModelDefaults, 'sound'>;
+  /**
+   * The gateway's resolved catalogue. Optional: without it the note reads the ACTIVE catalogue
+   * synchronously (`activeMediaCatalogue` — this function is synchronous and so is its caller's prompt
+   * assembly). A caller that already awaited `loadActiveMediaCatalogue` passes it here.
+   */
+  catalogue?: MediaCatalogue;
+
+  /**
+   * Name the gateway's models and their defaults in the note (FR10, D6). For the MANAGED agent: its
+   * provisioned tool definitions are hashed and stay model-free, so this uncached note is the only
+   * place model guidance may go. The classic tools carry the same facts in their own descriptions.
+   */
+  listModels?: boolean;
+
+  /** Overrides the audio check — tests only (a stub gateway with `sound: null`). */
+  defaults?: { sound: unknown };
 }
 
+/**
+ * The model guidance for one gateway, from its catalogue: each role's default and the other visible
+ * models, in catalogue order. Empty when the gateway serves no media role.
+ * @param catalogue The gateway's resolved catalogue.
+ * @returns The note's model section, as lines.
+ */
+export function mediaModelGuidance(catalogue: MediaCatalogue): string[] {
+  const roleLines = GUIDED_ROLES.flatMap(([role, label]) => {
+    const fallback = defaultModelFor(catalogue, role);
+
+    if (!fallback) {
+      return [];
+    }
+
+    const others = catalogueModels(catalogue, role)
+      .filter((model) => model.id !== fallback.id)
+      .map((model) => `\`${model.id}\``);
+    const alsoClause = others.length > 0 ? `; also ${others.join(', ')}` : '';
+
+    return [`- ${label}: default \`${fallback.id}\`${alsoClause}.`];
+  });
+
+  if (roleLines.length === 0) {
+    return [];
+  }
+
+  return [
+    '',
+    `## Media models on ${catalogue.provider}`,
+    '',
+    'Leave `model` unset to use the default. Name another model only when the user asks for it; an id not ' +
+      'listed here is refused before any credits are spent.',
+    ...roleLines,
+  ];
+}
+
+/** Whether the note may name `generate_sound`: the test override, else the catalogue's audio roles. */
+function noteHasSound(input: MediaNoteInput, catalogue: MediaCatalogue | undefined): boolean {
+  if (input.defaults) {
+    return input.defaults.sound !== null;
+  }
+
+  // No gateway named (older callers) = the tool is present: every shipped gateway has served sound since T6.
+  return catalogue === undefined || SOUND_ROLES.some((role) => catalogueModels(catalogue, role).length > 0);
+}
+
+/** The catalogue the note reads: the one passed in, else the active one of a named media gateway. */
+function noteCatalogue(input: MediaNoteInput): MediaCatalogue | undefined {
+  if (input.catalogue) {
+    return input.catalogue;
+  }
+
+  return input.mediaProvider && isMediaGateway(input.mediaProvider)
+    ? activeMediaCatalogue(input.mediaProvider)
+    : undefined;
+}
+
+/**
+ * The per-turn media protocol note for the volatile tail, or `null` when the turn offers no media tools
+ * (or the creation brief already carries its own copy).
+ * @param input What this turn offers, and for which gateway.
+ * @returns The note text, or `null`.
+ */
 export function mediaProtocolNote(input: MediaNoteInput): string | null {
   if (!input.hasMediaTools || (input.isFirstBuildTurn && !input.creationPhase)) {
     return null;
   }
 
-  const defaults = input.defaults ?? (input.mediaProvider ? mediaModelDefaults(input.mediaProvider) : undefined);
-
-  // No gateway named (older callers) = the tool is present: every shipped gateway has served sound since T6.
-  const hasSound = defaults === undefined || defaults.sound !== null;
+  const catalogue = noteCatalogue(input);
+  const hasSound = noteHasSound(input, catalogue);
+  const modelGuidance = input.listModels && catalogue ? mediaModelGuidance(catalogue) : [];
 
   return [
     '# Built-in media generation (available this turn)',
@@ -125,5 +217,6 @@ export function mediaProtocolNote(input: MediaNoteInput): string | null {
       'background", or "PNG with alpha") into the PROMPT**: the generator has no alpha channel, so it ' +
       'paints a fake grey-and-white checkerboard into the artwork instead, permanently. `transparent: ' +
       'true` is the only thing that produces actual transparency.',
+    ...modelGuidance,
   ].join('\n');
 }

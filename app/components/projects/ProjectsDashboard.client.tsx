@@ -13,6 +13,7 @@ import { useGameRegistry } from '~/lib/hooks/useGameRegistry';
 import { chooseProjectsFolder, grantFolderAccess } from '~/lib/local-project';
 import { goToBuilder, prepareToOpenProject, type ChatToOpen } from '~/lib/local-project/open-project';
 import {
+  BACKEND_LINK_FAILED_MESSAGE,
   deleteProjectFolder,
   duplicateProject,
   inspectProjectForDelete,
@@ -32,6 +33,8 @@ import { PRIMARY_BUTTON, SECONDARY_BUTTON } from './control-styles';
 import { DeleteProjectDialog, type DeleteProblem } from './DeleteProjectDialog';
 import { ClaimableFolderCard, RememberedProjectCard, UnreadableFolderCard } from './OtherFolderCards';
 import { ProjectCard } from './ProjectCard';
+import { fetchBackendProjects } from '~/lib/game-backend/backend-api';
+import { chooseDuplicateBackend } from '~/components/game-backend/DuplicateBackendDialog';
 import { ProjectsFolderPanel } from './ProjectsFolderPanel';
 import { UnsupportedBrowserNotice } from './UnsupportedBrowserNotice';
 
@@ -237,6 +240,23 @@ function ProjectGrid({ folderName: parentFolderName, items }: { folderName: stri
   /** This tab still runs a deleted project; only a page load lets go of it. */
   const mustLeaveProject = useRef(false);
 
+  /** The projects with a Game Backend, asked once when the grid opens (supabase-game-backend T6). */
+  const [backendProjectIds, setBackendProjectIds] = useState<ReadonlySet<string>>(new Set());
+
+  useEffect(() => {
+    let isCurrent = true;
+
+    void fetchBackendProjects().then((answer) => {
+      if (isCurrent && answer.ok) {
+        setBackendProjectIds(new Set(answer.value.projects.map((project) => project.projectId)));
+      }
+    });
+
+    return () => {
+      isCurrent = false;
+    };
+  }, []);
+
   /** templateId → friendly game-type title ("gm_racing_v1" → "Arcade Racing"). */
   const templateTitles = useMemo(() => new Map(entries.map((entry) => [entry.id, entry.title])), [entries]);
 
@@ -271,13 +291,24 @@ function ProjectGrid({ folderName: parentFolderName, items }: { folderName: stri
     setClaimErrors((current) => ({ ...current, [folder]: problem }));
   };
 
-  const duplicate = async (folder: string): Promise<void> => {
-    const result = await whileBusy(folder, () => duplicateProject(folder));
+  const duplicate = async (folder: string, projectName: string): Promise<void> => {
+    const backendChoice = await chooseDuplicateBackend(folder, projectName);
 
-    if (result.status === 'done') {
-      toast.success(`Copied to ${result.folderName}`);
-    } else {
+    if (!backendChoice) {
+      return;
+    }
+
+    const result = await whileBusy(folder, () => duplicateProject(folder, backendChoice));
+
+    if (result.status !== 'done') {
       toast.error(result.message);
+      return;
+    }
+
+    toast.success(`Copied to ${result.folderName}`);
+
+    if (result.backendLinkFailed) {
+      toast.warning(BACKEND_LINK_FAILED_MESSAGE);
     }
   };
 
@@ -347,9 +378,10 @@ function ProjectGrid({ folderName: parentFolderName, items }: { folderName: stri
                   parentFolderName={parentFolderName}
                   templateTitle={templateTitles.get(item.entry.data.templateId)}
                   busy={busy}
+                  hasBackend={backendProjectIds.has(item.entry.data.projectId)}
                   onOpen={() => void open(folderName, 'latest')}
                   onNewChat={() => void open(folderName, 'fresh')}
-                  onDuplicate={() => void duplicate(folderName)}
+                  onDuplicate={() => void duplicate(folderName, item.entry.data.name)}
                   onRename={(name) => void rename(folderName, name)}
                   onDelete={() => void askToDelete(folderName)}
                 />

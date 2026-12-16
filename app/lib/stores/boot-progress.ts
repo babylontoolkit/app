@@ -154,6 +154,20 @@ export type BootPhase =
    * reset to `idle` on EVERY exit — success, fatal, or degraded.
    */
 
+  /**
+   * The first instant of a creation: the bridge gate, the projects-folder gate, the project record and the
+   * charge, the folder — everything `runStartProject` does before the starter download.
+   *
+   * 🔴 Found live (owner, 2026-12-15): *"when i first selected the blank canvas it switched to workspace mode
+   * for a split second BEFORE it showed the SPLASH screen"*. The landing exit animation marks the chat
+   * started ~0.2 s after the click, and the first phase used to be `creating-starter`, set only once
+   * `createProjectFromRegistry` ran — after the gates and `POST /api/projects` — so the bare workspace
+   * showed in between. `startProject` sets this phase SYNCHRONOUSLY, before the animation can flip, so the
+   * cover is up before the workspace is. Safe over the gates: the folder gate is `z-max`, the sign-in
+   * dialog and toasts draw above `z-50`, and `startProject`'s `finally` clears it on every refusal.
+   */
+  | { step: 'creating-project' }
+
   /** Downloading the starter template from our server. */
   | { step: 'creating-starter' }
 
@@ -436,6 +450,11 @@ export function bootPhaseCopy(phase: BootPhase): { title: string; detail: string
       return {
         title: 'Restarting your project',
         detail: 'Launching the dev server against the new files.',
+      };
+    case 'creating-project':
+      return {
+        title: 'Creating your project',
+        detail: 'Setting up your new project.',
       };
     case 'creating-starter':
       return {

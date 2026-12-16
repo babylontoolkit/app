@@ -7,21 +7,31 @@
  * a Kling 4K clip is four figures of credits, and the whole §4.16 billing design exists so nobody
  * finds that out afterwards.
  *
- * Options → payload mapping mirrors `agent/media-tools.ts` exactly: one convention, two callers.
+ * 🔴 THE MODEL LISTS ARE DATA (`data-driven-media-model-catalogue` FR6). Each time the panel opens it fetches
+ * `GET /api/media/catalogue` — the session gateway's ACTIVE catalogue, built by `buildPanelCatalogue` — so a
+ * promoted model, default or retirement shows on the next open with no deploy. A failed or slow fetch (5 s)
+ * falls back to the same builder over the BAKED catalogue, silently: the server still refuses anything the
+ * active list does not allow, so no money moves on a stale view.
+ *
+ * Options → payload mapping mirrors `agent/media-tools.ts`: one convention, two callers (`buildPanelRequest`).
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useStore } from '@nanostores/react';
 import { toast } from 'react-toastify';
 import { refreshSession, sessionStore } from '~/lib/stores/session';
+import { bakedMediaCatalogue } from '~/lib/media/media-catalogue';
 import {
-  hasCutoutPass,
-  imageModelCapability,
-  supportsTransparency,
-  type ImageProviderName,
-} from '~/lib/media/image-capabilities';
-import { FAL_VIDEO_DURATIONS, defaultFalVideoSeconds, falModelsOfKind } from '~/lib/media/fal-routes';
-import { SOUND_MODELS, soundKindForModel, type SoundModels } from '~/lib/media/provider-defaults';
-import { SOUND_KIND_KEYS } from '~/lib/media/sound-request';
+  buildPanelCatalogue,
+  buildPanelRequest,
+  fieldShown,
+  loadPanelCatalogue,
+  panelModelFor,
+  panelTabsOf,
+  repointNote,
+  type PanelCatalogue,
+  type PanelModel,
+  type PanelTab,
+} from '~/lib/media/panel-catalogue';
 import { trackMediaTask } from '~/lib/media/tasks';
 
 interface MediaPanelProps {
@@ -29,440 +39,17 @@ interface MediaPanelProps {
   onClose: () => void;
 }
 
-interface FieldChoice {
-  value: string;
-  label: string;
-}
-
-interface FieldSpec {
-  key:
-    | 'resolution'
-    | 'mode'
-    | 'sound'
-    | 'duration'
-    | 'aspectRatio'
-    | 'outputFormat'
-    | 'transparent'
-    | 'loop'
-    | 'instrumental'
-    | 'voice'
-    | 'lyrics';
-  label: string;
-  choices: FieldChoice[];
-  default: string;
-
-  /** A free-text field (a textarea) instead of a dropdown — `choices` is empty for these. */
-  input?: 'text';
-
-  /** Drawn, and sent, only while another field holds this value (fal lyrics: only with vocals). */
-  showWhen?: { key: FieldSpec['key']; value: string };
-}
-
-/** Whether a field is in play for these values — a hidden field is neither drawn nor sent. */
-function fieldShown(field: FieldSpec, fields: FieldSpec[], values: Record<string, string>): boolean {
-  if (!field.showWhen) {
-    return true;
-  }
-
-  const other = fields.find((f) => f.key === field.showWhen!.key);
-
-  return (values[field.showWhen.key] ?? other?.default) === field.showWhen.value;
-}
-
-interface ModelSpec {
-  id: string;
-  label: string;
-  fields: FieldSpec[];
-}
-
-const ASPECTS: FieldChoice[] = [
-  { value: '16:9', label: '16:9' },
-  { value: '9:16', label: '9:16' },
-  { value: '1:1', label: '1:1' },
-  { value: '4:3', label: '4:3' },
-];
-
-const aspect = (choices = ASPECTS): FieldSpec => ({ key: 'aspectRatio', label: 'Aspect', choices, default: '16:9' });
-const sound: FieldSpec = {
-  key: 'sound',
-  label: 'Audio',
-  choices: [
-    { value: 'false', label: 'No audio' },
-    { value: 'true', label: 'With audio' },
-  ],
-  default: 'false',
-};
-const duration = (values: number[], def: number): FieldSpec => ({
-  key: 'duration',
-  label: 'Duration',
-  choices: values.map((v) => ({ value: String(v), label: `${v}s` })),
-  default: String(def),
-});
-const resolution = (values: string[], def: string): FieldSpec => ({
-  key: 'resolution',
-  label: 'Resolution',
-  choices: values.map((v) => ({ value: v, label: v })),
-  default: def,
-});
-
-/** The curated model set — matches the Marketplace price list's media rows; the quote is the referee. */
-export const IMAGE_MODELS: ModelSpec[] = [
-  {
-    id: 'nano-banana-2',
-    label: 'Nano Banana 2 (default)',
-    fields: [
-      resolution(['1K', '2K', '4K'], '2K'),
-      aspect(),
-
-      /*
-       * BACKGROUND, not FORMAT (§4.16). The dropdown this replaced offered "PNG — transparency",
-       * which was a promise the pipeline could not keep: no image model on KIE emits an alpha
-       * channel, so picking PNG bought a bigger file containing exactly the same opaque picture (and
-       * often a checkerboard the model painted to depict the transparency it could not produce).
-       *
-       * Transparency is a second stage now (`recraft/remove-background`), so the question the user is
-       * actually asked is the one that decides the pipeline: does this art sit over other content?
-       * The quote below prices both stages, so the extra credits are on the button before Generate.
-       */
-    ],
-  },
-  { id: 'nano-banana-2-lite', label: 'Nano Banana 2 Lite', fields: [resolution(['1K'], '1K'), aspect()] },
-  { id: 'nano-banana-pro', label: 'Nano Banana Pro', fields: [resolution(['1K', '2K', '4K'], '2K'), aspect()] },
-  { id: 'seedream/5-pro', label: 'Seedream 5 Pro', fields: [resolution(['1K', '2K'], '2K'), aspect()] },
-  { id: 'flux-2/pro', label: 'Flux 2 Pro', fields: [resolution(['1K', '2K'], '2K'), aspect()] },
-  { id: 'flux-2/flex', label: 'Flux 2 Flex', fields: [resolution(['1K', '2K'], '2K'), aspect()] },
-];
-
 /**
- * 🔴 THE BACKGROUND CONTROL IS DRIVEN BY THE CAPABILITY TABLE, NEVER HAND-ATTACHED.
- *
- * It was once written literally onto one model's field list, which merely AGREED with
- * `image-capabilities.ts` — so adding a model here, or flipping `nativeAlpha` there, would silently
- * desynchronise them and offer transparency a quote then refuses. Deriving it means the table is the
- * only place that answers "can this model do alpha", which is what FR7 asked for ("a per-model
- * capability table, never a flag").
- *
- * KIE is the other half: nothing there emits alpha, but a priced cut-out pass can add it, so the
- * control is offered on the model the KIE list prices for it. `supportsTransparency` answers
- * "can this GATEWAY deliver alpha by any route at all", and the per-model check answers "on this one".
+ * The served catalogue's state: `undefined` while the request is in flight, `null` once it failed or timed
+ * out (the panel then draws the baked catalogue), or the served catalogue.
  */
-export function withBackgroundField(model: ModelSpec, provider: ImageProviderName | null): ModelSpec {
-  if (!provider || !supportsTransparency(provider)) {
-    return { ...model, fields: model.fields.filter((f) => f.key !== 'transparent') };
-  }
-
-  const native = imageModelCapability(provider, model.id)?.nativeAlpha ?? false;
-  const capable = native || hasCutoutPass(provider);
-
-  if (!capable) {
-    return { ...model, fields: model.fields.filter((f) => f.key !== 'transparent') };
-  }
-
-  if (model.fields.some((f) => f.key === 'transparent')) {
-    return model;
-  }
-
-  return {
-    ...model,
-    fields: [
-      ...model.fields,
-      {
-        key: 'transparent',
-        label: 'Background',
-        choices: [
-          { value: 'false', label: native ? 'Opaque' : 'Opaque — JPG' },
-
-          /*
-           * The COST is in the label because it differs by model and the user cannot see why: on KIE
-           * and fal transparency is a second priced stage; a native-alpha model gets it in the same
-           * call. A user who learned one would otherwise be surprised by the other.
-           */
-          { value: 'true', label: native ? 'Transparent — PNG, no extra cost' : 'Transparent — PNG' },
-        ],
-        default: 'false',
-      },
-    ],
-  };
-}
-
-/**
- * Exported for `media-panel-fields.spec.tsx` only — `modelsForProvider` is the sole runtime reader.
- *
- * The alternative was writing the nine ids into the spec by hand, which asserts that someone typed the
- * same list twice rather than that the function returns THIS catalogue: a model added here and not
- * there would fail the test as a mismatch, teaching the reader to sync the copy instead of to check
- * the mapping. One writer of the list, and the spec points at it.
- */
-export const VIDEO_MODELS: ModelSpec[] = [
-  {
-    id: 'kling-3.0/video',
-    label: 'Kling 3.0 (default)',
-    fields: [
-      {
-        key: 'mode',
-        label: 'Quality',
-        choices: [
-          { value: 'std', label: 'Standard (720p)' },
-          { value: 'pro', label: 'Pro (1080p)' },
-          { value: '4K', label: '4K' },
-        ],
-        default: 'std',
-      },
-      sound,
-      duration([5, 10], 5),
-      aspect(ASPECTS.slice(0, 3)),
-    ],
-  },
-  { id: 'kling-2.6', label: 'Kling 2.6', fields: [sound, duration([5, 10], 5), aspect(ASPECTS.slice(0, 3))] },
-  {
-    id: 'bytedance/seedance-2',
-    label: 'Seedance 2',
-    fields: [resolution(['480p', '720p', '1080p', '4K'], '720p'), sound, duration([5, 10], 5), aspect()],
-  },
-  {
-    id: 'bytedance/seedance-2-fast',
-    label: 'Seedance 2 Fast',
-    fields: [resolution(['480p', '720p'], '720p'), sound, duration([5, 10], 5), aspect()],
-  },
-  {
-    id: 'bytedance/seedance-1.5-pro',
-    label: 'Seedance 1.5 Pro',
-    fields: [resolution(['480p', '720p', '1080p'], '720p'), sound, duration([5, 10], 5), aspect()],
-  },
-  {
-    id: 'grok-imagine-video-1-5-preview',
-    label: 'Grok Imagine 1.5',
-    fields: [resolution(['480p', '720p'], '720p'), duration([5, 10], 5), aspect(ASPECTS.slice(0, 3))],
-  },
-  {
-    id: 'veo3_fast',
-    label: 'Veo 3.1 Fast',
-    fields: [resolution(['720p', '1080p', '4k'], '720p'), duration([4, 6, 8], 8), aspect(ASPECTS.slice(0, 2))],
-  },
-  {
-    id: 'veo3',
-    label: 'Veo 3.1 Quality',
-    fields: [resolution(['720p', '1080p', '4k'], '720p'), duration([4, 6, 8], 8), aspect(ASPECTS.slice(0, 2))],
-  },
-  {
-    id: 'veo3_lite',
-    label: 'Veo 3.1 Lite',
-    fields: [resolution(['720p', '1080p', '4k'], '720p'), duration([4, 6, 8], 8), aspect(ASPECTS.slice(0, 2))],
-  },
-];
-
-/**
- * fal.ai's catalogue (`_specs/media-gateways_plan.md` T3) — built FROM `fal-routes.ts`, the table the
- * service submits through, so the panel can never offer a fal model or a clip length the server has no
- * request shape for. The quote is still the referee for price.
- *
- * Image fields follow the price rows: Nano Banana is priced by resolution, Seedream 4.5 is one flat
- * price (its size comes from the aspect). Video: Kling and Veo price on audio on/off, Grok on
- * resolution. The Veo rows are labelled as Google and none is a default — Veo is chosen, never fallen back to.
- */
-const FAL_IMAGE_FIELDS: Record<string, FieldSpec[]> = {
-  'image-nano': [resolution(['1K', '2K', '4K'], '2K'), aspect()],
-  'image-seedream': [aspect()],
-};
-
-export const FAL_IMAGE_MODELS: ModelSpec[] = falModelsOfKind('image').map(({ id, route }) => ({
-  id,
-  label: route.label,
-  fields: FAL_IMAGE_FIELDS[route.family] ?? [aspect()],
-}));
-
-/** The panel's clip lengths per fal video family — a short, readable subset of what the family renders. */
-const FAL_PANEL_SECONDS: Record<keyof typeof FAL_VIDEO_DURATIONS, number[]> = {
-  'video-kling': [5, 10],
-  'video-grok': [5, 10],
-  'video-veo': [...FAL_VIDEO_DURATIONS['video-veo']],
-};
-
-const FAL_VIDEO_FIELDS: Record<keyof typeof FAL_VIDEO_DURATIONS, FieldSpec[]> = {
-  'video-kling': [
-    sound,
-    duration(FAL_PANEL_SECONDS['video-kling'], defaultFalVideoSeconds('video-kling')),
-    aspect(ASPECTS.slice(0, 3)),
-  ],
-  'video-grok': [
-    resolution(['480p', '720p'], '720p'),
-    duration(FAL_PANEL_SECONDS['video-grok'], defaultFalVideoSeconds('video-grok')),
-    aspect(),
-  ],
-  'video-veo': [
-    sound,
-    duration(FAL_PANEL_SECONDS['video-veo'], defaultFalVideoSeconds('video-veo')),
-    aspect(ASPECTS.slice(0, 2)),
-  ],
-};
-
-export const FAL_VIDEO_MODELS: ModelSpec[] = falModelsOfKind('video').map(({ id, route }) => ({
-  id,
-  label: route.label,
-  fields: FAL_VIDEO_FIELDS[route.family as keyof typeof FAL_VIDEO_FIELDS] ?? [],
-}));
-
-/**
- * Sound (§4.16) — on every gateway whose sound catalogue (`SOUND_MODELS`) is set, built FROM that
- * catalogue rather than typed out here. A second copy of the ids is how a model gets offered under one
- * spelling and priced under another; the record is what the agent tool and the service read too.
- *
- * The three kinds are modelled as MODELS rather than as a second selector, because that is exactly
- * what they are on the wire: each one is a distinct priced row with its own endpoint. It also means
- * the kind dropdown, the per-kind fields and the quote all reuse the machinery already here, instead
- * of this tab growing a parallel set of controls.
- *
- * Which controls a kind gets comes from the catalogue's DATA, never from a gateway name: a length
- * control where `effectSeconds` is set (fal prices effects per second), a voice list where `voices`
- * is set (fal takes a fixed set of names; KIE takes any voice id, so it offers no list), and lyrics
- * where the dialect's music accepts them (MiniMax). KIE's fields are therefore exactly the ones it
- * had when this tab was KIE-only — loop on effects, vocals on music, nothing on speech.
- */
-const SOUND_LABELS: Readonly<Record<string, string>> = {
-  'elevenlabs/text-to-speech-multilingual-v2': 'Speech — multilingual v2',
-  'elevenlabs/text-to-speech-turbo-2-5': 'Speech — turbo 2.5 (cheaper)',
-  'fal-ai/elevenlabs/tts/multilingual-v2': 'Speech — multilingual v2',
-  'fal-ai/elevenlabs/tts/turbo-v2.5': 'Speech — turbo 2.5 (cheaper)',
-};
-
-/** Effect lengths offered where the gateway has a length control — clipped to its bounds. */
-const EFFECT_SECONDS = [1, 2, 3, 5, 10, 15, 22];
-
-const loopField: FieldSpec = {
-  key: 'loop',
-  label: 'Looping',
-  choices: [
-    { value: 'false', label: 'One-shot' },
-    { value: 'true', label: 'Loopable' },
-  ],
-  default: 'false',
-};
-
-const vocalsField: FieldSpec = {
-  key: 'instrumental',
-  label: 'Vocals',
-  choices: [
-    { value: 'true', label: 'Instrumental' },
-    { value: 'false', label: 'With vocals' },
-  ],
-  default: 'true',
-};
-
-/**
- * One gateway's Sound tab, from its catalogue — or nothing, which makes the tab ABSENT.
- *
- * Exported for `media-panel-fields.spec.tsx`; `modelsForProvider` is the runtime reader.
- */
-export function soundModelSpecs(models: SoundModels | null | undefined): ModelSpec[] {
-  if (!models) {
-    return [];
-  }
-
-  const effectFields: FieldSpec[] = [loopField];
-  const range = models.effectSeconds;
-
-  if (range) {
-    /*
-     * The default is ALWAYS a choice, and it is the one the quote and the debit resolve to
-     * (`soundEffectSeconds`) — the panel sends it explicitly, so the length billed is the length shown.
-     */
-    const seconds = [...new Set([...EFFECT_SECONDS, range.default])]
-      .filter((v) => v >= range.min && v <= range.max)
-      .sort((a, b) => a - b);
-
-    effectFields.push(duration(seconds, range.default));
-  }
-
-  const musicFields: FieldSpec[] = [vocalsField];
-
-  if (SOUND_KIND_KEYS[models.dialect].music.includes('lyrics')) {
-    musicFields.push({
-      key: 'lyrics',
-      label: 'Lyrics',
-      choices: [],
-      default: '',
-      input: 'text',
-      showWhen: { key: 'instrumental', value: 'false' },
-    });
-  }
-
-  const voices = models.voices;
-  const speechFields: FieldSpec[] = voices
-    ? [
-        {
-          key: 'voice',
-          label: 'Voice',
-          choices: voices.map((v, i) => ({ value: v, label: i === 0 ? `${v} (default)` : v })),
-          default: voices[0],
-        },
-      ]
-    : [];
-
-  return [
-    { id: models.effect, label: 'Sound effect (default)', fields: effectFields },
-    { id: models.music, label: 'Music track', fields: musicFields },
-    ...models.speech.map((id) => ({ id, label: SOUND_LABELS[id] ?? `Speech — ${id}`, fields: speechFields })),
-  ];
-}
-
-/** KIE's Sound tab, kept as a named export for the specs that pin its fields. */
-export const SOUND_MODELS_SPEC: ModelSpec[] = soundModelSpecs(SOUND_MODELS.KIE);
-
-/** A sound catalogue table — `SOUND_MODELS` at runtime; a stub in the spec that proves the tab can vanish. */
-export type SoundCatalogueTable = Readonly<Partial<Record<ImageProviderName, SoundModels | null>>>;
-
-/**
- * The catalogue for a gateway — the ONE place that maps a provider onto a model list.
- *
- * 🔴 `null` RETURNS AN EMPTY LIST, IT DOES NOT MEAN KIE. `null` is *no media gateway on this
- * deployment at all* (`/api/me` reports it when the gateway has no key). A ternary that sent it down
- * the KIE branch would offer nano-banana-2 and kling-3.0 on a box that can serve nothing, refused only
- * at quote time.
- *
- * ⚠️ An empty list is a state the caller must RENDER, not index into. Every `models[0]` on this path
- * is optional-chained for that reason; the panel shows an unavailable card instead of a form.
- */
-export function modelsForProvider(
-  kind: 'image' | 'video' | 'audio',
-  provider: ImageProviderName | null,
-  sound: SoundCatalogueTable = SOUND_MODELS,
-): ModelSpec[] {
-  if (!provider) {
-    return [];
-  }
-
-  if (kind === 'audio') {
-    return soundModelSpecs(sound[provider]);
-  }
-
-  const models = CATALOGUES[provider][kind];
-
-  return kind === 'image' ? models.map((m) => withBackgroundField(m, provider)) : models;
-}
-
-/**
- * Every gateway's catalogue, per tab. A RECORD, not the per-gateway ternaries it replaced:
- * those sent any gateway they had not heard of down the KIE branch, so fal would have offered KIE's
- * models and every quote would have refused. A new gateway must state its lists here or fail to compile.
- *
- * Sound is not here: it is derived from the per-gateway sound catalogue (`soundModelSpecs`), and an
- * empty result makes the tab ABSENT.
- */
-const CATALOGUES: Record<ImageProviderName, Record<'image' | 'video', ModelSpec[]>> = {
-  KIE: { image: IMAGE_MODELS, video: VIDEO_MODELS },
-  FAL: { image: FAL_IMAGE_MODELS, video: FAL_VIDEO_MODELS },
-};
-
-/**
- * The tabs a gateway gets: Image and Video always, Sound only when its sound list is non-empty —
- * absent, not disabled, on a gateway that serves no audio.
- */
-export function mediaKindsFor(soundModels: readonly ModelSpec[]): Array<'image' | 'video' | 'audio'> {
-  return soundModels.length > 0 ? ['image', 'video', 'audio'] : ['image', 'video'];
-}
+type ServedCatalogue = PanelCatalogue | null | undefined;
 
 /** What the quote is sent in place of free text — it says "some was given", never what. */
 const QUOTE_TEXT_STANDIN = 'quoted';
+
+/** The button label of each panel tab. */
+const TAB_LABELS: Readonly<Record<PanelTab, string>> = { image: 'Image', video: 'Video', audio: 'Sound' };
 
 interface TaskRow {
   id: string;
@@ -475,113 +62,98 @@ interface TaskRow {
   error?: string;
 }
 
-/** The request body both quote and start send — one builder so they cannot disagree. */
-function buildRequest(
-  kind: 'image' | 'video' | 'audio',
-  model: ModelSpec,
-  values: Record<string, string>,
-  prompt: string,
-) {
-  const options: Record<string, string | number | boolean> = {};
-  let durationSeconds: number | undefined;
-
-  for (const field of model.fields) {
-    const value = values[field.key] ?? field.default;
-
-    // A field that is not in play is not sent (lyrics on an instrumental track would be refused).
-    if (!fieldShown(field, model.fields, values)) {
-      continue;
-    }
-
-    // Free text is sent only when there is some — an empty string is "not given", never a value.
-    if (field.input === 'text') {
-      if (value.trim()) {
-        options[field.key] = value;
-      }
-
-      continue;
-    }
-
-    if (field.key === 'duration') {
-      durationSeconds = Number(value);
-    } else if (
-      field.key === 'sound' ||
-      field.key === 'transparent' ||
-      field.key === 'loop' ||
-      field.key === 'instrumental'
-    ) {
-      // Booleans on the wire, never the string a <select> hands back (the service reads both, the price lookup does not).
-      options[field.key] = value === 'true';
-    } else {
-      options[field.key] = value;
-    }
-  }
-
-  // Mirrors `media-tools.ts`: seedance prices on prompt-only input in v1.
-  if (model.id.startsWith('bytedance/')) {
-    options.imageInput = false;
-  }
-
-  return { model: model.id, prompt, options, durationSeconds };
-}
-
+/**
+ * The Media panel: model, options, prompt and the exact price, for the session's media gateway.
+ * @param props - The project the media is generated into, and how to close the panel.
+ * @returns The panel overlay.
+ */
 export function MediaPanel({ projectId, onClose }: MediaPanelProps) {
   /*
    * WHICH gateway is serving renders — a rendering hint from `/api/me`, never an authority (the quote
-   * is still the referee). It decides which model list is drawn; drawing the wrong one offers models
-   * every quote would refuse.
+   * is still the referee). The served catalogue names its own gateway; this one picks the BAKED fallback
+   * when the catalogue request fails.
    *
-   * 🔴 `null` IS ITS OWN STATE (2026-08-11): *this deployment serves no media at all*. A ternary that
-   * drew KIE's catalogue for it offered models no gateway could serve, and the user learned that only
-   * when the quote came back refused.
+   * 🔴 `null` IS ITS OWN STATE (2026-08-11): *this deployment serves no media at all*. Drawing KIE's
+   * catalogue for it offered models no gateway could serve, and the user learned that only when the
+   * quote came back refused.
    */
   const { media, loading: sessionLoading } = useStore(sessionStore);
   const mediaProvider = media.provider;
-  const imageModels = useMemo(() => modelsForProvider('image', mediaProvider), [mediaProvider]);
-  const videoModels = useMemo(() => modelsForProvider('video', mediaProvider), [mediaProvider]);
-  const soundModels = useMemo(() => modelsForProvider('audio', mediaProvider), [mediaProvider]);
+  const [served, setServed] = useState<ServedCatalogue>(undefined);
+
+  /*
+   * The catalogue is fetched ONCE PER OPEN — the panel mounts when it opens — and held in state, so a
+   * promotion shows on the next open and nothing is re-read per render. A failure or the 5-second timeout
+   * resolves `null` without a word; the baked catalogue is drawn instead.
+   */
+  useEffect(() => {
+    let active = true;
+
+    void loadPanelCatalogue().then((catalogue) => {
+      if (active) {
+        setServed(catalogue);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const panel = useMemo((): PanelCatalogue | null => {
+    if (served) {
+      return served;
+    }
+
+    return served === null && mediaProvider ? buildPanelCatalogue(bakedMediaCatalogue(mediaProvider)) : null;
+  }, [served, mediaProvider]);
 
   /*
    * ONE vocabulary. The task record, the wire and the price list all say `audio`; only the TAB says
    * "Sound". A UI-side `'sound'` would have to be translated at every boundary, and a translation
    * nobody can see is how two spellings of one fact drift apart.
    */
-  const [kind, setKind] = useState<'image' | 'video' | 'audio'>('image');
-  const [modelId, setModelId] = useState(imageModels[0]?.id ?? '');
+  const [kind, setKind] = useState<PanelTab>('image');
+
+  /* The model the user picked on this tab, or '' for none — the tab then shows its catalogue default. */
+  const [modelId, setModelId] = useState('');
   const [values, setValues] = useState<Record<string, string>>({});
   const [prompt, setPrompt] = useState('');
   const [credits, setCredits] = useState<number | null>(null);
   const [quoteError, setQuoteError] = useState<string | null>(null);
+
+  /* The model the quote PRICED — a transparent request on a model without alpha moves to one that has it. */
+  const [quotedModel, setQuotedModel] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [tasks, setTasks] = useState<TaskRow[]>([]);
 
-  const models = kind === 'image' ? imageModels : kind === 'video' ? videoModels : soundModels;
+  const models = useMemo((): PanelModel[] => panel?.tabs[kind] ?? [], [panel, kind]);
   const model = useMemo(
-    (): ModelSpec | undefined => models.find((m) => m.id === modelId) ?? models[0],
-    [models, modelId],
+    (): PanelModel | undefined => (panel ? panelModelFor(panel, kind, modelId) : undefined),
+    [panel, kind, modelId],
   );
 
-  const switchKind = (next: 'image' | 'video' | 'audio') => {
+  const switchKind = (next: PanelTab) => {
     setKind(next);
-    setModelId((next === 'image' ? imageModels : next === 'video' ? videoModels : soundModels)[0]?.id ?? '');
+    setModelId('');
     setValues({});
   };
 
   /*
-   * The gateway can change under a mounted panel (an operator flips `MEDIA_PROVIDER`, or the session
-   * simply arrives after first paint — `media.provider` is null until `/api/me` answers). Left alone,
-   * `modelId` would keep naming a model the new list does not contain and every quote would refuse.
+   * The catalogue can change under a mounted panel (the served answer replaces nothing, but the session's
+   * gateway can arrive or flip after first paint). Left alone, `modelId` would keep naming a model the new
+   * list does not contain — so the pick is cleared and the tab falls back to its default.
    */
   useEffect(() => {
-    if (models.length > 0 && !models.some((m) => m.id === modelId)) {
-      setModelId(models[0].id);
+    if (modelId && !models.some((candidate) => candidate.id === modelId)) {
+      setModelId('');
       setValues({});
     }
   }, [models, modelId]);
 
   const loadTasks = useCallback(() => {
     fetch(`/api/projects/${projectId}/media`)
-      .then((r) => (r.ok ? r.json() : { tasks: [] }))
+      .then((response) => (response.ok ? response.json() : { tasks: [] }))
       .then((data) => setTasks(((data as { tasks?: TaskRow[] }).tasks ?? []).slice(0, 8)))
       .catch(() => undefined);
   }, [projectId]);
@@ -611,7 +183,7 @@ export function MediaPanel({ projectId, onClose }: MediaPanelProps) {
    * would never get a price. Every other kind prices on options alone and quotes with no prompt, as
    * before. Debounced, so typing a line re-quotes once rather than once per key.
    */
-  const pricesByText = model ? soundKindForModel(model.id) === 'speech' : false;
+  const pricesByText = model?.role === 'speech';
   const [quotedPrompt, setQuotedPrompt] = useState('');
 
   useEffect(() => {
@@ -627,6 +199,7 @@ export function MediaPanel({ projectId, onClose }: MediaPanelProps) {
 
     setCredits(null);
     setQuoteError(null);
+    setQuotedModel(null);
 
     /*
      * No gateway means no model, and quoting one would ask the server to price `undefined`. The panel
@@ -644,17 +217,18 @@ export function MediaPanel({ projectId, onClose }: MediaPanelProps) {
     fetch(`/api/projects/${projectId}/media`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'quote', ...buildRequest(kind, model, quoteValues, quotedPrompt) }),
+      body: JSON.stringify({ action: 'quote', ...buildPanelRequest(model, quoteValues, quotedPrompt) }),
     })
-      .then(async (r) => {
-        const data = (await r.json()) as { credits?: number; message?: string };
+      .then(async (response) => {
+        const data = (await response.json()) as { credits?: number; message?: string; model?: string };
 
         if (cancelled) {
           return;
         }
 
-        if (r.ok && typeof data.credits === 'number') {
+        if (response.ok && typeof data.credits === 'number') {
           setCredits(data.credits);
+          setQuotedModel(data.model ?? null);
         } else {
           setQuoteError(data.message ?? 'This combination is not priced.');
         }
@@ -664,7 +238,9 @@ export function MediaPanel({ projectId, onClose }: MediaPanelProps) {
     return () => {
       cancelled = true;
     };
-  }, [projectId, kind, model, quoteValues, quotedPrompt, pricesByText]);
+  }, [projectId, model, quoteValues, quotedPrompt, pricesByText]);
+
+  const repoint = repointNote(model, quotedModel, models);
 
   const generate = async () => {
     if (!prompt.trim()) {
@@ -686,7 +262,7 @@ export function MediaPanel({ projectId, onClose }: MediaPanelProps) {
       const response = await fetch(`/api/projects/${projectId}/media`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'start', ...buildRequest(kind, model, values, prompt) }),
+        body: JSON.stringify({ action: 'start', ...buildPanelRequest(model, values, prompt) }),
       });
       const data = (await response.json()) as {
         ok?: boolean;
@@ -729,9 +305,11 @@ export function MediaPanel({ projectId, onClose }: MediaPanelProps) {
    * deployment serves none, which is the operator's to fix and not worth waiting for. Collapsing them
    * would either tell a healthy user their platform has no media, or leave someone staring at a
    * spinner that is never going to resolve — the `mount-source.ts` "said none is not said nothing"
-   * rule, one screen up.
+   * rule, one screen up. The catalogue request in flight is the same "not yet" (at most 5 seconds).
    */
   if (!model) {
+    const checking = served === undefined || (served === null && sessionLoading);
+
     return (
       <div
         className="overlay-centered fixed inset-0 z-50 flex items-center justify-center bg-black/50"
@@ -739,14 +317,14 @@ export function MediaPanel({ projectId, onClose }: MediaPanelProps) {
       >
         <div
           className="w-[420px] max-w-[92vw] rounded-lg bg-bolt-elements-background-depth-1 border border-bolt-elements-borderColor p-4 flex flex-col gap-3"
-          onClick={(e) => e.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
         >
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-bolt-elements-textPrimary">Generate media</h2>
             <button className="i-ph:x text-bolt-elements-textSecondary" onClick={onClose} title="Close" />
           </div>
           <p className="text-xs text-bolt-elements-textSecondary">
-            {sessionLoading
+            {checking
               ? 'Checking which image and video models are available…'
               : 'Image and video generation is not available on this deployment — the configured provider serves no renders.'}
           </p>
@@ -755,11 +333,13 @@ export function MediaPanel({ projectId, onClose }: MediaPanelProps) {
     );
   }
 
+  const tabs = panel ? panelTabsOf(panel) : [];
+
   return (
     <div className="overlay-centered fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={onClose}>
       <div
         className="w-[560px] max-w-[92vw] max-h-[85vh] overflow-y-auto rounded-lg bg-bolt-elements-background-depth-1 border border-bolt-elements-borderColor p-4 flex flex-col gap-3"
-        onClick={(e) => e.stopPropagation()}
+        onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-bolt-elements-textPrimary">Generate media</h2>
@@ -768,17 +348,17 @@ export function MediaPanel({ projectId, onClose }: MediaPanelProps) {
 
         <div className="flex gap-1 rounded-md border border-bolt-elements-borderColor p-0.5 self-start">
           {/* Sound is absent, not disabled, on a gateway that serves no audio. */}
-          {mediaKindsFor(soundModels).map((k) => (
+          {tabs.map((tab) => (
             <button
-              key={k}
+              key={tab}
               className={
-                kind === k
+                kind === tab
                   ? 'px-3 py-1 text-xs rounded bg-accent-500 text-white'
                   : 'px-3 py-1 text-xs rounded text-bolt-elements-textSecondary hover:bg-bolt-elements-background-depth-2'
               }
-              onClick={() => switchKind(k)}
+              onClick={() => switchKind(tab)}
             >
-              {k === 'image' ? 'Image' : k === 'video' ? 'Video' : 'Sound'}
+              {TAB_LABELS[tab]}
             </button>
           ))}
         </div>
@@ -789,14 +369,14 @@ export function MediaPanel({ projectId, onClose }: MediaPanelProps) {
             <select
               className="px-2 py-1.5 rounded-md border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 text-bolt-elements-textPrimary"
               value={model.id}
-              onChange={(e) => {
-                setModelId(e.target.value);
+              onChange={(event) => {
+                setModelId(event.target.value);
                 setValues({});
               }}
             >
-              {models.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
+              {models.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label}
                 </option>
               ))}
             </select>
@@ -815,7 +395,7 @@ export function MediaPanel({ projectId, onClose }: MediaPanelProps) {
                     className="w-full h-16 text-sm p-2 rounded-md border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 text-bolt-elements-textPrimary resize-none"
                     placeholder="The words to sing"
                     value={values[field.key] ?? field.default}
-                    onChange={(e) => setValues((v) => ({ ...v, [field.key]: e.target.value }))}
+                    onChange={(event) => setValues((previous) => ({ ...previous, [field.key]: event.target.value }))}
                   />
                 </label>
               ) : (
@@ -824,7 +404,7 @@ export function MediaPanel({ projectId, onClose }: MediaPanelProps) {
                   <select
                     className="px-2 py-1.5 rounded-md border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 text-bolt-elements-textPrimary"
                     value={values[field.key] ?? field.default}
-                    onChange={(e) => setValues((v) => ({ ...v, [field.key]: e.target.value }))}
+                    onChange={(event) => setValues((previous) => ({ ...previous, [field.key]: event.target.value }))}
                   >
                     {field.choices.map((choice) => (
                       <option key={choice.value} value={choice.value}>
@@ -844,17 +424,27 @@ export function MediaPanel({ projectId, onClose }: MediaPanelProps) {
               ? 'Describe the image — e.g. "seamless sci-fi metal floor texture, top-down, tileable"'
               : kind === 'video'
                 ? 'Describe the video — e.g. "cinematic flythrough of a neon city at night"'
-                : soundKindForModel(model.id) === 'speech'
+                : model.role === 'speech'
                   ? 'The exact words to speak — e.g. "New lap record!"'
-                  : soundKindForModel(model.id) === 'music'
+                  : model.role === 'music'
                     ? 'Describe the track — e.g. "driving synthwave, upbeat, retro arcade"'
                     : 'Describe the sound — e.g. "arcade coin pickup chime, short and bright"'
           }
           value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
+          onChange={(event) => setPrompt(event.target.value)}
         />
 
         {quoteError && <div className="text-xs px-3 py-2 rounded-md bg-amber-500/10 text-amber-600">{quoteError}</div>}
+
+        {/*
+         * The RE-POINT, said out loud: a transparent image on a model with no alpha channel renders on the
+         * gateway's native-alpha model instead, and the price on the button is THAT model's row.
+         */}
+        {repoint && (
+          <div className="text-xs px-3 py-2 rounded-md bg-accent-500/10 text-bolt-elements-textSecondary">
+            {repoint}
+          </div>
+        )}
 
         <button
           className="self-end px-4 py-2 text-sm rounded-md bg-accent-500 text-white hover:bg-bolt-elements-button-primary-backgroundHover disabled:opacity-50"

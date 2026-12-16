@@ -1,0 +1,231 @@
+/**
+ * The Game Backend panel's calls to the App Builder (supabase-game-backend T6).
+ *
+ * Every call answers a `BackendCallResult` and never throws: the panel shows the refusal's words and acts on its
+ * `reason` (`supabase_access_required` → connect, `plan_required` → the plans link, `setup_question` → ask).
+ * Nothing here ever holds a Supabase token or key — the access lives in an HttpOnly cookie the browser cannot
+ * read, and the routes never answer a secret.
+ */
+import { WORK_DIR } from '~/utils/constants';
+import {
+  formatProjectBackendSettings,
+  parseProjectBackendSettings,
+  PROJECT_BACKEND_SETTINGS_PATH,
+  type BackendProjectsAnswer,
+  type BackendStatus,
+  type ProjectBackendSettings,
+  type SetupPlan,
+} from './project-settings';
+
+/** A refused or failed call: the HTTP status (0 when the App Builder could not be reached), cause and words. */
+export interface BackendCallRefusal {
+  ok: false;
+  httpStatus: number;
+  reason: string | null;
+  message: string;
+
+  /** Extra fields of the refusal, e.g. `questions` of a `setup_question`. */
+  details: Record<string, unknown>;
+}
+
+/** What every call answers. */
+export type BackendCallResult<Value> = { ok: true; value: Value } | BackendCallRefusal;
+
+/** One Supabase project of the connected account (never a key). */
+export interface SupabaseProjectChoice {
+  ref: string;
+  name: string;
+  region: string;
+  organizationId: string;
+  status: string;
+}
+
+/** The browser session's Supabase connection, as `GET /api/game-backend/supabase` answers it. */
+export interface SupabaseConnection {
+  connected: boolean;
+  accountLabel: string | null;
+  oauthAvailable: boolean;
+  projects?: SupabaseProjectChoice[];
+}
+
+/** The sentence shown when the App Builder itself could not be reached. */
+const UNREACHABLE_MESSAGE = 'The App Builder could not be reached. Check your connection and try again.';
+
+/** The fields of an error body that are not details. */
+const ERROR_BODY_FIELDS = new Set(['error', 'message', 'statusCode', 'isRetryable', 'reason']);
+
+/**
+ * Calls a route and reads its JSON answer.
+ * @param url - The route.
+ * @param init - The request options; a `json` body is sent as JSON.
+ * @returns The value, or the refusal.
+ */
+async function callRoute<Value>(
+  url: string,
+  init: { method?: string; json?: unknown } = {},
+): Promise<BackendCallResult<Value>> {
+  let response: Response;
+
+  try {
+    response = await fetch(url, {
+      method: init.method ?? 'GET',
+      headers: init.json === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: init.json === undefined ? undefined : JSON.stringify(init.json),
+      credentials: 'same-origin',
+    });
+  } catch {
+    return { ok: false, httpStatus: 0, reason: 'network', message: UNREACHABLE_MESSAGE, details: {} };
+  }
+
+  const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+
+  if (response.ok) {
+    return { ok: true, value: body as Value };
+  }
+
+  const details = Object.fromEntries(Object.entries(body ?? {}).filter(([field]) => !ERROR_BODY_FIELDS.has(field)));
+
+  return {
+    ok: false,
+    httpStatus: response.status,
+    reason: typeof body?.reason === 'string' ? body.reason : null,
+    message: typeof body?.message === 'string' ? body.message : 'Something went wrong. Please try again.',
+    details,
+  };
+}
+
+/**
+ * The address of a project's backend route.
+ * @param projectId - The project id.
+ * @param suffix - What follows `/backend`, e.g. `/sign-in`.
+ * @returns The path.
+ */
+function backendPath(projectId: string, suffix = ''): string {
+  return `/api/projects/${encodeURIComponent(projectId)}/backend${suffix}`;
+}
+
+/**
+ * Reads a project's live status.
+ * @param projectId - The open project's id.
+ * @param gameId - The game ID of its committed settings, when it has one (the server keeps none).
+ * @returns The status.
+ */
+export function fetchBackendStatus(
+  projectId: string,
+  gameId: string | null,
+): Promise<BackendCallResult<BackendStatus>> {
+  const query = gameId ? `?gameId=${encodeURIComponent(gameId)}` : '';
+
+  return callRoute<BackendStatus>(`${backendPath(projectId)}${query}`);
+}
+
+/**
+ * Asks what setup would change.
+ * @param projectId - The project id.
+ * @param input - The Supabase project, game ID and display name.
+ * @returns The plan.
+ */
+export function planBackendSetup(
+  projectId: string,
+  input: { supabaseRef: string; gameId: string; gameName: string },
+): Promise<BackendCallResult<SetupPlan>> {
+  return callRoute<SetupPlan>(backendPath(projectId), { method: 'POST', json: { action: 'plan', ...input } });
+}
+
+/**
+ * Runs setup.
+ * @param projectId - The project id.
+ * @param input - The setup input and the answers to its questions.
+ * @returns The status after setup.
+ */
+export function applyBackendSetup(
+  projectId: string,
+  input: { supabaseRef: string; gameId: string; gameName: string; answers: Record<string, string> },
+): Promise<BackendCallResult<BackendStatus>> {
+  return callRoute<BackendStatus>(backendPath(projectId), { method: 'POST', json: { action: 'apply', ...input } });
+}
+
+/**
+ * Any other action of the backend route: `disconnect`, `delete-data`, `rename`.
+ * @param projectId - The project id.
+ * @param body - The action and its fields.
+ * @returns The route's answer.
+ */
+export function postBackendAction<Value>(
+  projectId: string,
+  body: { action: 'disconnect' | 'delete-data' | 'rename' } & Record<string, unknown>,
+): Promise<BackendCallResult<Value>> {
+  return callRoute<Value>(backendPath(projectId), { method: 'POST', json: body });
+}
+
+/**
+ * An action of the sign-in route: `discord`, `addresses`, `activity-mapping`.
+ * @param projectId - The project id.
+ * @param body - The action and its fields.
+ * @returns The status after the change.
+ */
+export function postSignInAction(
+  projectId: string,
+  body: { action: 'discord' | 'addresses' | 'activity-mapping' } & Record<string, unknown>,
+): Promise<BackendCallResult<BackendStatus>> {
+  return callRoute<BackendStatus>(backendPath(projectId, '/sign-in'), { method: 'POST', json: body });
+}
+
+/** Reads this browser session's Supabase connection. */
+export function fetchSupabaseConnection(): Promise<BackendCallResult<SupabaseConnection>> {
+  return callRoute<SupabaseConnection>('/api/game-backend/supabase');
+}
+
+/**
+ * Connects with a pasted Supabase personal access token; the server checks it before keeping it.
+ * @param token - The token. Sent once, never kept in the page.
+ * @returns The connection.
+ */
+export function connectSupabaseToken(token: string): Promise<BackendCallResult<SupabaseConnection>> {
+  return callRoute<SupabaseConnection>('/api/game-backend/supabase', { method: 'POST', json: { token } });
+}
+
+/** Forgets this browser session's Supabase access. */
+export function disconnectSupabase(): Promise<BackendCallResult<SupabaseConnection>> {
+  return callRoute<SupabaseConnection>('/api/game-backend/supabase', { method: 'DELETE' });
+}
+
+/**
+ * The address that starts Supabase's approval page and comes back here.
+ * @param returnTo - The same-site path to come back to.
+ * @returns The address.
+ */
+export function supabaseAuthorizeUrl(returnTo: string): string {
+  return `/api/game-backend/supabase/authorize?returnTo=${encodeURIComponent(returnTo)}`;
+}
+
+/** Reads the signed-in developer's projects with a backend, and their plan. */
+export function fetchBackendProjects(): Promise<BackendCallResult<BackendProjectsAnswer>> {
+  return callRoute<BackendProjectsAnswer>('/api/game-backend/projects');
+}
+
+/** The settings file's path in the sandbox. */
+const SETTINGS_FILE = `${WORK_DIR}/${PROJECT_BACKEND_SETTINGS_PATH}`;
+
+/**
+ * The open project's committed backend settings (`src/config/game-backend.json`), read from the workspace.
+ * @returns The settings; a missing or malformed file reads as empty settings.
+ */
+export async function readOpenProjectBackendSettings(): Promise<ProjectBackendSettings> {
+  // Loaded on use: the workbench store starts the sandbox when imported, which a page without a project never needs.
+  const { workbenchStore } = await import('~/lib/stores/workbench');
+  const file = workbenchStore.files.get()[SETTINGS_FILE];
+
+  return parseProjectBackendSettings(file?.type === 'file' && !file.isBinary ? file.content : null);
+}
+
+/**
+ * Writes the open project's backend settings and saves them to its folder (D38).
+ * @param settings - The settings, as the status answered them.
+ */
+export async function saveProjectBackendSettings(settings: ProjectBackendSettings): Promise<void> {
+  const { workbenchStore } = await import('~/lib/stores/workbench');
+
+  await workbenchStore.createFile(SETTINGS_FILE, formatProjectBackendSettings(settings));
+  await workbenchStore.saveFile(SETTINGS_FILE);
+}

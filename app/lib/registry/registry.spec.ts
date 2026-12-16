@@ -80,6 +80,20 @@ describe('game registry data', () => {
     expect(ENTRIES.find((entry) => entry.is_fallback)?.id).toBe('gm_blank_v1');
   });
 
+  it('every platform on the card has its fallback — Generic Engine and Phaser included', () => {
+    const platformIds = (registryData.platforms as Array<{ id: string }>).map((platform) => platform.id);
+
+    expect(platformIds).toContain('generic');
+    expect(platformIds).toContain('phaser');
+
+    for (const platformId of platformIds) {
+      const fallbacks = ENTRIES.filter(
+        (entry) => (entry.platform ?? 'babylonjs') === platformId && entry.is_fallback && entry.is_active,
+      );
+      expect(fallbacks, platformId).toHaveLength(1);
+    }
+  });
+
   it('only names source classes that exist in the starter library', () => {
     const library = [
       'DefaultGameMode.ts',

@@ -25,10 +25,15 @@ import { activeMarketPrices, LLM_PRICE_PROVIDERS } from './market-price-store';
 import { FAMILY_POLICY, familyOf } from '~/lib/modules/llm/model-families';
 import {
   PAID_MODEL_TIERS,
+  RUNG_MODELS_PRICE_PROVIDER,
   STANDARD_TIER_LABEL,
+  chooseRungModel,
   paidModelTierDefinition,
+  rungModelEnvKey,
+  rungSelectorName,
   type ModelTierId,
   type PaidModelTierId,
+  type RungModelChoice,
 } from './model-tiers';
 
 /** USD per million tokens, per model. Verified against Anthropic's published pricing (2026-07). */
@@ -304,6 +309,27 @@ export interface ModelTier {
 }
 
 /**
+ * THE ONE DOOR to a rung's configured model (OQ1, `data-driven-media-model-catalogue` T12): the rung
+ * the ACTIVE Anthropic price list names (chosen in Admin), else the rung's env var, else `undefined` —
+ * the caller applies its own in-code default. `getModelTier`, `getPlatformModel` and the managed
+ * engine's Standard model all read through here, so a promotion moves every reader at once and none
+ * can disagree about which model a rung runs.
+ *
+ * Never throws: the active list is read synchronously from the validated cache (or the baked list),
+ * and the env read cannot fail. Callers that must warm the list first already do (`ensureMarketPrices`
+ * at the async doorways).
+ *
+ * @param id - The rung.
+ * @param context - The request context (`env()` reads `context.cloudflare.env`).
+ * @returns The chosen model and whether Admin or the env var named it, or `undefined`.
+ */
+export function configuredRungModel(id: ModelTierId, context?: unknown): RungModelChoice | undefined {
+  const adminRungs = activeMarketPrices(RUNG_MODELS_PRICE_PROVIDER).rungs;
+
+  return chooseRungModel(id, adminRungs, env(context, rungModelEnvKey(id)));
+}
+
+/**
  * Resolve one paid rung against the environment and the ACTIVE price list.
  *
  * Throws `NotConfiguredError` when the tier's selector names a model the list cannot price. That is
@@ -324,7 +350,8 @@ export function getModelTier(id: PaidModelTierId, context?: unknown): ModelTier 
   refuseRetiredModelTierEnv(context);
 
   const definition = paidModelTierDefinition(id);
-  const model = env(context, definition.modelEnvKey)?.trim() || definition.defaultModel;
+  const choice = configuredRungModel(id, context);
+  const model = choice?.model ?? definition.defaultModel;
   const minimumCredits = envNumber(context, definition.minimumEnvKey, definition.defaultMinimumCredits);
 
   /*
@@ -398,7 +425,7 @@ export function getModelTier(id: PaidModelTierId, context?: unknown): ModelTier 
         .join(', ') || '(none)';
 
     throw new NotConfiguredError(
-      `${definition.modelEnvKey}="${model}"`,
+      `${rungSelectorName(id, choice)}="${model}"`,
       'The Marketplace price list has no row for it, so we cannot bill it — and an unpriced model does not ' +
         'bill as free, it bills at the most expensive model we know of. Add its row (input + output USD per ' +
         `million tokens) in Settings → Admin → Marketplace prices, then promote — or unset ${definition.modelEnvKey} ` +

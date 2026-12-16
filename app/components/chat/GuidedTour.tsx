@@ -13,6 +13,10 @@
  * bridge**, which closes the tour and opens the bridge dialog (validate-desktop-client-bridge T5), and the
  * tour cannot move past a platform that is blocked.
  *
+ * **Online services** (`backend`) unlocks the features that need a Game Backend (`requires: "gameBackend"`): they show
+ * only while it is chosen, and building with it chosen opens the new project's Supabase section in the Game Backend
+ * panel (supabase-game-backend T11, D60).
+ *
  * It is reached ONLY by explicit request, or when a prompt is too vacuous to act on — and even then
  * it is offered, never forced (§4.4a Path C). Content is data (`app/config/wizard.json`), so genres,
  * vibes and mechanics change without a deploy.
@@ -22,7 +26,14 @@ import { useStore } from '@nanostores/react';
 import { Dialog, DialogRoot } from '~/components/ui/Dialog';
 import { classNames } from '~/utils/classNames';
 import type { GamePlatformId, GameRegistryEntry } from '~/types/game-registry';
-import { WIZARD_CONFIG, type WizardSelection, mechanicsFor, summarizeSelection } from '~/lib/registry/wizard';
+import {
+  WIZARD_CONFIG,
+  type WizardMechanic,
+  type WizardSelection,
+  mechanicsFor,
+  summarizeSelection,
+} from '~/lib/registry/wizard';
+import { pendingBackendSectionStore } from '~/lib/stores/game-backend-panel';
 import { GAME_PLATFORMS, entriesForPlatform, platformOfEntry } from '~/lib/registry/platforms';
 import { bridgeReadinessStore, refreshBridgeReadiness } from '~/lib/stores/bridge-readiness';
 import {
@@ -55,6 +66,56 @@ const GAME_TYPE_STEP = 1;
 const VIBE_STEP = 2;
 const FEATURES_STEP = 3;
 const TWIST_STEP = 4;
+
+/** The *Online services* feature: choosing it offers the features that need a Game Backend. */
+export const BACKEND_MECHANIC_ID = 'backend';
+
+/** The `requires` value of a feature that needs a Game Backend. */
+const GAME_BACKEND_REQUIREMENT = 'gameBackend';
+
+/**
+ * The features the Features step shows: every ungated one, and those that need a Game Backend only while *Online
+ * services* is chosen. A feature gated on anything else stays hidden.
+ * @param mechanics - The features offered for the game type and platform.
+ * @param selectedIds - The features chosen so far.
+ * @returns The features to show, in their order.
+ */
+export function visibleMechanics(mechanics: WizardMechanic[], selectedIds: readonly string[]): WizardMechanic[] {
+  const backendChosen = selectedIds.includes(BACKEND_MECHANIC_ID);
+
+  return mechanics.filter(
+    (mechanic) => !mechanic.requires || (mechanic.requires === GAME_BACKEND_REQUIREMENT && backendChosen),
+  );
+}
+
+/**
+ * Chooses or unchooses a feature. Unchoosing *Online services* also unchooses every feature that needs it.
+ * @param mechanics - The features offered for the game type and platform.
+ * @param selectedIds - The features chosen so far.
+ * @param toggledId - The feature clicked.
+ * @returns The features chosen now.
+ */
+export function toggleMechanicSelection(
+  mechanics: WizardMechanic[],
+  selectedIds: readonly string[],
+  toggledId: string,
+): string[] {
+  if (!selectedIds.includes(toggledId)) {
+    return [...selectedIds, toggledId];
+  }
+
+  const remaining = selectedIds.filter((id) => id !== toggledId);
+
+  if (toggledId !== BACKEND_MECHANIC_ID) {
+    return remaining;
+  }
+
+  const needsBackend = new Set(
+    mechanics.filter((mechanic) => mechanic.requires === GAME_BACKEND_REQUIREMENT).map((mechanic) => mechanic.id),
+  );
+
+  return remaining.filter((id) => !needsBackend.has(id));
+}
 
 /**
  * Whether the tour may move on from a step: the platform step needs a platform that can be created on, the
@@ -96,14 +157,13 @@ export function GuidedTour({ open, entries, onClose, onComplete }: GuidedTourPro
 
   const platformEntries = useMemo(() => entriesForPlatform(entries, platformId), [entries, platformId]);
 
-  const mechanics = useMemo(
-    () =>
-      entry
-        ? // A gated mechanic (e.g. an online leaderboard) stays hidden until its requirement is met.
-          mechanicsFor(entry.id, WIZARD_CONFIG, platformOfEntry(entry)).filter((mechanic) => !mechanic.requires)
-        : [],
+  const offeredMechanics = useMemo(
+    () => (entry ? mechanicsFor(entry.id, WIZARD_CONFIG, platformOfEntry(entry)) : []),
     [entry],
   );
+
+  // A gated feature (an online leaderboard, a shop …) shows only while Online services is chosen.
+  const mechanics = useMemo(() => visibleMechanics(offeredMechanics, mechanicIds), [offeredMechanics, mechanicIds]);
 
   const selection: WizardSelection | null = entry ? { entry, vibeId, mechanicIds, twist } : null;
   const chosenBlocked = gamePlatformBlock(platformId, availability, readiness) !== null;
@@ -145,9 +205,21 @@ export function GuidedTour({ open, entries, onClose, onComplete }: GuidedTourPro
   };
 
   const toggleMechanic = (id: string) => {
-    setMechanicIds((current) =>
-      current.includes(id) ? current.filter((existing) => existing !== id) : [...current, id],
-    );
+    setMechanicIds((current) => toggleMechanicSelection(offeredMechanics, current, id));
+  };
+
+  /**
+   * Hands the finished tour to the caller. With Online services chosen, the new project's Game Backend panel opens
+   * at its Supabase section once the project is open (D60).
+   * @param completed - The finished selection.
+   */
+  const complete = (completed: WizardSelection) => {
+    if (completed.mechanicIds.includes(BACKEND_MECHANIC_ID)) {
+      pendingBackendSectionStore.set('supabase');
+    }
+
+    reset();
+    onComplete(completed);
   };
 
   const optionClass = (selected: boolean) =>
@@ -307,9 +379,7 @@ export function GuidedTour({ open, entries, onClose, onComplete }: GuidedTourPro
                 }
 
                 if (selection) {
-                  const completed = selection;
-                  reset();
-                  onComplete(completed);
+                  complete(selection);
                 }
               }}
               className={classNames(

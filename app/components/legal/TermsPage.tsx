@@ -129,6 +129,43 @@ export function TermsPage({ rules }: { rules: BillingPageData['rules'] }) {
         </LegalList>
       </LegalSection>
 
+      <LegalSection title="Game Backends">
+        <LegalList>
+          <li>
+            A Game Backend gives your games online services: sign-in, saves, profiles, leaderboards and purchases. It
+            needs an active {brand.company} monthly plan, paid through Stripe or Xsolla. Credits alone are not enough.
+          </li>
+          <li>
+            The services run in your own Supabase project. They ask us regularly whether your plan is active. We are
+            told only which backend is asking, never anything about your players.
+          </li>
+          <li>
+            If your plan ends, your services keep running for 14 days. During that time we show a notice in the builder
+            and send you up to three emails: when the 14 days start, 3 days before the end, and when the services go
+            offline. A fault on our side or at Stripe never counts as an ended plan.
+          </li>
+          <li>
+            After the 14 days, these services stop for every game of yours: signing in, saves and profiles, reading and
+            posting scores on leaderboards, new purchases and showing what a player owns, joining rooms and voice chat
+            with these sign-ins, and changes in the Game Backend panel.
+          </li>
+          <li>
+            These keep working: a match already being played, until it ends; recording the payments and refunds Xsolla
+            reports, so no player loses money; a player’s request to delete their account and data; your full access to
+            your own data in Supabase; and looking at the panel, exporting your data and renewing your plan.
+          </li>
+          <li>
+            Nothing is deleted. When you renew, everything is back within minutes, with no new setup. Xsolla keeps
+            charging players who subscribe in your games while your services are offline, so you can stop their
+            subscriptions in Xsolla.
+          </li>
+          <li>
+            The plan check is part of the services we install. Removing it, getting around it, or running the services
+            without a valid pass from us breaks these terms.
+          </li>
+        </LegalList>
+      </LegalSection>
+
       <LegalSection title="What you may not do">
         <LegalList>
           <li>Break the law, or make or share content that harms, harasses or deceives people.</li>

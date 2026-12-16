@@ -132,16 +132,25 @@ export async function requestFolderPermission(handle: LocalDirectoryHandle): Pro
   }
 }
 
-/** The picker. User gesture only; `undefined` when the user cancelled. */
+/**
+ * The picker. User gesture only. It opens in Documents the first time (later, where the last folder was).
+ * @returns The folder, or `undefined` when the picker ended without one. That is not only a cancel: Chrome ends it
+ *   the same way when it refuses the folder picked (a home or system folder itself) and when the edit-files
+ *   prompt is declined, and a page cannot tell these apart.
+ */
 export async function pickParentFolder(): Promise<LocalDirectoryHandle | undefined> {
   const picker = (
     window as unknown as {
-      showDirectoryPicker: (options?: { mode?: 'read' | 'readwrite'; id?: string }) => Promise<LocalDirectoryHandle>;
+      showDirectoryPicker: (options?: {
+        mode?: 'read' | 'readwrite';
+        id?: string;
+        startIn?: 'documents';
+      }) => Promise<LocalDirectoryHandle>;
     }
   ).showDirectoryPicker;
 
   try {
-    return await picker({ mode: 'readwrite', id: 'btk-projects' });
+    return await picker({ mode: 'readwrite', id: 'btk-projects', startIn: 'documents' });
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {
       return undefined;

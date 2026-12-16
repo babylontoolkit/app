@@ -40,8 +40,13 @@ function stripComments(source: string): string {
  * an ownership check, an admin check, or the fail-closed switches that 404 the dead upstream LLM/MCP
  * routes outright. That NO wall is present is always wrong.
  */
+/*
+ * `requireBackendRequest` / `requireBackendProject` are the Game Backend routes' shared guard: they call
+ * `requireVerifiedUser` then `requireOwnedProject` (404 for someone else's project) before anything else
+ * (`~/lib/.server/game-backend/backend-request.ts`).
+ */
 const WALL =
-  /denyUnlessVerified|requireVerifiedUser|requireVerifiedAccount|requireUser|requireAdmin|requireOwnedProject|upstreamLlmRouteDisabled|serverSideMcpDisabled|requireUnitySubscriptionKey|requireBridgeDevice/;
+  /requireBackendRequest|requireBackendProject|denyUnlessVerified|requireVerifiedUser|requireVerifiedAccount|requireUser|requireAdmin|requireOwnedProject|upstreamLlmRouteDisabled|serverSideMcpDisabled|requireUnitySubscriptionKey|requireBridgeDevice/;
 
 /** A Remix route only does anything if it actually exports a handler. */
 const HANDLER = /export\s+(?:async\s+function|const|function)\s+(?:loader|action)\b/;
@@ -58,6 +63,8 @@ const PUBLIC_BY_DESIGN: Record<string, string> = {
   'api.health.ts': 'Liveness/readiness for the deploy checks (§5A). Reports config state as booleans, never values.',
   'api.stripe-webhook.ts': 'Stripe calls it. Authenticated by signature verification, which a session cannot replace.',
   'api.xsolla-webhook.ts': 'Xsolla calls it. Authenticated by signature verification, which a session cannot replace.',
+  'api.game-backend.pass.ts':
+    "A developer's Game Backend calls it. Authenticated by its backend key (only its SHA-256 is stored), which a session cannot replace.",
   'api.monitoring.client-error.ts':
     'Client error capture (§5A) — errors from signed-out pages are the ones worth having.',
   'api.play.$shareId.report.ts': 'Anonymous abuse reporting on a public /play build is the point (§4.8).',

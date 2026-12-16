@@ -838,9 +838,39 @@ export function managedBuildPhases(plan: CreationPlan | undefined | null): Creat
  * table's own tasks word for word; every other platform swaps in its own line for each phase named
  * here, and keeps the table's task for the rest. ThreeJS has a game mode in `src/scripts/`
  * registered with `SceneManager.RegisterClass`; Unreal Engine and Unity Engine have no game class at all — the game is
- * the export in the frame, and the work is the overlay and the messages wired to it.
+ * the export in the frame, and the work is the overlay and the messages wired to it. Generic Engine has no game class either,
+ * but its game IS written here: an HTML page in `game/` that talks through the bridge script.
  */
 const PLATFORM_PHASE_TASKS: Record<Exclude<GamePlatformId, 'babylonjs'>, Partial<Record<CreationPhaseId, string>>> = {
+  generic: {
+    design:
+      'Design the game before anything is built. Write your todo list for this step first.\n' +
+      '1. Write `SPEC.md`: what this game is, how it plays (controls, rules, scoring, win and lose), the library it ' +
+      'uses (Phaser, PixiJS or plain canvas code — whatever the brief asks for), and the messages the game page and ' +
+      'the overlay exchange over the bridge.\n' +
+      '2. Write `DESIGN.md`: the visual direction (palette, type, mood), the art the game and the front end need (each ' +
+      'with subject, aspect ratio and transparency) and an **Audio** list of 3-6 gameplay sounds with the event that fires each.\n' +
+      '3. Generate every image and every sound on those lists now, one generate call each (`kind: sound_effect` for ' +
+      'sounds; no music unless the user asked). Do not wait for them. Record each returned path in `DESIGN.md`.\n' +
+      'Do not write game code, the landing page, or the chrome in this step.',
+    game:
+      'Build the GAME described in `SPEC.md` as the HTML game page in `game/`: `game/main.ts` (and any modules it ' +
+      'imports under `game/`), loaded by `game/index.html`. Install the library the brief asks for with `npm install` ' +
+      '(Phaser, PixiJS…) and import it only from `game/`, never from `src/`. The page keeps ' +
+      '`<script src="/codewrx-bridge.js"></script>` and calls `CodewrxBridge.start()`, `progress()` while it loads and ' +
+      '`complete()` once it is playable; it posts discrete events (never per-frame values) with `CodewrxBridge.post`. ' +
+      'Follow `references/generic-game-platform.md`. Write your todo list first. Wire the sounds on the Audio list ' +
+      'to the events they name. Do NOT touch the landing page or the game chrome.\n' +
+      'Verify with `check_game` (no gameMode needed) and keep fixing until it passes. If the request was a single ' +
+      'narrow change that does not call for game code, do only what was asked and say so in one line.',
+    frontend:
+      'Design the complete front end, following the bt-landing skill (pre-loaded in your Skills), using ' +
+      '`DESIGN.md` and the art in `public/assets/generated/`: the landing page (`src/pages/Home.tsx` + `Home.css`, ' +
+      "rewritten completely) AND the chrome in `src/chrome/**`. Its play buttons call navigate('/play', { sceneUrl }) " +
+      'with a scene url from `src/config/scenes.ts`, and the overlay talks to the game only over ' +
+      '`GameManager.EventBus`. The landing page never imports the game library. Write your todo list first.\nVerify ' +
+      'with `check_game` (no gameMode needed) and keep fixing until it passes. 🔴 THIS STEP IS NOT OPTIONAL on a first build.',
+  },
   threejs: {
     design:
       'Design the game before anything is built. Write your todo list for this step first.\n' +
@@ -867,6 +897,35 @@ const PLATFORM_PHASE_TASKS: Record<Exclude<GamePlatformId, 'babylonjs'>, Partial
       'sceneUrl }) with the game mode from `SPEC.md` — read its registered name off `src/scripts/`. Write your ' +
       "todo list first.\nVerify with `check_game` (pass the game mode's name) and keep fixing until it passes. " +
       '🔴 THIS STEP IS NOT OPTIONAL on a first build: redesign both the landing page and the chrome, every time.',
+  },
+  phaser: {
+    design:
+      'Design the game before anything is built. Write your todo list for this step first.\n' +
+      '1. Write `SPEC.md`: what this game is, how it plays (controls, rules, scoring, win and lose), and the ' +
+      'Phaser game mode that runs it (read its registered name off `src/scripts/`).\n' +
+      '2. Write `DESIGN.md`: the visual direction (palette, type, mood), the art the front end and the game need ' +
+      '(sprites, backgrounds and tiles, each with subject, size and transparency) and an **Audio** list of 3-6 ' +
+      'gameplay sounds with the event that fires each.\n' +
+      '3. Generate every image and every sound on those lists now, one generate call each (`kind: sound_effect` for ' +
+      'sounds; no music unless the user asked). Do not wait for them. Record each returned path in `DESIGN.md`.\n' +
+      'Do not write game code, the landing page, or the chrome in this step.',
+    game:
+      'Build the GAME described in `SPEC.md` as a Phaser game mode in `src/scripts/**`: a `SceneController` from ' +
+      '`@phaser-toolkit/next/scenemanager` (`loadAssets` / `createScene`, behaviour in `ScriptComponent`s) registered ' +
+      "with `SceneManager.RegisterClass('<Name>', <Name>)`, loading its art and sounds in `loadAssets` from `public/`. " +
+      'Follow `references/phaser-game-platform.md`; never import `three`, `@babylonjs/*` or `@threejs-toolkit/*`. ' +
+      'Write your todo list first. Wire the sounds on the Audio list to the events they name. Do NOT touch the ' +
+      'landing page or the game chrome.\n' +
+      "Verify with `check_game` (pass the game mode's registered name) and keep fixing until it passes. If the " +
+      'request was a single narrow change that does not call for game code, do only what was asked and say so in one line.',
+    frontend:
+      'Design the complete front end, following the bt-landing skill (pre-loaded in your Skills), using ' +
+      '`DESIGN.md` as your design brief and the art in `public/assets/generated/`: the landing page ' +
+      '(`src/pages/Home.tsx` + `Home.css`, rewritten completely) AND the game chrome in `src/chrome/**` ' +
+      "(preloader, splash, overlay) in the same theme. Its play button calls navigate('/play', { gameMode }) with " +
+      'the game mode from `SPEC.md` — read its registered name off `src/scripts/`. The landing page never imports ' +
+      "Phaser. Write your todo list first.\nVerify with `check_game` (pass the game mode's name) and keep fixing " +
+      'until it passes. 🔴 THIS STEP IS NOT OPTIONAL on a first build: redesign both the landing page and the chrome, every time.',
   },
   unreal: {
     design:
@@ -912,8 +971,10 @@ const PLATFORM_PHASE_TASKS: Record<Exclude<GamePlatformId, 'babylonjs'>, Partial
 
 /** How a first build's closing line asks for the final check, per platform. */
 const FINAL_CHECK_CLAUSE: Record<GamePlatformId, string> = {
+  generic: '`check_game`',
   babylonjs: '`check_game` (with the GameMode’s class name)',
   threejs: '`check_game` (with the game mode’s registered name)',
+  phaser: '`check_game` (with the game mode’s registered name)',
   unreal: '`check_game`',
   unity: '`check_game`',
 };

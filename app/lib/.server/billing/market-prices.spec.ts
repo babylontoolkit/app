@@ -458,8 +458,9 @@ describe('media price lookup — what the up-front debit is computed from', () =
   });
 
   it('prices a flat per-video request (Veo)', () => {
-    const price = lookupMediaPrice(list, { model: 'veo3_fast', options: { resolution: '1080p' } });
-    expect(price).toMatchObject({ usd: 0.325, unit: 'per_video' });
+    // veo3_lite: the only Veo kie still serves (veo3 / veo3_fast retired 2026-12-09).
+    const price = lookupMediaPrice(list, { model: 'veo3_lite', options: { resolution: '1080p' } });
+    expect(price).toMatchObject({ usd: 0.175, unit: 'per_video' });
   });
 
   /* Kling 3.0's 4K row omits `sound` (KIE prices both identically) — the subset match covers both. */

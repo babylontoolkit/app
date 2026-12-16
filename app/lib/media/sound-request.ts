@@ -21,7 +21,8 @@
  *
  * ## Per gateway (`_specs/media-gateways_plan.md` T6)
  *
- * The rules come from the gateway's sound catalogue (`SOUND_MODELS` in `provider-defaults.ts`), chosen
+ * The rules come from the gateway's sound catalogue (`soundModelsFor` in `provider-defaults.ts`: the
+ * catalogue's sound models plus the gateway's `SOUND_GATEWAY_FACTS`), chosen
  * by its DIALECT rather than by a provider-name check: KIE speaks Suno + ElevenLabs (versions, any voice
  * id), fal speaks ElevenLabs + MiniMax (a fixed voice list, an effect length, music lyrics). A KIE voice
  * id sent to fal, or a 30-second effect, is refused here — before the debit — with a sentence naming
@@ -35,6 +36,7 @@ import {
   type SoundModels,
 } from './provider-defaults';
 import type { ImageProviderName } from './image-capabilities';
+import type { MediaCatalogue } from './media-catalogue';
 
 /** Tool/panel argument names (snake_case — the MCP's vocabulary, which the model already knows). */
 const COMMON_KEYS = ['prompt', 'kind', 'model', 'file_name'];
@@ -86,7 +88,7 @@ export type SoundRequestResult =
       ok: true;
       kind: SoundKind;
 
-      /** The PRICED model id — what the ledger, the quote and `endpointFor` all key on. */
+      /** The PRICED model id — what the ledger, the quote and the catalogue entry all key on. */
       model: string;
 
       prompt: string;
@@ -166,15 +168,24 @@ function readerFor(args: SoundRequestInput) {
 
 type Reader = ReturnType<typeof readerFor>;
 
+/**
+ * Validate `generate_sound` arguments against the gateway that will render them, before any debit.
+ * @param args - The tool's (or the panel's, translated) arguments.
+ * @param provider - The gateway.
+ * @param catalogue - The gateway's resolved catalogue, when the caller has one: its visible sound models
+ *   are the ones accepted (a speech model tested and promoted in Admin passes with no code).
+ * @returns The validated request, or the refusal sentence.
+ */
 export function validateSoundRequest(
   args: SoundRequestInput,
   provider: ImageProviderName | string,
+  catalogue?: MediaCatalogue,
 ): SoundRequestResult {
   if (!args || typeof args !== 'object' || Array.isArray(args)) {
     return refuse('Expected an object of sound arguments.');
   }
 
-  const models = soundModelsFor(provider);
+  const models = soundModelsFor(provider, catalogue);
 
   if (!models) {
     return refuse(`The ${provider} media gateway serves no sound.`);
@@ -250,6 +261,9 @@ function validateSuno(
       options.voice = voice;
     }
 
+    // ElevenLabs v4 has no speed / style input: refused here, before any debit, never silently dropped.
+    const withoutSpeedOrStyle = models.speechWithoutSpeedOrStyle.includes(model);
+
     for (const [key, min, max] of [
       ['stability', 0, 1],
       ['similarity_boost', 0, 1],
@@ -257,6 +271,10 @@ function validateSuno(
       ['speed', 0.7, 1.2],
     ] as const) {
       const value = num(key, min, max);
+
+      if (value !== undefined && withoutSpeedOrStyle && (key === 'speed' || key === 'speech_style')) {
+        return refuse(`${key} is not supported by ${model}`);
+      }
 
       if (value !== undefined) {
         options[key === 'similarity_boost' ? 'similarityBoost' : key === 'speech_style' ? 'speechStyle' : key] = value;
@@ -270,11 +288,9 @@ function validateSuno(
         return refuse('language_code must be a two-letter ISO 639-1 code');
       }
 
-      // The turbo model is the one that takes a language code; named from the catalogue, never typed.
-      const turbo = models.speech.find((id) => id.includes('turbo'));
-
-      if (model !== turbo) {
-        return refuse(`language_code is only supported by ${turbo}`);
+      // Which models take a language code is catalogue DATA (`speechLanguageModels`), never an id test.
+      if (!models.speechLanguageModels.includes(model)) {
+        return refuse(`language_code is only supported by ${models.speechLanguageModels.join(', ')}`);
       }
 
       options.languageCode = language;
@@ -561,15 +577,15 @@ const QUOTE_PROMPT_STANDIN = 'a short prompt to price this request';
 export function validatePanelSoundRequest(
   request: PanelSoundRequest,
   provider: ImageProviderName | string,
-  { forQuote = false }: { forQuote?: boolean } = {},
+  { forQuote = false, catalogue }: { forQuote?: boolean; catalogue?: MediaCatalogue } = {},
 ): SoundRequestResult | null {
-  const kind = soundKindForModel(request.model);
+  const kind = soundKindForModel(request.model, catalogue);
 
   if (!kind) {
     return null;
   }
 
-  const models = soundModelsFor(provider);
+  const models = soundModelsFor(provider, catalogue);
 
   if (!models) {
     return refuse(`The ${provider} media gateway serves no sound.`);
@@ -598,5 +614,5 @@ export function validatePanelSoundRequest(
 
   args.prompt = prompt;
 
-  return validateSoundRequest(args, provider);
+  return validateSoundRequest(args, provider, catalogue);
 }

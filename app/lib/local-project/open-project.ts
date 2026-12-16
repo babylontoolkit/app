@@ -5,7 +5,9 @@
  * project picked from the remembered list opens the folder first and the project right after.
  */
 import { setPendingOpenProject } from '~/lib/persistence/pending-remix';
-import { grantFolderAccess, localProjectState } from './index';
+import { pendingBackendSectionStore } from '~/lib/stores/game-backend-panel';
+import type { BackendSectionId } from '~/lib/game-backend/project-settings';
+import { grantFolderAccess, listLocalProjects, localProjectState } from './index';
 import { confirmOwnProject, type ActionRefusal } from './project-actions';
 
 /** `latest` continues the newest chat, `fresh` starts a new one; anything else is the id of a chat. */
@@ -48,4 +50,39 @@ export async function prepareToOpenProject(
  */
 export function goToBuilder(path: string): void {
   window.location.href = path;
+}
+
+/**
+ * Opens a project from a link outside it — the Settings list, the header notice, an email — at a section of its
+ * Game Backend panel (supabase-game-backend D60). A project has no address of its own, so the link names the
+ * project id and this finds its folder on this computer.
+ *
+ * The section is kept twice: in `pendingBackendSectionStore` for an open that stays on this page, and as the
+ * builder's `?backend=` parameter, because opening a project is a full page load that clears every store.
+ *
+ * @param projectId - The project's id.
+ * @param section - The panel section to open.
+ * @returns `opened`, or `not_on_this_computer` when no folder here holds it (or the projects folder is not open).
+ */
+export async function openProjectFromLink(
+  projectId: string,
+  section: BackendSectionId,
+): Promise<'opened' | 'not_on_this_computer'> {
+  const entries = await listLocalProjects();
+  const entry = entries?.find((candidate) => candidate.kind === 'project' && candidate.data.projectId === projectId);
+
+  if (!entry) {
+    return 'not_on_this_computer';
+  }
+
+  const prepared = await prepareToOpenProject(entry.folderName, 'latest');
+
+  if (prepared.status !== 'done') {
+    return 'not_on_this_computer';
+  }
+
+  pendingBackendSectionStore.set(section);
+  goToBuilder(`${prepared.path}?backend=${encodeURIComponent(section)}`);
+
+  return 'opened';
 }

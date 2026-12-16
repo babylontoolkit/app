@@ -165,7 +165,7 @@ describe('bridgeTurnNotes', () => {
   it('a hello of an older helper, without the new fields, never throws', () => {
     const oldHello = { protocol: 4, helperVersion: '1.0.8', os: 'darwin' } as unknown as BridgeHello;
 
-    for (const gamePlatform of ['babylonjs', 'threejs', 'unreal', 'unity'] as const) {
+    for (const gamePlatform of ['generic', 'babylonjs', 'threejs', 'unreal', 'unity'] as const) {
       expect(() =>
         bridgeTurnNotes({
           bridgeTurn: { state: 'online', device: { name: 'Mac' }, hello: oldHello },

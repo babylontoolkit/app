@@ -16,6 +16,8 @@
 import { env } from '~/lib/.server/env';
 import { createScopedLogger } from '~/utils/logger';
 import type { GameBackendState } from '~/lib/.server/agent/project-notes';
+import type { Project } from '~/lib/.server/projects/types';
+import type { BackendServiceName } from '~/lib/game-backend/project-settings';
 
 const logger = createScopedLogger('game-backend');
 
@@ -57,28 +59,107 @@ export function isPlatformBackend(projectRef: string | undefined, context?: unkn
 }
 
 /**
+ * What the browser tells the agent about the open project's backend (supabase-game-backend T5, D38): the
+ * Supabase project ref and game ID from the committed `src/config/game-backend.json`, and its Ready services.
+ */
+export interface GameBackendNoteInput {
+  projectRef: string;
+  gameId: string | null;
+  services: BackendServiceName[];
+}
+
+/** The part of a project row the note is checked against. */
+type BackendProjectRow = Pick<Project, 'gameBackendRef'>;
+
+/**
+ * Whether a claim is the new note input rather than the legacy `{ connected, projectRef }` state.
+ * @param claim - The incoming claim.
+ * @returns `true` for a `GameBackendNoteInput`.
+ */
+function isNoteInput(claim: GameBackendState | GameBackendNoteInput): claim is GameBackendNoteInput {
+  return 'services' in claim || 'gameId' in claim;
+}
+
+/**
+ * Logs a refused claim that named the platform's own project.
+ * @param projectRef - The claimed ref.
+ */
+function logPlatformClaim(projectRef: string | undefined): void {
+  logger.error(
+    `Refused a Game Backend claim pointing at the PLATFORM Supabase (ref=${projectRef}). ` +
+      `Treating as no backend — game code must never target platform infrastructure (§4.15).`,
+  );
+}
+
+/**
  * Normalise an incoming game-backend claim into what the agent may be told.
  *
  * Returns `undefined` (i.e. "no backend") when the claim points at the platform — the safe failure.
  * This is applied at the route boundary, before the connection ever reaches the generation, so a bad
  * claim cannot become an RLS-first note against our own database.
+ *
+ * The note input (`{ projectRef, gameId, services }`, T5) is trusted only when its `projectRef` equals the
+ * project row's `gameBackendRef` — a file the browser sends proves nothing by itself (D38).
+ *
+ * @param claim - The legacy state or the note input.
+ * @param context - The Remix load context.
+ * @param project - For the note input: the project row the claim is about.
+ * @returns The claim when it may reach the agent, else `undefined`.
  */
 export function sanitizeGameBackend(
-  backend: GameBackendState | undefined,
+  claim: GameBackendState | undefined,
   context?: unknown,
-): GameBackendState | undefined {
-  if (!backend?.connected) {
+): GameBackendState | undefined;
+export function sanitizeGameBackend(
+  claim: GameBackendNoteInput | undefined,
+  context: unknown,
+  project: BackendProjectRow | null,
+): GameBackendNoteInput | undefined;
+export function sanitizeGameBackend(
+  claim: GameBackendState | GameBackendNoteInput | undefined,
+  context?: unknown,
+  project?: BackendProjectRow | null,
+): GameBackendState | GameBackendNoteInput | undefined {
+  if (!claim) {
     return undefined;
   }
 
-  if (isPlatformBackend(backend.projectRef, context)) {
-    logger.error(
-      `Refused a Game Backend claim pointing at the PLATFORM Supabase (ref=${backend.projectRef}). ` +
-        `Treating as no backend — game code must never target platform infrastructure (§4.15).`,
-    );
+  if (isNoteInput(claim)) {
+    return sanitizeNoteInput(claim, context, project ?? null);
+  }
 
+  if (!claim.connected) {
     return undefined;
   }
 
-  return backend;
+  if (isPlatformBackend(claim.projectRef, context)) {
+    logPlatformClaim(claim.projectRef);
+    return undefined;
+  }
+
+  return claim;
+}
+
+/**
+ * The note input when it names this project's own backend and not the platform's.
+ * @param note - The note input.
+ * @param context - The Remix load context.
+ * @param project - The project row.
+ * @returns The note, or `undefined`.
+ */
+function sanitizeNoteInput(
+  note: GameBackendNoteInput,
+  context: unknown,
+  project: BackendProjectRow | null,
+): GameBackendNoteInput | undefined {
+  if (!note.projectRef || !project?.gameBackendRef || note.projectRef !== project.gameBackendRef) {
+    return undefined;
+  }
+
+  if (isPlatformBackend(note.projectRef, context)) {
+    logPlatformClaim(note.projectRef);
+    return undefined;
+  }
+
+  return note;
 }

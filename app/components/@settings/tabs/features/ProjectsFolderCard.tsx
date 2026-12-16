@@ -5,6 +5,10 @@
  * `describeLocalProject`, and the card offers exactly the ONE action that description names — a card
  * with three buttons for four states is how a user ends up pressing "Change" on a browser that cannot
  * pick a folder at all. Where projects can be kept, it also says that the folder is the only copy.
+ *
+ * A pick that ends without a folder is said out loud while no folder is chosen (`NOT_CHOSEN_TEXT`): Chrome ends the
+ * picker the same way when it refuses the folder picked as when it is cancelled, and a card that stays exactly as
+ * it was reads as "it ignored my folder".
  */
 import { memo, useState } from 'react';
 import { motion } from 'framer-motion';
@@ -20,6 +24,12 @@ import {
   type LocalProjectState,
 } from '~/lib/local-project';
 
+/** Shown when the picker ended without a folder while none is chosen. */
+export const NOT_CHOSEN_TEXT =
+  'No folder was chosen. If you picked one and your browser said it cannot open it, the browser keeps that folder ' +
+  'off limits (your home folder or a system folder, for example). Make a new folder for your projects, such as ' +
+  'one in Documents, and choose that.';
+
 const ACTION_LABEL = { choose: 'Choose a folder…', reconnect: 'Reconnect', change: 'Change folder…' } as const;
 
 /** The states in which the folder is, or is about to be, the home of this user's projects. */
@@ -29,6 +39,7 @@ export const ProjectsFolderCard = memo(() => {
   const state = useStore(localProjectState);
   const view = describeLocalProject(state);
   const [busy, setBusy] = useState(false);
+  const [pickEndedEmpty, setPickEndedEmpty] = useState(false);
 
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true);
@@ -47,7 +58,12 @@ export const ProjectsFolderCard = memo(() => {
       case 'choose':
       case 'change':
         return run(async () => {
-          if (await chooseProjectsFolder()) {
+          setPickEndedEmpty(false);
+
+          const chosen = await chooseProjectsFolder();
+          setPickEndedEmpty(!chosen);
+
+          if (chosen) {
             toast.success('Projects you open from now on are kept in that folder.');
           }
         });
@@ -90,6 +106,11 @@ export const ProjectsFolderCard = memo(() => {
           )}
         </div>
         <p className={classNames('mt-2 text-sm', toneClass)}>{view.detail}</p>
+        {pickEndedEmpty && state.kind === 'unset' && (
+          <p role="status" className="mt-2 text-sm text-amber-500">
+            {NOT_CHOSEN_TEXT}
+          </p>
+        )}
         {KEEPS_PROJECTS.has(state.kind) && (
           <p className="mt-2 text-sm text-bolt-elements-textSecondary">
             Your projects and chats are kept only in the folder you choose. We cannot recover them, so keep a backup.{' '}

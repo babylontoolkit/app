@@ -5,10 +5,10 @@
  * ## Why this is a table and not a flag
  *
  * Transparency used to be one boolean, `ImageDelivery.cutout`, which meant two different things at
- * once: *the user wants alpha* and *run a second priced stage*. On KIE those are the same fact —
- * **no** KIE image model emits an alpha channel, so alpha always costs a
- * `recraft/remove-background` pass (fal's is `fal-ai/bria/background/remove`). A gateway whose model
- * produces real alpha in ONE call would pull them apart — which is why the table exists at all.
+ * once: *the user wants alpha* and *run a second priced stage*. On fal those are the same fact — no
+ * fal model it uses emits alpha, so alpha costs a `fal-ai/bria/background/remove` pass. On KIE they
+ * came apart on 2026-12-15: Nano Banana 3 and Seedream 5.5 produce real alpha in ONE call, so a
+ * transparent KIE request renders natively and never reaches `recraft/remove-background`.
  *
  * So the capability is per MODEL, not per provider and certainly not per file format — and it has to
  * be data, because the one thing that must never happen is a transparent request quietly rendering
@@ -33,6 +33,13 @@
  * that cannot happen. So it lives under `app/lib/media/`, beside `output-format.ts`, importing
  * nothing from `~/lib/.server/**`.
  */
+import {
+  bakedMediaCatalogue,
+  catalogueModels,
+  cutoutModelFor as catalogueCutout,
+  findCatalogueModel,
+  type MediaCatalogue,
+} from './media-catalogue';
 import type { ImageOutputFormat } from './output-format';
 
 /** The gateways that serve renders. Mirrors `MEDIA_PROVIDERS`; asserted equal in the specs. */
@@ -65,72 +72,95 @@ export interface ImageModelCapability {
  * `background: 'transparent'` the model will ignore or reject. Getting this wrong optimistically
  * ships an opaque image against a paid-for transparent request; getting it wrong pessimistically
  * costs a second stage. The asymmetry decides the default.
+ *
+ * The capability lives in the CATALOGUE (`capabilities.nativeAlpha` on each media row, FR9), and the
+ * catalogue's ORDER is the preference: KIE's baked list puts Nano Banana 3 before Seedream 5.5, so a
+ * transparent request on any other KIE model is re-pointed to Nano Banana 3 and priced from its row.
+ * Every other KIE model (Nano Banana 2 / Pro / 2 Lite, Flux, Seedream 5 Pro) is flat RGB — alpha pinned
+ * at 255, see `output-format.ts`. fal's baked list declares none: fal does sell a native-alpha model
+ * (`ideogram/v3/generate-transparent`), left out on purpose, so transparency there keeps the user's
+ * model and runs the two-stage cut-out through `fal-ai/bria/background/remove`.
+ *
+ * Every function below takes the gateway's resolved catalogue and defaults to its BAKED one, so the
+ * browser (which has no price list) and the server (which passes the active one) ask one question.
  */
-const CAPABILITIES: Record<ImageProviderName, Record<string, ImageModelCapability>> = {
-  /*
-   * KIE: NOTHING has native alpha. Nano Banana (the whole line, Pro and 2 included), Flux and
-   * Seedream are all flat RGB, and KIE exposes no transparency parameter to ask for one. This empty
-   * record is a MEASUREMENT, not a stub — see `output-format.ts`'s header for the raw numbers.
-   */
-  KIE: {},
-
-  /*
-   * fal: nothing native is USED. fal does sell a native-alpha model (`ideogram/v3/generate-transparent`)
-   * and it is left out on purpose (plan, "Left out on purpose"): transparency here keeps the user's
-   * chosen model and runs the same two-stage cut-out as KIE, through `fal-ai/bria/background/remove`.
-   */
-  FAL: {},
-};
+function catalogueOrBaked(provider: ImageProviderName, catalogue?: MediaCatalogue): MediaCatalogue {
+  return catalogue ?? bakedMediaCatalogue(provider);
+}
 
 /**
  * The model this gateway uses when a request needs real alpha in one call — or `null` when it has
- * none and transparency must be realized some other way (KIE's cut-out pass).
+ * none and transparency must be realized some other way (a cut-out pass).
  *
- * Deterministic: the FIRST capable model in declaration order, so the substitution a user sees is
- * stable rather than dependent on object iteration luck.
+ * Deterministic: the FIRST visible native-alpha model in catalogue (list) order, so the substitution a
+ * user sees is stable — and a model the catalogue hides (unpriced, untested, retired) is never chosen.
+ *
+ * `isPriced`, when given, also skips a capable model a price list cannot bill — so a list promoted
+ * before that model existed falls through to the cut-out instead of re-pointing to an unpriceable id.
+ * @param provider - The gateway.
+ * @param preferred - The requested model; it wins when it is itself native-alpha and priced.
+ * @param isPriced - Whether a price list bills a model (default: every model is billable).
+ * @param catalogue - The gateway's resolved catalogue (default: its baked one).
+ * @returns The native-alpha model id, or `null`.
  */
-export function nativeAlphaModelFor(provider: ImageProviderName, preferred?: string): string | null {
-  const table = CAPABILITIES[provider] ?? {};
+export function nativeAlphaModelFor(
+  provider: ImageProviderName,
+  preferred?: string,
+  isPriced: (model: string) => boolean = () => true,
+  catalogue?: MediaCatalogue,
+): string | null {
+  const capable = catalogueModels(catalogueOrBaked(provider, catalogue), 'image')
+    .filter((model) => model.capabilities.nativeAlpha === true && isPriced(model.id))
+    .map((model) => model.id);
 
-  if (preferred && table[preferred]?.nativeAlpha) {
+  if (preferred && capable.includes(preferred)) {
     return preferred;
   }
 
-  return Object.keys(table).find((id) => table[id].nativeAlpha) ?? null;
-}
-
-export function imageModelCapability(provider: ImageProviderName, model: string): ImageModelCapability | undefined {
-  return CAPABILITIES[provider]?.[model];
-}
-
-/** Does this gateway have ANY way to deliver alpha? Drives whether the panel offers the control. */
-export function supportsTransparency(provider: ImageProviderName): boolean {
-  return hasCutoutPass(provider) || nativeAlphaModelFor(provider) !== null;
+  return capable[0] ?? null;
 }
 
 /**
- * The cut-out model per gateway — stage 2 of a transparent image — or `null` where there is none.
- *
- * 🔴 ONE RECORD, READ BY EVERY QUESTION ABOUT THE CUT-OUT: whether the gateway has one
- * (`hasCutoutPass`), whether the panel offers transparency (`supportsTransparency`), what the quote
- * prices and what the poll path creates (`service.ts`). It replaced a `provider === 'KIE'` check and a
- * single `CUTOUT_MODEL` constant, which were two writers of one fact that agreed only while KIE was
- * the only gateway with a cut-out — on fal they would have priced Recraft (a model fal does not sell)
- * and refused every transparent render, or worse, chained a KIE model id onto a fal task.
+ * What one image model can do, from the catalogue — `undefined` for a model the catalogue does not show
+ * as an image model (the safe direction: no native alpha).
+ * @param provider - The gateway.
+ * @param model - The model id.
+ * @param catalogue - The gateway's resolved catalogue (default: its baked one).
+ * @returns The capability, or `undefined`.
  */
-export const CUTOUT_MODEL_BY_PROVIDER: Record<ImageProviderName, string | null> = {
-  KIE: 'recraft/remove-background',
-  FAL: 'fal-ai/bria/background/remove',
-};
+export function imageModelCapability(
+  provider: ImageProviderName,
+  model: string,
+  catalogue?: MediaCatalogue,
+): ImageModelCapability | undefined {
+  const entry = findCatalogueModel(catalogueOrBaked(provider, catalogue), model);
 
-/** The cut-out model for a gateway, or `null` when it has none. */
-export function cutoutModelFor(provider: ImageProviderName): string | null {
-  return CUTOUT_MODEL_BY_PROVIDER[provider] ?? null;
+  return entry?.role === 'image' && entry.capabilities.nativeAlpha === true ? { nativeAlpha: true } : undefined;
 }
 
-/** Every gateway's cut-out id — none of them is a model anyone generates WITH. */
-export function allCutoutModels(): string[] {
-  return Object.values(CUTOUT_MODEL_BY_PROVIDER).filter((id): id is string => Boolean(id));
+/**
+ * Does this gateway have ANY way to deliver alpha? Drives whether the panel offers the control.
+ * @param provider - The gateway.
+ * @param catalogue - The gateway's resolved catalogue (default: its baked one).
+ * @returns True when a native-alpha model or a cut-out pass is available.
+ */
+export function supportsTransparency(provider: ImageProviderName, catalogue?: MediaCatalogue): boolean {
+  return hasCutoutPass(provider, catalogue) || nativeAlphaModelFor(provider, undefined, undefined, catalogue) !== null;
+}
+
+/**
+ * The cut-out model for a gateway — the catalogue's `cutout` role — or `null` when it has none.
+ *
+ * 🔴 ONE SOURCE, READ BY EVERY QUESTION ABOUT THE CUT-OUT: whether the gateway has one
+ * (`hasCutoutPass`), whether the panel offers transparency (`supportsTransparency`), what the quote
+ * prices and what the poll path creates (`service.ts`). It replaced a `provider === 'KIE'` check and a
+ * single `CUTOUT_MODEL` constant, which on fal would have priced Recraft (a model fal does not sell).
+ * @param provider - The gateway.
+ * @param catalogue - The gateway's resolved catalogue (default: its baked one).
+ * @returns The cut-out model id, or `null`.
+ */
+export function cutoutModelFor(provider: ImageProviderName, catalogue?: MediaCatalogue): string | null {
+  return catalogueCutout(catalogueOrBaked(provider, catalogue))?.id ?? null;
 }
 
 /**
@@ -147,8 +177,8 @@ export function allCutoutModels(): string[] {
  * before the debit, `media.spec.ts`), so the panel can over-offer by exactly that one configuration.
  * Deliberate: the alternative is shipping the price list to the browser to render a dropdown.
  */
-export function hasCutoutPass(provider: ImageProviderName): boolean {
-  return cutoutModelFor(provider) !== null;
+export function hasCutoutPass(provider: ImageProviderName, catalogue?: MediaCatalogue): boolean {
+  return cutoutModelFor(provider, catalogue) !== null;
 }
 
 /**
@@ -213,6 +243,12 @@ export interface RealizeInput {
 
   /** Does this gateway have a priced cut-out stage available? (`cutoutModelFor`.) */
   cutoutAvailable: boolean;
+
+  /** Does the active price list price this model? Omitted = every native-alpha model is billable. */
+  isPriced?: (model: string) => boolean;
+
+  /** The gateway's resolved catalogue the native-alpha model is chosen from (default: its baked one). */
+  catalogue?: MediaCatalogue;
 }
 
 /**
@@ -233,7 +269,7 @@ export function realizeImageDelivery(input: RealizeInput): ImageDelivery | Image
     };
   }
 
-  const native = nativeAlphaModelFor(input.provider, input.model);
+  const native = nativeAlphaModelFor(input.provider, input.model, input.isPriced, input.catalogue);
 
   if (native) {
     return {

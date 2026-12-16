@@ -33,7 +33,7 @@
  * happily; it sits in the tail anyway because it is small and because a note that changes when the
  * project changes has no business sitting in front of a 110k-token file-context entry.
  */
-import { platformOfEntry, platformOrDefault } from '~/lib/registry/platforms';
+import { isFramePlatform, platformOfEntry, platformOrDefault, type FramePlatformId } from '~/lib/registry/platforms';
 import type { GamePlatformId, GameRegistryEntry } from '~/types/game-registry';
 
 export interface StarterGameType {
@@ -48,7 +48,7 @@ export interface StarterGameType {
 
   /**
    * The game platform the entry belongs to (game-platform-pill T6). Absent reads as BabylonJS, whose
-   * note is unchanged; ThreeJS copies from its own class library, and Unreal Engine / Unity Engine copy no class.
+   * note is unchanged; ThreeJS and Phaser copy from their own class library, and Generic Engine / Unreal Engine / Unity Engine copy no class.
    */
   platform?: GamePlatformId;
 }
@@ -69,21 +69,40 @@ export function starterGameTypeFrom(entry: GameRegistryEntry | null | undefined)
   };
 }
 
+/** Where an engine platform's game comes from: the engine build an external server hosts. */
+const ENGINE_BUILD_SOURCE =
+  'there is none to write. The game is the engine build the /play frame loads through VITE_SCENE_BASE_URL ' +
+  '(.env), with its scenes listed in `src/config/scenes.ts` (VITE_SCENE_LIST).';
+
 /**
- * The note for an Unreal Engine or Unity Engine starter, which copies no game class: the game is the engine
- * build the frame loads, so there is no class name to read or navigate to.
+ * Where each frame platform's game comes from, as the starter note says it. A Generic Engine game is the project's own page in
+ * `game/`, so its note must never steer the agent into setting `VITE_SCENE_BASE_URL` for it.
+ */
+const FRAME_GAME_SOURCE: Record<FramePlatformId, string> = {
+  generic:
+    "the game itself is written in the project's own game page, `game/index.html` + `game/main.ts` — served " +
+    'same-origin by the dev server and built by `npm run build` — which the default scene in ' +
+    '`src/config/scenes.ts` already opens. VITE_SCENE_BASE_URL (with VITE_SCENE_LIST) only points the frame at an ' +
+    'externally served game instead; leave it unset for the game in `game/`.',
+  unreal: ENGINE_BUILD_SOURCE,
+  unity: ENGINE_BUILD_SOURCE,
+};
+
+/**
+ * The note for a Generic Engine, Unreal Engine or Unity Engine starter, which copies no game class: the game is the game
+ * page in `game/` or the engine build the frame loads, so there is no class name to read or navigate to.
  * @param starter - The starter game type.
- * @param label - The platform's display name.
+ * @param platformId - The frame platform the starter belongs to.
  * @returns The note.
  */
-function frameStarterNote(starter: StarterGameType, label: string): string {
+function frameStarterNote(starter: StarterGameType, platformId: FramePlatformId): string {
+  const label = platformOrDefault(platformId).label;
+
   return [
     `# This project's starter game type: ${starter.title}`,
     '',
-    `This is a ${label} project: no game class was copied at creation, and there is none to write. The game ` +
-      'is the engine build the /play frame loads through VITE_SCENE_BASE_URL (.env), with its scenes listed ' +
-      'in `src/config/scenes.ts` (VITE_SCENE_LIST). Play a listed scene through the play contract — no ' +
-      '`gameMode` is needed:',
+    `This is a ${label} project: no game class was copied at creation, and ${FRAME_GAME_SOURCE[platformId]} ` +
+      'Play a listed scene through the play contract — no `gameMode` is needed:',
     '',
     '```ts',
     "navigate('/play', { sceneUrl: sceneUrlOf(scene) });",
@@ -118,6 +137,19 @@ function scaffoldSentence(starter: StarterGameType): string {
     );
   }
 
+  if (starter.platform === 'phaser') {
+    return (
+      `Its game mode was scaffolded for you at creation from \`src/phaser/classes/${starter.sourceClass}\` — ` +
+      'copied into `src/scripts/`, renamed, and registered by an import in `src/phaser/system/phaser.tsx` ' +
+      '(its `SceneManager.RegisterClass` call runs on import). It is already on disk and already registered. ' +
+      'It is a `SceneController` from `@phaser-toolkit/next` (not a `Phaser.Scene`; the toolkit runs it in its ' +
+      '`ToolkitScene`): load art and sounds in `loadAssets(load)`, build the scene in `createScene`, per-frame work in ' +
+      'the `update` of a `ScriptComponent` (as its `PlayerMover` does). Read that file for its REAL registered ' +
+      'name and navigate to that name; never invent one, and never point the play contract at the library class ' +
+      'it was copied from (`src/phaser/classes/**` is read-only).'
+    );
+  }
+
   return (
     `Its GameMode was scaffolded for you at creation from \`${starter.sourceClass}\` — copied into ` +
     '`src/scripts/`, renamed, and registered in `globals.ts`. It is already on disk and already ' +
@@ -140,8 +172,8 @@ export function starterGameTypeNote(starter: StarterGameType | null | undefined)
     return null;
   }
 
-  if (starter.platform === 'unreal' || starter.platform === 'unity') {
-    return frameStarterNote(starter, platformOrDefault(starter.platform).label);
+  if (starter.platform && isFramePlatform(starter.platform)) {
+    return frameStarterNote(starter, starter.platform);
   }
 
   const lines = [`# This project's starter game type: ${starter.title}`, '', scaffoldSentence(starter), ''];

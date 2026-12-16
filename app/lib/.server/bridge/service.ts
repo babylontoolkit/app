@@ -554,11 +554,21 @@ function forPlatform(op: BridgeOperation, game: BridgeGame | undefined): BridgeO
 function wrongCompanionRefusal(op: BridgeOperation, game: BridgeGame | undefined): string | null {
   const engine = engineMadeKnown(op);
 
-  if (!game || !engine || engine === COMPANION_ENGINE_BY_PLATFORM[game.platform]) {
+  if (!game || !engine) {
     return null;
   }
 
-  return `The Desktop Client Bridge refused this: this is a game on ${platformLabel(game.platform)}, whose companion is ${projectOfEngine(COMPANION_ENGINE_BY_PLATFORM[game.platform])}, so ${projectOfEngine(engine)} cannot become it. Leave companion out to work in that project. Nothing ran.`;
+  const platformEngine = COMPANION_ENGINE_BY_PLATFORM[game.platform];
+
+  if (engine === platformEngine) {
+    return null;
+  }
+
+  const whoseCompanion = platformEngine
+    ? `whose companion is ${projectOfEngine(platformEngine)}`
+    : 'which has no companion project';
+
+  return `The Desktop Client Bridge refused this: this is a game on ${platformLabel(game.platform)}, ${whoseCompanion}, so ${projectOfEngine(engine)} cannot become it. Leave companion out to work in that project. Nothing ran.`;
 }
 
 /** What a job may mean for the game's companion, decided before it is sent. */

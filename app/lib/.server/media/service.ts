@@ -20,12 +20,24 @@ import { createScopedLogger } from '~/utils/logger';
 import { env } from '~/lib/.server/env';
 import { configuredAppUrl } from '~/lib/.server/platform-urls';
 import {
-  isGoogleVideoModel,
+  KLING_3_DEFAULT_MODE,
+  KLING_4_DEFAULT_RESOLUTION,
   soundEffectSeconds,
-  soundKindForModel,
+  soundKindForRole,
   soundModelsFor,
   type SoundKind,
 } from '~/lib/media/provider-defaults';
+import {
+  bakedMediaCatalogue,
+  checkMediaRequest,
+  cutoutModelFor as catalogueCutoutModelFor,
+  findCatalogueModel,
+  type CatalogueModel,
+  type MediaCatalogue,
+} from '~/lib/media/media-catalogue';
+import type { MediaOptionValue } from '~/lib/media/media-catalogue-types';
+import type { WireFamilyId } from '~/lib/media/wire-families';
+import { activeMediaCatalogue, loadActiveMediaCatalogue } from './active-catalogue';
 import { dispatchMediaCreate } from './dispatch';
 import { classifyCreateFailure, MediaCreateError } from './create-failure';
 import { MEDIA_UNCONFIRMED_REASON } from './unconfirmed';
@@ -35,7 +47,7 @@ import { ALERT_SIGNALS } from '~/lib/.server/monitoring/events';
 import { getLedger } from '~/lib/.server/billing/ledger';
 import { getGenerationStore } from '~/lib/.server/billing/generations';
 import { getBillingConfig, creditsForRawCost } from '~/lib/.server/billing/rates';
-import { activeMarketPrices, ensureMarketPrices } from '~/lib/.server/billing/market-price-store';
+import { activeMarketPrices } from '~/lib/.server/billing/market-price-store';
 import { lookupMediaPrice, findMediaModel, type MarketPriceList } from '~/lib/.server/billing/market-prices';
 import type { ObjectStore } from '~/lib/.server/storage';
 import {
@@ -56,21 +68,9 @@ import {
   type MediaTaskStatus,
 } from './store';
 import { clearUserWords, holdsUserWords, pricedOptions, slugOf, withoutUserWords } from './user-words';
-import { cutoutRenderPrompt, resolveImageIntent } from '~/lib/media/output-format';
-import {
-  allCutoutModels,
-  cutoutModelFor,
-  isRefusal,
-  realizeImageDelivery,
-  type ImageDelivery,
-} from '~/lib/media/image-capabilities';
-import {
-  defaultFalVideoSeconds,
-  falRouteFor,
-  falRouteRefusal,
-  falWireDuration,
-  SEEDREAM_IMAGE_SIZES,
-} from '~/lib/media/fal-routes';
+import { cutoutRenderPrompt, resolveImageIntent, type ImageOutputFormat } from '~/lib/media/output-format';
+import { cutoutModelFor, isRefusal, realizeImageDelivery, type ImageDelivery } from '~/lib/media/image-capabilities';
+import { falDurationRefusal, falVideoFamilyFor, falWireDuration, SEEDREAM_IMAGE_SIZES } from '~/lib/media/fal-routes';
 
 const logger = createScopedLogger('media-service');
 
@@ -80,36 +80,61 @@ const logger = createScopedLogger('media-service');
  * mistake and is refused below BEFORE the debit rather than after a wasted render.
  *
  * Per gateway since fal joined (T4): KIE's `recraft/remove-background`, fal's
- * `fal-ai/bria/background/remove`. The table is `CUTOUT_MODEL_BY_PROVIDER`
- * (`image-capabilities.ts`) — the panel reads the same one.
+ * `fal-ai/bria/background/remove` — the catalogue's `cutout` role (`image-capabilities.ts`), which the
+ * panel reads too.
  */
 export { cutoutModelFor };
 
 /**
- * How stage 2 is CREATED on each gateway, given stage 1's result URL — or `null` where there is no
- * cut-out. A record, so a new gateway must answer here or fail to compile.
+ * The stage-2 create input for a gateway, or `null` when it has no cut-out pass.
  *
- * 🔴 KIE's entry is byte-identical to what the poll path hardcoded before T4 (`{ image }` on `jobs`);
- * fal's input field is `image_url` on its one queue route.
+ * The cut-out model is the active catalogue's, else the baked one's — a task already PAID for as
+ * transparent must still get its second stage when an operator later promotes a list without it (an
+ * in-flight task settles exactly as before). Its body comes from its wire family (`BODY_BUILDERS`):
+ * KIE's Recraft takes `{ image }` on `jobs` (byte-identical to the pre-T4 poll path), fal's Bria takes
+ * `image_url` on its queue route.
+ * @param provider - The gateway the task runs on.
+ * @param renderUrl - Stage 1's result URL.
+ * @param catalogue - The catalogue to take the cut-out model from (default: the gateway's active one).
+ * @returns The endpoint, model and body of stage 2, or `null` when the gateway has no cut-out.
  */
-const CUTOUT_TASK_BY_PROVIDER: Record<
-  MediaProviderName,
-  ((renderUrl: string) => { endpoint: MediaEndpoint; payload: Record<string, unknown> }) | null
-> = {
-  KIE: (renderUrl) => ({ endpoint: 'jobs', payload: { image: renderUrl } }),
-  FAL: (renderUrl) => ({ endpoint: 'fal-queue', payload: { image_url: renderUrl } }),
-};
-
-/** The stage-2 create input for a gateway, or `null` when it has no cut-out pass. */
 export function cutoutTaskFor(
   provider: MediaProviderName,
   renderUrl: string,
+  catalogue: MediaCatalogue = activeMediaCatalogue(provider),
 ): { endpoint: MediaEndpoint; model: string; payload: Record<string, unknown> } | null {
-  const model = cutoutModelFor(provider);
-  const build = CUTOUT_TASK_BY_PROVIDER[provider];
+  const cutout = gatewayCutoutModel(provider, catalogue);
 
-  return model && build ? { model, ...build(renderUrl) } : null;
+  if (!cutout) {
+    return null;
+  }
+
+  const payload = CUTOUT_BODY_BUILDERS[cutout.family]?.(renderUrl);
+
+  return payload ? { model: cutout.id, endpoint: cutout.endpoint, payload } : null;
 }
+
+/**
+ * The cut-out model stage 2 of a transparent task runs on: the catalogue's, else the gateway's baked one.
+ * @param provider - The gateway the task runs on.
+ * @param catalogue - The catalogue to ask first (default: the gateway's active one).
+ * @returns The cut-out entry, or `null` when the gateway has none at all.
+ */
+function gatewayCutoutModel(
+  provider: MediaProviderName,
+  catalogue: MediaCatalogue = activeMediaCatalogue(provider),
+): CatalogueModel | null {
+  return catalogueCutoutModelFor(catalogue) ?? catalogueCutoutModelFor(bakedMediaCatalogue(provider));
+}
+
+/**
+ * Stage 2's body per cut-out wire family. Only the cut-out families answer; a cut-out row naming any
+ * other family is a catalogue the validator already refuses, and it gets no stage 2.
+ */
+const CUTOUT_BODY_BUILDERS: Readonly<Partial<Record<WireFamilyId, (renderUrl: string) => Record<string, unknown>>>> = {
+  'kie-cutout-recraft': (renderUrl) => ({ image: renderUrl }),
+  'fal-cutout': (renderUrl) => ({ image_url: renderUrl }),
+};
 
 /**
  * Recraft's input limits (their docs): ≤5MB, ≤16MP, ≤4096px on a side, ≥256px.
@@ -273,14 +298,28 @@ export interface MediaQuote {
  * quoted here and debited together, because the user asked for one asset and a half-delivered
  * transparent image (an opaque render, cut-out skipped) is the silent failure this whole pipeline
  * exists to remove.
+ *
+ * 🔴 EVERY REFUSAL HERE IS BEFORE THE DEBIT. `startMediaTask` calls this before it writes the generations
+ * row or touches the ledger, so a throw from anywhere in this function costs the user nothing.
+ * @param request - The request to price.
+ * @param mediaProvider - The gateway whose list prices it (required, see below).
+ * @param context - The request's load context (billing config, callback URL).
+ * @param catalogue - The gateway's resolved catalogue. Defaults to the active one as last loaded
+ *   (`activeMediaCatalogue`); a doorway that can await should pass `loadActiveMediaCatalogue`'s result so
+ *   a model whose test render passed in the last minute is seen.
+ * @param list - The price list to quote from. Defaults to the gateway's ACTIVE list; only the admin test
+ *   render (`test-render.ts`) passes a DRAFT, so an unpromoted row is priced through this same door.
+ * @returns The quote.
+ * @throws {MediaRefusedError} When the model or its options cannot run, or cannot be priced.
  */
 export function quoteMediaRequest(
   request: MediaRequest,
   mediaProvider: MediaProviderName,
   context?: unknown,
-): MediaQuote {
+  catalogue: MediaCatalogue = activeMediaCatalogue(mediaProvider),
+
   /*
-   * 🔴 THE MEDIA PROVIDER'S OWN LIST, AND THE PARAMETER IS REQUIRED AND SECOND ON PURPOSE.
+   * 🔴 THE MEDIA PROVIDER'S OWN LIST, AND THE PROVIDER PARAMETER IS REQUIRED AND SECOND ON PURPOSE.
    *
    * Prices are per gateway. A default here — 'KIE', or worse "whichever list was loaded last" —
    * would price a fal render off KIE's rows the day a caller forgot to pass it: the wrong number
@@ -288,23 +327,30 @@ export function quoteMediaRequest(
    * the optional `context` makes every call site state it, so the compiler enumerates the work
    * instead of a reviewer having to.
    */
-  const list = activeMarketPrices(mediaProvider);
+  list: MarketPriceList = activeMarketPrices(mediaProvider),
+): MediaQuote {
+  /*
+   * 🔴 THE CATALOGUE DECIDES FIRST (FR7, FR11) — before the price list is even consulted. A retired id
+   * is refused with the catalogue's message (an operator-promoted list written before kie retired Veo 3
+   * still PRICES it); a hidden model (untested, no catalogue fields, unknown family) is refused rather
+   * than sent a guessed body (§8f.2); and an option outside what the model offers is refused on BOTH
+   * gateways. Only new work comes through here: a record already in flight polls, delivers or refunds.
+   */
+  const entry = requireCatalogueEntry(catalogue, request);
 
-  if (allCutoutModels().includes(request.model.trim())) {
+  if (entry.role === 'cutout') {
     throw new MediaRefusedError(
       `"${request.model.trim()}" is the automatic cut-out pass, not a model you generate with — it takes an ` +
         'image, not a prompt. Ask for transparency instead (transparent: true) and it runs by itself.',
     );
   }
 
-  const config = getBillingConfig(context);
-
   /*
    * 🔴 KIND FIRST, and from the REQUESTED model.
    *
-   * Everything below this point is image machinery — the alpha intent, the model substitution, the
-   * cut-out chain — and running any of it against a video request would let a prompt that happens to
-   * say "logo" resolve a video to an image model. `findMediaModel` is a pure lookup and takes no
+   * Everything below the image branch is image machinery — the alpha intent, the model substitution,
+   * the cut-out chain — and running any of it against a video request would let a prompt that happens
+   * to say "logo" resolve a video to an image model. `findMediaModel` is a pure lookup and takes no
    * position on options, so it can answer "what kind of thing is this" before anything is priced.
    */
   const requested = findMediaModel(list, request.model);
@@ -313,6 +359,8 @@ export function quoteMediaRequest(
     throw new MediaRefusedError(unpricedMessage(list, request));
   }
 
+  const pricing: QuotePricing = { list, catalogue, entry, mediaProvider, config: getBillingConfig(context) };
+
   /*
    * 🔴 AUDIO BEFORE THE VIDEO FALLTHROUGH. That branch is `kind !== 'image'`, so a sound row reaching
    * it would be priced correctly and then labelled `kind: 'video'` — an `.mp4` destination path for
@@ -320,106 +368,168 @@ export function quoteMediaRequest(
    * `video/mp4`. Billed right, delivered wrong, nothing thrown.
    */
   if (requested.pricing.kind === 'audio') {
-    // A sound row this gateway has no request shape for (an operator-added fal row) — refused before any debit.
-    refuseUnroutable(mediaProvider, requested.id);
-
-    const soundKind = soundKindForModel(requested.id) ?? 'sound_effect';
-    const options = { ...request.options };
-
-    if (soundKind === 'music' && MUSIC_NEEDS_CALLBACK[mediaProvider]) {
-      const callbackUrl = resolveMediaCallbackUrl(context);
-
-      if (!callbackUrl) {
-        throw new MediaRefusedError(
-          "Music generation needs a PUBLICLY REACHABLE callback URL — KIE's Suno music API rejects a " +
-            'request without one, even though we poll for the result. Set MEDIA_CALLBACK_URL (or ' +
-            'APP_URL) to an address KIE can reach from the internet; localhost and private addresses ' +
-            'are refused here rather than charged for. Sound effects and speech need no callback.',
-        );
-      }
-
-      options.callbackUrl = callbackUrl;
-    }
-
-    /*
-     * 🔴 ONE RESOLVER FOR THE LENGTH (`soundEffectSeconds`). fal prices effects PER SECOND, and a request
-     * with no length cannot be priced — so the gateway's default is applied HERE, and the payload and the
-     * record take it from the quote. KIE's effects have no length control and pass through unchanged.
-     */
-    const durationSeconds =
-      soundKind === 'sound_effect'
-        ? soundEffectSeconds(mediaProvider, request.durationSeconds)
-        : request.durationSeconds;
-    const soundRequest = { ...request, durationSeconds };
-
-    const price = lookupMediaPrice(list, {
-      model: request.model,
-      options: lookupOptions(soundRequest),
-      durationSeconds,
-
-      // Speech is billed per 1,000 characters of what it will SPEAK, which is the prompt verbatim.
-      textChars: request.prompt?.length ?? 0,
-    });
-
-    if (!price) {
-      throw new MediaRefusedError(unpricedMessage(list, soundRequest));
-    }
-
-    return {
-      model: price.model,
-      kind: 'audio',
-      usd: price.usd,
-      credits: creditsForRawCost(price.usd, config),
-      options,
-      ...(durationSeconds !== undefined ? { durationSeconds } : {}),
-    };
+    return quoteSound(request, pricing, context);
   }
 
   if (requested.pricing.kind !== 'image') {
-    /*
-     * Normalised per gateway like the image options below — fal prices Kling and Veo on
-     * `generate_audio` where KIE prices on `sound`. KIE passes through UNCHANGED.
-     */
-    const options = providerVideoOptions(requested.id, request, mediaProvider);
-    const videoRequest = { ...request, options };
-    const videoPrice = lookupMediaPrice(list, {
-      model: request.model,
-      options: lookupOptions(videoRequest),
-      durationSeconds: request.durationSeconds,
-    });
+    return quoteVideo(request, pricing);
+  }
 
-    if (!videoPrice) {
-      throw new MediaRefusedError(unpricedMessage(list, videoRequest));
+  return quoteImage(request, pricing);
+}
+
+/** What every branch of the quote prices against. */
+interface QuotePricing {
+  /** The gateway's active price list. */
+  list: MarketPriceList;
+
+  /** The gateway's resolved catalogue. */
+  catalogue: MediaCatalogue;
+
+  /** The catalogue entry of the requested model. */
+  entry: CatalogueModel;
+
+  /** The gateway. */
+  mediaProvider: MediaProviderName;
+
+  /** The billing configuration credits are derived with. */
+  config: ReturnType<typeof getBillingConfig>;
+}
+
+/**
+ * The catalogue entry a request names, or a refusal before any debit: unknown, hidden, retired, or an
+ * option the model does not offer (`checkMediaRequest`, whose message names the offered values).
+ * @param catalogue - The gateway's resolved catalogue.
+ * @param request - The request.
+ * @returns The visible entry.
+ * @throws {MediaRefusedError} When the catalogue refuses the request.
+ */
+function requireCatalogueEntry(catalogue: MediaCatalogue, request: MediaRequest): CatalogueModel {
+  const refusal = checkMediaRequest(catalogue, request.model, request.options, request.durationSeconds);
+
+  if (refusal) {
+    throw new MediaRefusedError(refusal);
+  }
+
+  const entry = findCatalogueModel(catalogue, request.model);
+
+  if (!entry) {
+    // `checkMediaRequest` refuses every id it cannot find, so this is a programming error.
+    throw new MediaRefusedError(`"${request.model.trim()}" is not in the ${catalogue.provider} media catalogue.`);
+  }
+
+  return entry;
+}
+
+/** A sound request's quote — effects, music and speech. */
+function quoteSound(request: MediaRequest, pricing: QuotePricing, context: unknown): MediaQuote {
+  const { list, entry, mediaProvider, config } = pricing;
+  const soundKind = soundKindForRole(entry.role) ?? 'sound_effect';
+  const options = { ...request.options };
+
+  if (soundKind === 'music' && MUSIC_NEEDS_CALLBACK[mediaProvider]) {
+    const callbackUrl = resolveMediaCallbackUrl(context);
+
+    if (!callbackUrl) {
+      throw new MediaRefusedError(
+        "Music generation needs a PUBLICLY REACHABLE callback URL — KIE's Suno music API rejects a " +
+          'request without one, even though we poll for the result. Set MEDIA_CALLBACK_URL (or ' +
+          'APP_URL) to an address KIE can reach from the internet; localhost and private addresses ' +
+          'are refused here rather than charged for. Sound effects and speech need no callback.',
+      );
     }
 
-    refuseUnroutable(mediaProvider, videoPrice.model, request.durationSeconds);
-
-    return {
-      model: videoPrice.model,
-      kind: 'video',
-      usd: videoPrice.usd,
-      credits: creditsForRawCost(videoPrice.usd, config),
-      options,
-    };
+    options.callbackUrl = callbackUrl;
   }
 
   /*
-   * 🔴 THE REALIZATION IS DECIDED BEFORE THE PRICE, because on some gateways it CHANGES the model.
-   *
-   * The intent ("must this sit over other content?") is provider-independent; how it is served is not.
-   * On KIE and fal nothing emits alpha, so transparency is a second priced stage on the requested
-   * model. A gateway whose alpha lived in a DIFFERENT model would have a transparent request RESOLVE to
-   * that model — and it would have to be priced as that model. Pricing the requested model and then calling a
+   * 🔴 ONE RESOLVER FOR THE LENGTH: the request's, else the catalogue default. fal prices effects PER
+   * SECOND, and a request with no length cannot be priced — so the default is applied HERE, and the
+   * payload and the record take it from the quote. KIE's effects have no length control (no default)
+   * and pass through unchanged.
+   */
+  const durationSeconds =
+    soundKind === 'sound_effect'
+      ? (request.durationSeconds ?? numberDefault(entry, 'durationSeconds'))
+      : request.durationSeconds;
+  const soundRequest = { ...request, durationSeconds };
+
+  const price = lookupMediaPrice(list, {
+    model: request.model,
+    options: lookupOptions(soundRequest),
+    durationSeconds,
+
+    // Speech is billed per 1,000 characters of what it will SPEAK, which is the prompt verbatim.
+    textChars: request.prompt?.length ?? 0,
+  });
+
+  if (!price) {
+    throw new MediaRefusedError(unpricedMessage(list, soundRequest));
+  }
+
+  return {
+    model: price.model,
+    kind: 'audio',
+    usd: price.usd,
+    credits: creditsForRawCost(price.usd, config),
+    options,
+    ...(durationSeconds !== undefined ? { durationSeconds } : {}),
+  };
+}
+
+/** A video request's quote — general and Google video alike. */
+function quoteVideo(request: MediaRequest, pricing: QuotePricing): MediaQuote {
+  const { list, entry, config } = pricing;
+
+  /*
+   * Normalised per wire family like the image options — fal prices Kling and Veo on `generate_audio`
+   * where KIE prices on `sound`. KIE passes through UNCHANGED.
+   */
+  const options = videoPriceOptions(entry, request.options);
+  const videoRequest = { ...request, options };
+  const videoPrice = lookupMediaPrice(list, {
+    model: request.model,
+    options: lookupOptions(videoRequest),
+    durationSeconds: request.durationSeconds,
+  });
+
+  if (!videoPrice) {
+    throw new MediaRefusedError(unpricedMessage(list, videoRequest));
+  }
+
+  refuseUnsendableLength(entry, request.durationSeconds);
+
+  return {
+    model: videoPrice.model,
+    kind: 'video',
+    usd: videoPrice.usd,
+    credits: creditsForRawCost(videoPrice.usd, config),
+    options,
+  };
+}
+
+/** An image request's quote — opaque, natively transparent, or rendered and cut out (two stages). */
+function quoteImage(request: MediaRequest, pricing: QuotePricing): MediaQuote {
+  const { list, catalogue, mediaProvider, config } = pricing;
+
+  /*
+   * 🔴 THE REALIZATION IS DECIDED BEFORE THE PRICE, because it can CHANGE the model (FR9): a
+   * transparent request renders on the first native-alpha model the active catalogue shows, in list
+   * order; else on the requested model plus the gateway's priced cut-out pass; else it is refused.
+   * Whichever model runs is the model priced — pricing the requested model and then calling a
    * different one is the priced-but-not-listed mis-bill wearing media clothes.
    */
   const intent = resolveImageIntent(imageHints(request));
-  const cutoutModel = cutoutModelFor(mediaProvider);
+  const cutout = catalogueCutoutModelFor(catalogue);
+  const cutoutPrice = cutout ? lookupMediaPrice(list, { model: cutout.id, options: {} }) : null;
   const realized = realizeImageDelivery({
     provider: mediaProvider,
     model: request.model,
     wantsAlpha: intent.wantsAlpha,
     explicitFormat: intent.format,
-    cutoutAvailable: Boolean(cutoutModel && lookupMediaPrice(list, { model: cutoutModel, options: {} })),
+    cutoutAvailable: cutoutPrice !== null,
+    isPriced: (model) => findMediaModel(list, model) !== null,
+    catalogue,
   });
 
   /*
@@ -438,10 +548,8 @@ export function quoteMediaRequest(
     throw new MediaRefusedError(unpricedMessage(list, { ...request, model: realized.model, options }));
   }
 
-  refuseUnroutable(mediaProvider, price.model);
-
   const kind = 'image' as const;
-  const delivery: ImageDelivery = withFixedRenderFormat(mediaProvider, { ...realized, model: price.model });
+  const delivery = withFixedRenderFormat(catalogue, { ...realized, model: price.model });
 
   if (!delivery.cutout) {
     return {
@@ -458,18 +566,16 @@ export function quoteMediaRequest(
     throw new MediaRefusedError(CUTOUT_MAX_RESOLUTION_NOTE);
   }
 
-  const cutoutPrice = cutoutModel ? lookupMediaPrice(list, { model: cutoutModel, options: {} }) : null;
-
   /*
-   * Refuse, never silently degrade. Dropping the cut-out would deliver an OPAQUE image against a
-   * request for a transparent one — which is precisely the failure that shipped a logo with a
-   * checkerboard baked into it, and it would report success while doing so.
+   * Refuse, never silently degrade. Unreachable while `cutoutAvailable` is derived from this same
+   * price, and kept because dropping the cut-out would deliver an OPAQUE image against a request for a
+   * transparent one — the failure that shipped a logo with a checkerboard baked into it.
    */
-  if (!cutoutPrice) {
+  if (!cutout || !cutoutPrice) {
     throw new MediaRefusedError(
-      `Transparent images need the cut-out pass ("${cutoutModel}"), which is not in the active ` +
-        'Marketplace price list, so it cannot be billed. Add that row in Settings → Admin → ' +
-        'Marketplace prices, or generate this image opaque (transparent: false).',
+      'Transparent images need the cut-out pass, which is not in the active Marketplace price list, so it ' +
+        'cannot be billed. Add that row in Settings → Admin → Marketplace prices, or generate this image ' +
+        'opaque (transparent: false).',
     );
   }
 
@@ -540,47 +646,58 @@ function providerImageOptions(
   }
 }
 
+/** The request options a video row is priced on, folded into the record that also builds its body. */
+type VideoOptions = Record<string, string | number | boolean>;
+
 /**
- * The video twin of `providerImageOptions` — the one translation into the vocabulary a gateway's VIDEO
- * rows are priced on, folded into the record that prices the render AND builds its payload.
+ * The video twin of `providerImageOptions` — the one translation into the vocabulary a wire family's
+ * VIDEO rows are priced on, keyed by FAMILY so a new model of a known family gets it with no code.
+ * A family absent here (every KIE video family) passes its options through unchanged.
  *
- * KIE passes through unchanged (byte-identical to before T3). fal:
- *  - Kling and Veo price on `generate_audio` (both tools and the panel say `sound`) — and fal DEFAULTS
- *    it to TRUE on the wire, so it is always stated: an unstated value would render audio the user was
- *    not charged for;
- *  - Grok prices on `resolution` and has no audio switch; an unstated resolution is fal's own default,
- *    `720p`, so the row priced is the clip rendered.
+ *  - fal Kling and Veo price on `generate_audio` (the tools and the panel say `sound`) — and fal
+ *    DEFAULTS it to TRUE on the wire, so it is always stated, from the catalogue default when unset:
+ *    an unstated value would render audio the user was not charged for;
+ *  - fal Grok prices on `resolution` and has no audio switch; an unstated resolution takes the
+ *    catalogue default (`720p`, fal's own), so the row priced is the clip rendered.
  */
-function providerVideoOptions(
-  model: string,
-  request: MediaRequest,
-  mediaProvider: MediaProviderName,
-): Record<string, string | number | boolean> {
-  switch (mediaProvider) {
-    case 'KIE':
-      return request.options;
+const VIDEO_PRICE_OPTIONS: Readonly<
+  Partial<Record<WireFamilyId, (entry: CatalogueModel, options: VideoOptions) => VideoOptions>>
+> = {
+  'fal-video-kling': withStatedAudio,
+  'fal-video-veo': withStatedAudio,
+  'fal-video-grok': (entry, options) => ({
+    ...options,
+    resolution: str(options.resolution, stringDefault(entry, 'resolution', FAL_GROK_DEFAULT_RESOLUTION)),
+  }),
+};
 
-    case 'FAL': {
-      const o = request.options;
+/** fal Grok's own resolution when neither the request nor the catalogue names one. */
+const FAL_GROK_DEFAULT_RESOLUTION = '720p';
 
-      switch (falRouteFor(model)?.family) {
-        case 'video-kling':
-        case 'video-veo':
-          return { ...o, generate_audio: Boolean(o.generate_audio ?? o.sound ?? false) };
+/** fal's audio switch, always stated (see `VIDEO_PRICE_OPTIONS`). */
+function withStatedAudio(entry: CatalogueModel, options: VideoOptions): VideoOptions {
+  const audio = options.generate_audio ?? options.sound ?? entry.defaults.sound ?? false;
 
-        case 'video-grok':
-          return { ...o, resolution: str(o.resolution, '720p') };
+  return { ...options, generate_audio: Boolean(audio) };
+}
 
-        default:
-          return o;
-      }
-    }
+/** A video request's priced options for its wire family. */
+function videoPriceOptions(entry: CatalogueModel, options: VideoOptions): VideoOptions {
+  return VIDEO_PRICE_OPTIONS[entry.family]?.(entry, options) ?? options;
+}
 
-    default: {
-      const unreachable: never = mediaProvider;
-      throw new MediaRefusedError(`Unknown media provider: ${String(unreachable)}`, 503);
-    }
-  }
+/** A catalogue default as a string, or the fallback when the model sets none. */
+function stringDefault(entry: CatalogueModel, key: string, fallback: string): string {
+  const value: MediaOptionValue | undefined = entry.defaults[key];
+
+  return typeof value === 'string' && value ? value : fallback;
+}
+
+/** A catalogue default as a number, or `undefined` when the model sets none. */
+function numberDefault(entry: CatalogueModel, key: string): number | undefined {
+  const value: MediaOptionValue | undefined = entry.defaults[key];
+
+  return typeof value === 'number' ? value : undefined;
 }
 
 /**
@@ -596,18 +713,23 @@ const MUSIC_NEEDS_CALLBACK: Record<MediaProviderName, boolean> = {
 };
 
 /**
- * Refuse, BEFORE the debit, a priced model this gateway cannot actually submit. Only fal has a route
- * table (`fal-routes.ts`): a row an operator adds to fal's price list for a model the platform has no
- * request shape for — or a video length fal cannot render exactly — would otherwise be debited and then
- * refused at fal. KIE routes by model family and has no such table.
+ * Refuse, BEFORE the debit, a clip length the model's wire cannot express exactly. The catalogue's
+ * offers are checked first; this guards a promoted row whose offered length its family's wire still
+ * cannot send (fal's Veo takes `"4s"`/`"6s"`/`"8s"` only) — it would otherwise be debited and then
+ * refused at the gateway, or rounded to a length that was not billed.
+ * @param entry - The model's catalogue entry.
+ * @param durationSeconds - The requested length, or `undefined` for the catalogue default.
+ * @throws {MediaRefusedError} When the length cannot be sent.
  */
-const ROUTE_REFUSAL: Record<MediaProviderName, (model: string, durationSeconds?: number) => string | null> = {
-  KIE: () => null,
-  FAL: falRouteRefusal,
-};
+function refuseUnsendableLength(entry: CatalogueModel, durationSeconds?: number): void {
+  const videoFamily = falVideoFamilyFor(entry.family);
 
-function refuseUnroutable(mediaProvider: MediaProviderName, model: string, durationSeconds?: number): void {
-  const refusal = ROUTE_REFUSAL[mediaProvider](model, durationSeconds);
+  if (!videoFamily) {
+    return;
+  }
+
+  const seconds = durationSeconds ?? numberDefault(entry, 'durationSeconds');
+  const refusal = seconds === undefined ? null : falDurationRefusal(entry.id, videoFamily, seconds);
 
   if (refusal) {
     throw new MediaRefusedError(refusal);
@@ -617,15 +739,16 @@ function refuseUnroutable(mediaProvider: MediaProviderName, model: string, durat
 /**
  * A model that renders in ONE format (no `output_format` input — Seedream 4.5 on fal returns PNG) has
  * that format applied to the delivery decision, so the file is named for the bytes it will contain.
- * A cut-out still ends as PNG; only what stage 1 renders changes.
+ * A cut-out still ends as PNG; only what stage 1 renders changes. Keyed by wire family: the format is
+ * a property of the body, not of the id.
  */
-const FIXED_RENDER_FORMAT: Record<MediaProviderName, (model: string) => 'png' | null> = {
-  KIE: () => null,
-  FAL: (model) => falRouteFor(model)?.fixedFormat ?? null,
+const FIXED_RENDER_FORMAT: Readonly<Partial<Record<WireFamilyId, 'png'>>> = {
+  'fal-image-seedream': 'png',
 };
 
-function withFixedRenderFormat(mediaProvider: MediaProviderName, delivery: ImageDelivery): ImageDelivery {
-  const fixed = FIXED_RENDER_FORMAT[mediaProvider](delivery.model);
+function withFixedRenderFormat(catalogue: MediaCatalogue, delivery: ImageDelivery): ImageDelivery {
+  const family = findCatalogueModel(catalogue, delivery.model)?.family;
+  const fixed = family ? FIXED_RENDER_FORMAT[family] : undefined;
 
   return fixed ? { ...delivery, renderFormat: fixed, finalFormat: delivery.cutout ? 'png' : fixed } : delivery;
 }
@@ -685,13 +808,29 @@ export async function startMediaTask(input: StartMediaInput): Promise<StartedMed
    */
   const mediaProvider = input.provider.name;
 
-  await ensureMarketPrices(mediaProvider, input.context);
+  /*
+   * The catalogue is LOADED here (the price list and the admin test records, each behind its 60 s cache),
+   * so a model whose test render just passed is seen, and the quote and the body read one catalogue.
+   */
+  const catalogue = await loadActiveMediaCatalogue(mediaProvider, input.context);
 
   if (!input.prompt?.trim()) {
     throw new MediaRefusedError('A prompt is required to generate media.');
   }
 
-  const quote = quoteMediaRequest(input, mediaProvider, input.context);
+  /*
+   * 🔴 THE QUOTE IS THE LAST THING BEFORE THE MONEY MOVES. Every catalogue refusal (unknown, hidden,
+   * retired, an option not offered) and every price refusal is raised inside it — before the generations
+   * row below and before the ledger debit — so a refused request never costs a credit.
+   */
+  const quote = quoteMediaRequest(input, mediaProvider, input.context, catalogue);
+  const entry = findCatalogueModel(catalogue, quote.model);
+
+  if (!entry) {
+    // The quote resolved `quote.model` from this catalogue, so this is a programming error — still pre-debit.
+    throw new MediaRefusedError(`internal: "${quote.model}" was quoted but is not in the ${mediaProvider} catalogue.`);
+  }
+
   const config = getBillingConfig(input.context);
   const ledger = getLedger(input.context);
   const id = `med_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -771,6 +910,7 @@ export async function startMediaTask(input: StartMediaInput): Promise<StartedMed
         { ...input, options: quote.options, durationSeconds: quote.durationSeconds ?? input.durationSeconds },
         quote.delivery,
         mediaProvider,
+        catalogue,
       );
     } catch (error) {
       throw new MediaCreateError(`the request could not be built: ${(error as Error).message}`, 'not-sent');
@@ -783,7 +923,7 @@ export async function startMediaTask(input: StartMediaInput): Promise<StartedMed
      */
     kieTaskId = await dispatchMediaCreate(id, () =>
       input.provider.create({
-        endpoint: endpointFor(mediaProvider, quote.model),
+        endpoint: entry.endpoint,
         model: quote.model,
         payload,
       }),
@@ -802,7 +942,7 @@ export async function startMediaTask(input: StartMediaInput): Promise<StartedMed
      * can be asked about a create it never named — there is no idempotency key on either).
      */
     if (failure.outcome === 'ambiguous') {
-      await holdUnconfirmedMedia(input, row, quote, destPath, storedReason);
+      await holdUnconfirmedMedia(input, row, { quote, endpoint: entry.endpoint, destPath }, storedReason);
 
       throw new MediaRefusedError(
         `${mediaProvider} did not confirm the render (${(error as Error)?.message ?? 'no answer'}). It may still ` +
@@ -835,7 +975,9 @@ export async function startMediaTask(input: StartMediaInput): Promise<StartedMed
     userId: input.userId,
     kind: quote.kind,
     provider: mediaProvider,
-    endpoint: endpointFor(mediaProvider, quote.model),
+
+    // Persisted: the poll path reads THIS, so a later catalogue change never re-routes a task in flight.
+    endpoint: entry.endpoint,
     model: quote.model,
     prompt: input.prompt,
 
@@ -1278,10 +1420,10 @@ async function markMediaUnconfirmed(context: unknown, row: MediaRowFacts, messag
 async function holdUnconfirmedMedia(
   input: StartMediaInput,
   row: MediaRowFacts,
-  quote: MediaQuote,
-  destPath: string,
+  task: { quote: MediaQuote; endpoint: MediaEndpoint; destPath: string },
   reason: string,
 ): Promise<void> {
+  const { quote, endpoint, destPath } = task;
   const message = `the create was not confirmed — the render may have started: ${reason}`;
 
   logger.error(`Media task ${row.id}: ${message} — DECISION: no refund, no retry; held as unknown`);
@@ -1294,7 +1436,7 @@ async function holdUnconfirmedMedia(
     userId: input.userId,
     kind: quote.kind,
     provider: input.provider.name,
-    endpoint: endpointFor(input.provider.name, quote.model),
+    endpoint,
     model: quote.model,
     prompt: input.prompt,
     options: quote.options,
@@ -1375,7 +1517,7 @@ function cutoutShareForRecord(record: MediaTaskRecord, context: unknown): number
 
   try {
     const provider = mediaProviderOf(record);
-    const model = cutoutModelFor(provider);
+    const model = gatewayCutoutModel(provider)?.id;
     const price = model ? lookupMediaPrice(activeMarketPrices(provider), { model, options: {} }) : null;
 
     if (price) {
@@ -1419,48 +1561,6 @@ async function refundMediaTask(
         `charged for a render they did not get: ${(error as Error).message}`,
       { severity: 'critical', scope: 'media-refund', userId, tags: { mediaId, credits } },
     );
-  }
-}
-
-/**
- * Which upstream route this render is created on and polled at — a PROVIDER decision, not a model one.
- *
- * Explicit per provider rather than "veo or jobs", because the value is persisted and shared: the
- * moment a second gateway exists, a default of `'jobs'` would stamp a fal task with KIE's route and
- * make it unpollable forever.
- */
-function endpointFor(provider: MediaProviderName, model: string): MediaEndpoint {
-  switch (provider) {
-    case 'KIE': {
-      /*
-       * Sound first: `soundKindForModel` is the ONE writer of "which sound is this" (the same rule
-       * `isGoogleVideoModel` follows below), and the two Suno routes differ from each other as much
-       * as either differs from jobs. ElevenLabs speech is an ordinary KIE job.
-       */
-      const sound = soundKindForModel(model);
-
-      if (sound) {
-        return sound === 'sound_effect' ? 'suno-sounds' : sound === 'music' ? 'suno-music' : 'jobs';
-      }
-
-      /*
-       * ONE writer of "is this a Google Veo model" (`media/provider-defaults.ts`). This was a private
-       * `VEO_MODELS` set of three exact KIE ids, and a since-removed per-gateway router asked the same question a
-       * third way (`startsWith('veo')`) — three spellings of one fact, in one file. The set was also
-       * spelling-brittle: it lists `veo3_fast` and would route a hyphenated `veo3-fast` to the wrong
-       * endpoint, which is unpollable-forever rather than an error. Same rule as `isSecretPath`.
-       */
-      return isGoogleVideoModel(model) ? 'veo' : 'jobs';
-    }
-
-    case 'FAL':
-      // fal has ONE route for every model — the routing lives in the `response_url` it returns.
-      return 'fal-queue';
-
-    default: {
-      const unreachable: never = provider;
-      throw new MediaRefusedError(`Unknown media provider: ${String(unreachable)}`, 503);
-    }
   }
 }
 
@@ -1526,91 +1626,266 @@ function requireDelivery(delivery: ImageDelivery | undefined, model: string): Im
  * Shape the createTask body for a priced request. The SAME `options` record that priced the task
  * feeds this, so the price lookup and the payload can never disagree about what was asked for.
  *
+ * 🔴 THE WIRE FAMILY CHOOSES THE BODY, NEVER THE ID (FR5). The model's catalogue entry names its family
+ * and `BODY_BUILDERS` maps every family to exactly one builder, so a new id declared in a known family
+ * (`kling-4.1/video` as `kie-video-kling-4`) gets exactly that family's body, and an id the catalogue
+ * does not show gets NO body — it never falls through to an older family's shape by prefix.
+ *
  * v1 is prompt-only (no reference-image uploads); the fields are additive when that lands.
+ * @param model - The priced model id the body is sent for (the quote's `model`).
+ * @param request - The request, with the quote's normalised options.
+ * @param delivery - The image delivery decision (images only, from the quote).
+ * @param mediaProvider - The gateway the task is created on.
+ * @param catalogue - The catalogue the model's family is read from (default: the gateway's active one).
+ * @returns The gateway's create body.
+ * @throws {Error} When the model is not in the catalogue, or its family cannot build this request —
+ *   a programming error raised before anything is sent, so the debit is refunded.
  */
 export function buildProviderPayload(
   model: string,
   request: MediaRequest,
   delivery?: ImageDelivery,
   mediaProvider: MediaProviderName = 'KIE',
+  catalogue: MediaCatalogue = activeMediaCatalogue(mediaProvider),
 ): Record<string, unknown> {
-  switch (mediaProvider) {
-    case 'KIE':
-      return buildKiePayload(model, request, delivery);
+  const entry = findCatalogueModel(catalogue, model);
 
-    case 'FAL':
-      return buildFalPayload(model, request, delivery);
-
-    default: {
-      // Exhaustive: a fourth gateway must choose its payload builder here, never fall into KIE's.
-      const unreachable: never = mediaProvider;
-      throw new MediaRefusedError(`Unknown media provider: ${String(unreachable)}`, 503);
-    }
+  if (!entry) {
+    // The quote refuses a model the catalogue does not show before the debit, so reaching here is a bug.
+    throw new Error(`internal: "${model}" reached the wire but is not in the ${mediaProvider} media catalogue`);
   }
+
+  return BODY_BUILDERS[entry.family]({ entry, model, request, delivery });
 }
 
-/** KIE's createTask bodies — byte-identical to what `buildProviderPayload` built before T3. */
-function buildKiePayload(model: string, request: MediaRequest, delivery?: ImageDelivery): Record<string, unknown> {
-  const o = request.options;
-  const soundKind = soundKindForModel(model);
+/** Everything a body builder may read. */
+interface BodyInput {
+  /** The model's catalogue entry: its family chose the builder, its defaults fill options left unset. */
+  entry: CatalogueModel;
 
-  if (soundKind) {
-    return buildSoundPayload(soundKind, model, request);
-  }
+  /** The priced model id the body is sent for. */
+  model: string;
 
-  if (isGoogleVideoModel(model)) {
-    // Same one writer as `endpointFor` — the Veo payload shape and the Veo route must never disagree.
-    return {
-      prompt: request.prompt,
-      model,
-      aspect_ratio: str(o.aspectRatio, '16:9'),
-      resolution: str(o.resolution, '720p'),
-      duration: request.durationSeconds ?? 8,
-      enableTranslation: true,
-    };
-  }
+  /** The request, with the quote's normalised options. */
+  request: MediaRequest;
 
-  if (model.startsWith('kling-3.0')) {
-    return {
-      prompt: request.prompt,
-      sound: Boolean(o.sound ?? false),
-      aspect_ratio: str(o.aspectRatio, '16:9'),
-      duration: String(request.durationSeconds ?? 5),
-      mode: str(o.mode, 'pro'),
-      multi_shots: false,
-    };
-  }
+  /** The image delivery decision, for image families. */
+  delivery?: ImageDelivery;
+}
 
-  if (model.startsWith('kling')) {
-    return {
-      prompt: request.prompt,
-      sound: Boolean(o.sound ?? false),
-      aspect_ratio: str(o.aspectRatio, '16:9'),
-      duration: String(request.durationSeconds ?? 5),
-    };
-  }
+/** Builds one wire family's create body. */
+type BodyBuilder = (input: BodyInput) => Record<string, unknown>;
 
-  if (model.startsWith('bytedance/')) {
-    return {
-      prompt: request.prompt,
-      aspect_ratio: str(o.aspectRatio, '16:9'),
-      duration: request.durationSeconds ?? 5,
-      generate_audio: Boolean(o.sound ?? false),
-      ...(o.resolution ? { resolution: str(o.resolution, '720p') } : {}),
-    };
-  }
+/** The clip length a KIE or fal non-Veo video takes when neither the request nor the catalogue names one. */
+const DEFAULT_CLIP_SECONDS = 5;
 
-  if (model.startsWith('grok')) {
-    return {
-      prompt: request.prompt,
-      aspect_ratio: str(o.aspectRatio, '16:9'),
-      duration: request.durationSeconds ?? 5,
-      ...(o.resolution ? { resolution: str(o.resolution, '720p') } : {}),
-    };
-  }
+/** Veo's clip length when neither the request nor the catalogue names one. */
+const DEFAULT_VEO_SECONDS = 8;
 
-  // Image models (nano-banana-2 et al) — the jobs image shape.
+/** The aspect ratio every body falls back to. */
+const DEFAULT_ASPECT_RATIO = '16:9';
+
+/** The video resolution Veo, Seedance and Grok fall back to. */
+const DEFAULT_VIDEO_RESOLUTION = '720p';
+
+/** The image resolution every image body falls back to. */
+const DEFAULT_IMAGE_RESOLUTION = '2K';
+
+/** A request's clip length, else the catalogue default, else the family's fallback. */
+function clipSeconds({ entry, request }: BodyInput, fallback: number): number {
+  return request.durationSeconds ?? numberDefault(entry, 'durationSeconds') ?? fallback;
+}
+
+/**
+ * Every wire family's body builder. A `Record` over `WireFamilyId`, so a family added to the registry
+ * without a builder does not compile — the one place a new body is a code change (D3).
+ */
+const BODY_BUILDERS: Readonly<Record<WireFamilyId, BodyBuilder>> = {
+  'kie-image-nano-legacy': (input) => buildKieImagePayload(input, LEGACY_IMAGE_FAMILY),
+  'kie-image-nano-3': (input) => buildKieImagePayload(input, NANO_3_IMAGE_FAMILY),
+  'kie-image-seedream-5-5': (input) => buildKieImagePayload(input, SEEDREAM_5_5_IMAGE_FAMILY),
+  'kie-image-flux-3': (input) => buildKieImagePayload(input, FLUX_3_IMAGE_FAMILY),
+  'kie-video-kling-2': buildKling2Payload,
+  'kie-video-kling-3': buildKling3Payload,
+  'kie-video-kling-4': buildKling4Payload,
+  'kie-video-seedance': buildSeedancePayload,
+  'kie-video-grok': buildKieGrokPayload,
+  'kie-video-veo': buildKieVeoPayload,
+  'kie-speech-elevenlabs': ({ model, request }) => buildSoundPayload('speech', model, request),
+  'kie-sound-suno-effects': ({ model, request }) => buildSoundPayload('sound_effect', model, request),
+  'kie-music-suno': ({ model, request }) => buildSoundPayload('music', model, request),
+  'kie-cutout-recraft': refuseCutoutPayload,
+  'fal-image-nano': buildFalNanoPayload,
+  'fal-image-seedream': buildFalSeedreamPayload,
+  'fal-video-kling': buildFalVideoPayload,
+  'fal-video-veo': buildFalVideoPayload,
+  'fal-video-grok': buildFalVideoPayload,
+  'fal-sound-effect': buildFalEffectPayload,
+  'fal-speech': buildFalSpeechPayload,
+  'fal-music-minimax': buildFalMusicPayload,
+  'fal-cutout': refuseCutoutPayload,
+};
+
+/** A cut-out model is stage 2 of a transparent image (`cutoutTaskFor`), never a primary request. */
+function refuseCutoutPayload({ model }: BodyInput): never {
+  throw new Error(`internal: the cut-out "${model}" is not a model a request is built for`);
+}
+
+/** KIE Veo (`kie-video-veo`, the `veo` route): the model id travels in the body. */
+function buildKieVeoPayload(input: BodyInput): Record<string, unknown> {
+  const { entry, model, request } = input;
+  const options = request.options;
+
+  return {
+    prompt: request.prompt,
+    model,
+    aspect_ratio: str(options.aspectRatio, DEFAULT_ASPECT_RATIO),
+    resolution: str(options.resolution, stringDefault(entry, 'resolution', DEFAULT_VIDEO_RESOLUTION)),
+    duration: clipSeconds(input, DEFAULT_VEO_SECONDS),
+    enableTranslation: true,
+  };
+}
+
+/** Kling 3.0 (`kie-video-kling-3`): a STRING duration and a quality `mode`. */
+function buildKling3Payload(input: BodyInput): Record<string, unknown> {
+  const { entry, request } = input;
+  const options = request.options;
+
+  return {
+    prompt: request.prompt,
+    sound: Boolean(options.sound ?? false),
+    aspect_ratio: str(options.aspectRatio, DEFAULT_ASPECT_RATIO),
+    duration: String(clipSeconds(input, DEFAULT_CLIP_SECONDS)),
+
+    // The catalogue default — the one the tool and the panel state (the builder once said 'pro' while they said 'std').
+    mode: str(options.mode, stringDefault(entry, 'mode', KLING_3_DEFAULT_MODE)),
+    multi_shots: false,
+  };
+}
+
+/**
+ * Kling 4.0 reference-to-video (`kie-video-kling-4`): an INTEGER `duration` (3-30), and `dynamic_range`
+ * pinned to `sdr` because the SDR rate is the only one the price list carries — an HDR clip would be
+ * billed as SDR.
+ */
+function buildKling4Payload(input: BodyInput): Record<string, unknown> {
+  const { entry, request } = input;
+  const options = request.options;
+
+  return {
+    prompt: request.prompt,
+    duration: Math.round(clipSeconds(input, DEFAULT_CLIP_SECONDS)),
+    resolution: str(options.resolution, stringDefault(entry, 'resolution', KLING_4_DEFAULT_RESOLUTION)),
+    aspect_ratio: str(options.aspectRatio, DEFAULT_ASPECT_RATIO),
+    dynamic_range: 'sdr',
+  };
+}
+
+/** Kling 2.x (`kie-video-kling-2`): a STRING duration and the audio switch. */
+function buildKling2Payload(input: BodyInput): Record<string, unknown> {
+  const options = input.request.options;
+
+  return {
+    prompt: input.request.prompt,
+    sound: Boolean(options.sound ?? false),
+    aspect_ratio: str(options.aspectRatio, DEFAULT_ASPECT_RATIO),
+    duration: String(clipSeconds(input, DEFAULT_CLIP_SECONDS)),
+  };
+}
+
+/** Seedance (`kie-video-seedance`): an integer duration, `generate_audio`, and a resolution only when named. */
+function buildSeedancePayload(input: BodyInput): Record<string, unknown> {
+  const options = input.request.options;
+
+  return {
+    prompt: input.request.prompt,
+    aspect_ratio: str(options.aspectRatio, DEFAULT_ASPECT_RATIO),
+    duration: clipSeconds(input, DEFAULT_CLIP_SECONDS),
+    generate_audio: Boolean(options.sound ?? false),
+    ...(options.resolution ? { resolution: str(options.resolution, DEFAULT_VIDEO_RESOLUTION) } : {}),
+  };
+}
+
+/** Grok Imagine on KIE (`kie-video-grok`): an integer duration and a resolution only when named. */
+function buildKieGrokPayload(input: BodyInput): Record<string, unknown> {
+  const options = input.request.options;
+
+  return {
+    prompt: input.request.prompt,
+    aspect_ratio: str(options.aspectRatio, DEFAULT_ASPECT_RATIO),
+    duration: clipSeconds(input, DEFAULT_CLIP_SECONDS),
+    ...(options.resolution ? { resolution: str(options.resolution, DEFAULT_VIDEO_RESOLUTION) } : {}),
+  };
+}
+
+/**
+ * How one KIE image family's createTask `input` is spoken (D8). The family on the model's catalogue
+ * row picks one of these, so the row that priced the render is the row that shapes its body.
+ */
+interface KieImageFamily {
+  /** The wire field the priced `resolution` option is sent as (Seedream 5.5 calls it `size`). */
+  resolutionField: 'resolution' | 'size';
+
+  /** Sends Nano Banana's `image_input: []` (reference images; v1 is prompt-only). */
+  sendsImageInput: boolean;
+
+  /** Accepts `background: "transparent"` — must agree with the catalogue's `nativeAlpha` capability. */
+  acceptsBackground: boolean;
+
+  /** How each render format is spelled on the wire (Seedream 5.5 and Flux 3 say `jpeg`, never `jpg`). */
+  formatSpelling: Readonly<Record<ImageOutputFormat, string>>;
+}
+
+/** `kie-image-nano-legacy`: Nano Banana 2 / Pro / 2 Lite, Seedream 5 Pro, Flux 2 — the body KIE has always been sent. */
+const LEGACY_IMAGE_FAMILY: KieImageFamily = {
+  resolutionField: 'resolution',
+  sendsImageInput: true,
+  acceptsBackground: false,
+  formatSpelling: { png: 'png', jpg: 'jpg' },
+};
+
+/** `kie-image-nano-3`: Nano Banana's body plus native `background`. */
+const NANO_3_IMAGE_FAMILY: KieImageFamily = {
+  resolutionField: 'resolution',
+  sendsImageInput: true,
+  acceptsBackground: true,
+  formatSpelling: { png: 'png', jpg: 'jpg' },
+};
+
+/** `kie-image-seedream-5-5`: `size` for the resolution, `jpeg`, native `background`, no reference images. */
+const SEEDREAM_5_5_IMAGE_FAMILY: KieImageFamily = {
+  resolutionField: 'size',
+  sendsImageInput: false,
+  acceptsBackground: true,
+  formatSpelling: { png: 'png', jpg: 'jpeg' },
+};
+
+/** `kie-image-flux-3`: `jpeg`, no reference images, no `background`. */
+const FLUX_3_IMAGE_FAMILY: KieImageFamily = {
+  resolutionField: 'resolution',
+  sendsImageInput: false,
+  acceptsBackground: false,
+  formatSpelling: { png: 'png', jpg: 'jpeg' },
+};
+
+/**
+ * A KIE image createTask `input`. The family decides the field names; the delivery decides the prompt,
+ * the format and whether `background` is sent.
+ *
+ * 🔴 A native-transparent delivery on a family that takes no `background` is a programming error and
+ * THROWS (pre-send, so the debit is refunded) — sending the render without it would deliver an opaque
+ * image against a paid-for transparent one, the §4.16 failure this pipeline exists to prevent.
+ */
+function buildKieImagePayload(
+  { model, request, delivery }: BodyInput,
+  family: KieImageFamily,
+): Record<string, unknown> {
+  const options = request.options;
   const image = requireDelivery(delivery, model);
+
+  if (image.background && !family.acceptsBackground) {
+    throw new Error(`internal: "${model}" takes no background field but was asked for native transparency`);
+  }
 
   return {
     /*
@@ -1619,15 +1894,16 @@ function buildKiePayload(model: string, request: MediaRequest, delivery?: ImageD
      * to guess about (this logo genuinely contains a checkered-flag ribbon).
      */
     prompt: image.cutout ? cutoutRenderPrompt(request.prompt) : request.prompt,
-    image_input: [],
-    aspect_ratio: str(o.aspectRatio, '16:9'),
-    resolution: str(o.resolution, '2K'),
+    ...(family.sendsImageInput ? { image_input: [] } : {}),
+    aspect_ratio: str(options.aspectRatio, DEFAULT_ASPECT_RATIO),
+    [family.resolutionField]: str(options.resolution, DEFAULT_IMAGE_RESOLUTION),
 
     /*
      * `renderFormat`, NOT the final format: a cut-out renders as jpg (Recraft caps its input at 5MB,
-     * which a 2K PNG blows) and becomes a PNG in stage 2.
+     * which a 2K PNG blows) and becomes a PNG in stage 2. A native render is png with real alpha.
      */
-    output_format: image.renderFormat,
+    output_format: family.formatSpelling[image.renderFormat],
+    ...(image.background ? { background: image.background } : {}),
   };
 }
 
@@ -1653,6 +1929,9 @@ function buildSoundPayload(kind: SoundKind, model: string, request: MediaRequest
       voice: str(o.voice, DEFAULT_SPEECH_VOICE),
     };
 
+    /* ElevenLabs v4 has no `speed` / `style` input; the validator refuses them, and they are never sent. */
+    const withoutSpeedOrStyle = soundModelsFor('KIE')?.speechWithoutSpeedOrStyle.includes(model) ?? false;
+
     for (const [option, apiField] of [
       ['stability', 'stability'],
       ['similarityBoost', 'similarity_boost'],
@@ -1661,8 +1940,9 @@ function buildSoundPayload(kind: SoundKind, model: string, request: MediaRequest
       ['languageCode', 'language_code'],
     ] as const) {
       const value = o[option];
+      const unsupported = withoutSpeedOrStyle && (option === 'speed' || option === 'speechStyle');
 
-      if (value !== undefined) {
+      if (value !== undefined && !unsupported) {
         input[apiField] = value;
       }
     }
@@ -1701,122 +1981,126 @@ function buildSoundPayload(kind: SoundKind, model: string, request: MediaRequest
 /** KIE's documented default ElevenLabs voice ("James") — the MCP's default, kept. */
 const DEFAULT_SPEECH_VOICE = 'EkK5I93UQWFDigLMpZcX';
 
-/**
- * fal's request bodies (`_specs/media-gateways_plan.md` T3), shaped by the model's FAMILY in
- * `fal-routes.ts` — built from each model's documented input (`https://fal.ai/models/<id>/llms.txt`).
+/*
+ * fal's request bodies (`_specs/media-gateways_plan.md` T3), one builder per fal wire family — built
+ * from each model's documented input (`https://fal.ai/models/<id>/llms.txt`).
  *
  * ⚠️ `sync_mode` is never set (the client strips it too): it returns the file inline as a data URI,
  * which the queue/poll/download path cannot deliver.
  *
- * Video options arrive NORMALISED by `providerVideoOptions` — the same record that priced the render —
+ * Video options arrive NORMALISED by `VIDEO_PRICE_OPTIONS` — the same record that priced the render —
  * so `generate_audio` and Grok's `resolution` here are exactly what was billed.
  */
-function buildFalPayload(model: string, request: MediaRequest, delivery?: ImageDelivery): Record<string, unknown> {
-  const o = request.options;
-  const route = falRouteFor(model);
 
-  if (!route) {
-    // The quote refuses an unroutable model before the debit, so reaching here is a programming error.
-    throw new Error(`internal: fal model "${model}" reached the wire with no route`);
+/** The prompt of a fal image: a cut-out render gets the flat-backdrop directive, exactly as on KIE. */
+function falImagePrompt(request: MediaRequest, image: ImageDelivery): string {
+  return image.cutoutPrompt ? cutoutRenderPrompt(request.prompt) : request.prompt;
+}
+
+/** fal Nano Banana (`fal-image-nano`): aspect, resolution and the render format. */
+function buildFalNanoPayload({ model, request, delivery }: BodyInput): Record<string, unknown> {
+  const image = requireDelivery(delivery, model);
+  const options = request.options;
+
+  return {
+    prompt: falImagePrompt(request, image),
+    num_images: 1,
+    aspect_ratio: str(options.aspectRatio, DEFAULT_ASPECT_RATIO),
+    resolution: str(options.resolution, DEFAULT_IMAGE_RESOLUTION),
+
+    // `renderFormat`, NOT the final format — a cut-out renders as jpeg and becomes a PNG in stage 2.
+    output_format: image.renderFormat === 'jpg' ? 'jpeg' : 'png',
+  };
+}
+
+/** fal Seedream (`fal-image-seedream`): an explicit `image_size`, and no `output_format` (it renders PNG). */
+function buildFalSeedreamPayload({ model, request, delivery }: BodyInput): Record<string, unknown> {
+  const image = requireDelivery(delivery, model);
+  const aspectRatio = str(request.options.aspectRatio, DEFAULT_ASPECT_RATIO);
+
+  return {
+    prompt: falImagePrompt(request, image),
+    num_images: 1,
+    image_size: SEEDREAM_IMAGE_SIZES[aspectRatio] ?? SEEDREAM_IMAGE_SIZES[DEFAULT_ASPECT_RATIO],
+  };
+}
+
+/** fal Kling, Veo and Grok: the family decides how the duration is spelled and which switches ride along. */
+function buildFalVideoPayload(input: BodyInput): Record<string, unknown> {
+  const { entry, model, request } = input;
+  const options = request.options;
+  const videoFamily = falVideoFamilyFor(entry.family);
+
+  if (!videoFamily) {
+    throw new Error(`internal: "${model}" is not a fal video family (${entry.family})`);
   }
 
-  switch (route.family) {
-    case 'image-nano':
-    case 'image-seedream': {
-      const image = requireDelivery(delivery, model);
+  const seconds = clipSeconds(input, videoFamily === 'video-veo' ? DEFAULT_VEO_SECONDS : DEFAULT_CLIP_SECONDS);
+  const duration = falWireDuration(videoFamily, seconds);
 
-      /*
-       * A cut-out render gets the flat-backdrop directive, exactly as on KIE — stage 2 (Bria) supplies
-       * the alpha, and the directive stops the model painting a checkerboard it would have to guess
-       * about.
-       */
-      const prompt = image.cutoutPrompt ? cutoutRenderPrompt(request.prompt) : request.prompt;
-
-      if (route.family === 'image-seedream') {
-        // No `output_format` input on this model — it renders PNG (`fixedFormat` in the route table).
-        return {
-          prompt,
-          num_images: 1,
-          image_size: SEEDREAM_IMAGE_SIZES[str(o.aspectRatio, '16:9')] ?? SEEDREAM_IMAGE_SIZES['16:9'],
-        };
-      }
-
-      return {
-        prompt,
-        num_images: 1,
-        aspect_ratio: str(o.aspectRatio, '16:9'),
-        resolution: str(o.resolution, '2K'),
-
-        // `renderFormat`, NOT the final format — a cut-out renders as jpeg and becomes a PNG in stage 2.
-        output_format: image.renderFormat === 'jpg' ? 'jpeg' : 'png',
-      };
-    }
-
-    case 'video-kling':
-    case 'video-veo':
-    case 'video-grok': {
-      const seconds = request.durationSeconds ?? defaultFalVideoSeconds(route.family);
-      const duration = falWireDuration(route.family, seconds);
-
-      if (duration === null) {
-        // Refused in the quote (`falRouteRefusal`) — never rounded to a length that was not billed.
-        throw new Error(`internal: ${seconds}s reached the wire for "${model}", which cannot render it`);
-      }
-
-      const base = { prompt: request.prompt, aspect_ratio: str(o.aspectRatio, '16:9'), duration };
-
-      if (route.family === 'video-grok') {
-        return { ...base, resolution: str(o.resolution, '720p') };
-      }
-
-      return {
-        ...base,
-
-        // Stated always: fal defaults it to TRUE, and the price row was matched on this exact value.
-        generate_audio: Boolean(o.generate_audio ?? false),
-
-        // Veo takes 720p/1080p (and prices them alike); Kling has no resolution input.
-        ...(route.family === 'video-veo' && /^(720p|1080p)$/i.test(str(o.resolution, ''))
-          ? { resolution: str(o.resolution, '720p').toLowerCase() }
-          : {}),
-      };
-    }
-
-    case 'cutout':
-      // Stage 2 is created by the poll path (`cutoutTaskFor`), never quoted as a primary model.
-      throw new Error(`internal: the fal cut-out "${model}" is not a model a request is built for`);
-
-    case 'sfx': {
-      /*
-       * 🔴 THE LENGTH IS ALWAYS SENT, and it is the quoted one (`soundEffectSeconds`): the row is priced
-       * per second, so leaving it to fal ("the model picks a length") bills one length and renders another.
-       */
-      const seconds = soundEffectSeconds('FAL', request.durationSeconds);
-
-      return { text: request.prompt, duration_seconds: seconds, loop: Boolean(o.loop ?? false) };
-    }
-
-    case 'tts':
-      // The voice NAME — validated against fal's documented list before the debit; the default is its first.
-      return { text: request.prompt, voice: str(o.voice, soundModelsFor('FAL')?.voices?.[0] ?? 'Rachel') };
-
-    case 'music-minimax': {
-      const instrumental = Boolean(o.instrumental ?? true);
-
-      return {
-        prompt: request.prompt,
-        is_instrumental: instrumental,
-
-        // Required unless instrumental — `validateSoundRequest` refuses vocals without lyrics up front.
-        ...(!instrumental && typeof o.lyrics === 'string' ? { lyrics: o.lyrics } : {}),
-      };
-    }
-
-    default: {
-      const unreachable: never = route.family;
-      throw new Error(`internal: unknown fal family ${String(unreachable)}`);
-    }
+  if (duration === null) {
+    // Refused in the quote (`refuseUnsendableLength`) — never rounded to a length that was not billed.
+    throw new Error(`internal: ${seconds}s reached the wire for "${model}", which cannot render it`);
   }
+
+  const base = { prompt: request.prompt, aspect_ratio: str(options.aspectRatio, DEFAULT_ASPECT_RATIO), duration };
+
+  if (videoFamily === 'video-grok') {
+    return {
+      ...base,
+      resolution: str(options.resolution, stringDefault(entry, 'resolution', DEFAULT_VIDEO_RESOLUTION)),
+    };
+  }
+
+  const veoResolution = videoFamily === 'video-veo' && /^(720p|1080p)$/i.test(str(options.resolution, ''));
+
+  return {
+    ...base,
+
+    // Stated always: fal defaults it to TRUE, and the price row was matched on this exact value.
+    generate_audio: Boolean(options.generate_audio ?? false),
+
+    // Veo takes 720p/1080p (and prices them alike); Kling has no resolution input.
+    ...(veoResolution ? { resolution: str(options.resolution, DEFAULT_VIDEO_RESOLUTION).toLowerCase() } : {}),
+  };
+}
+
+/**
+ * fal ElevenLabs effects (`fal-sound-effect`).
+ *
+ * 🔴 THE LENGTH IS ALWAYS SENT, and it is the quoted one: the row is priced per second, so leaving it to
+ * fal ("the model picks a length") bills one length and renders another.
+ */
+function buildFalEffectPayload(input: BodyInput): Record<string, unknown> {
+  const { entry, request } = input;
+  const seconds =
+    request.durationSeconds ?? numberDefault(entry, 'durationSeconds') ?? soundEffectSeconds('FAL', undefined);
+
+  return { text: request.prompt, duration_seconds: seconds, loop: Boolean(request.options.loop ?? false) };
+}
+
+/** fal ElevenLabs speech (`fal-speech`): the voice NAME, validated before the debit; the catalogue default otherwise. */
+function buildFalSpeechPayload({ entry, request }: BodyInput): Record<string, unknown> {
+  const fallbackVoice = soundModelsFor('FAL')?.voices?.[0] ?? FAL_FALLBACK_VOICE;
+
+  return { text: request.prompt, voice: str(request.options.voice, stringDefault(entry, 'voice', fallbackVoice)) };
+}
+
+/** fal's first documented ElevenLabs voice, should neither the request nor the catalogue name one. */
+const FAL_FALLBACK_VOICE = 'Rachel';
+
+/** fal MiniMax music (`fal-music-minimax`): instrumental unless lyrics are asked for. */
+function buildFalMusicPayload({ request }: BodyInput): Record<string, unknown> {
+  const options = request.options;
+  const instrumental = Boolean(options.instrumental ?? true);
+
+  return {
+    prompt: request.prompt,
+    is_instrumental: instrumental,
+
+    // Required unless instrumental — `validateSoundRequest` refuses vocals without lyrics up front.
+    ...(!instrumental && typeof options.lyrics === 'string' ? { lyrics: options.lyrics } : {}),
+  };
 }
 
 /**

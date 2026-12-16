@@ -19,9 +19,9 @@
  * scanning the menu can skip two-thirds of it:
  *
  *   1. **Session** — what am I doing with this conversation? (`New chat`)
- *   2. **Take it with you** — how do I get a copy of my game out of this session? (`Export as ZIP`,
+ *   2. **This game's services** — what runs for this game online? (`Backend`, the project's Game Backend panel)
+ *   3. **Take it with you** — how do I get a copy of my game out of this session? (`Export as ZIP`,
  *      `Remix project` — a ZIP on disk, or a new owned clone).
- *   3. **Connections** — what else does this game talk to? (`Game backend`, §4.15)
  *   4. **Help & diagnostics** — something is wrong, or I want to tell you about it.
  *
  * A menu that grows by appending becomes an undifferentiated list of a dozen items, which is the same
@@ -30,16 +30,18 @@
  * the signal to add a new group with its own separator — not to drop it at the end.
  *
  * Likely future groups, so the shape is obvious rather than guessed: **Project** (settings, rename,
- * delete), **View** (theme, layout). MCP still has its own composer-row control and joins
- * **Connections** if it ever leaves the row.
+ * delete), **View** (theme, layout), **Connections** (MCP, if it ever leaves its composer-row control). The
+ * old Game Backend row that opened a browser-wide Supabase dialog is gone (supabase-game-backend D31); the
+ * Backend row in group 2 opens the open project's own panel instead.
  *
- * Export ZIP is in group 2 because it had no header home at all despite being, under repo-primary
+ * Export ZIP is in group 3 because it had no header home at all despite being, under repo-primary
  * persistence, one of the few ways to get your game out of the browser — and it is available to ALL
  * users, never Pro-gated (§4.6.1: Pro gates exactly one thing, BYOK).
  */
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { toast } from 'react-toastify';
 import { useStore } from '@nanostores/react';
+import { useRef } from 'react';
 import { workbenchStore } from '~/lib/stores/workbench';
 import { projectId as projectIdStore } from '~/lib/persistence';
 import { useStartNewChat } from '~/components/chat/NewChatButton.client';
@@ -48,6 +50,7 @@ import { classNames } from '~/utils/classNames';
 import { brand } from '~/config/brand';
 import { TOOLBAR_ICON_BUTTON_FILLED, TOOLBAR_MENU_CONTENT, TOOLBAR_MENU_ITEM } from './toolbar-button';
 import { localProjectState, reloadFromDisk } from '~/lib/local-project';
+import { BACKEND_RETURN_FOCUS_ATTRIBUTE, openBackendPanel } from '~/lib/stores/game-backend-panel';
 
 /** One definition, so the group boundaries stay identical as groups are added. */
 const SEPARATOR = 'h-px bg-bolt-elements-borderColor my-1';
@@ -58,6 +61,12 @@ export function OverflowMenu() {
   const { remix: remixProject, busy: remixing } = useRemixProject();
   const diskState = useStore(localProjectState);
   const onDisk = diskState.kind === 'connected' && diskState.project !== undefined;
+
+  /*
+   * Set when Backend is chosen, so the menu does not take the focus back to its button as it closes: the panel
+   * has just taken it, and its dialog must keep it.
+   */
+  const openingBackend = useRef(false);
 
   if (!activeProjectId) {
     return null;
@@ -90,13 +99,29 @@ export function OverflowMenu() {
          * complete constant, never `classNames(TOOLBAR_ICON_BUTTON, …)`: the base style's quiet hover
          * is emitted later in the stylesheet and would strip the fill on hover.
          */}
-        <button type="button" title="Menu" aria-label="Menu" className={TOOLBAR_ICON_BUTTON_FILLED}>
+        <button
+          type="button"
+          title="Menu"
+          aria-label="Menu"
+          className={TOOLBAR_ICON_BUTTON_FILLED}
+          {...{ [BACKEND_RETURN_FOCUS_ATTRIBUTE]: '' }}
+        >
           <div className="i-ph:dots-three-bold text-sm" />
         </button>
       </DropdownMenu.Trigger>
 
       <DropdownMenu.Portal>
-        <DropdownMenu.Content align="end" sideOffset={6} className={classNames(TOOLBAR_MENU_CONTENT, 'min-w-[220px]')}>
+        <DropdownMenu.Content
+          align="end"
+          sideOffset={6}
+          className={classNames(TOOLBAR_MENU_CONTENT, 'min-w-[220px]')}
+          onCloseAutoFocus={(event) => {
+            if (openingBackend.current) {
+              openingBackend.current = false;
+              event.preventDefault();
+            }
+          }}
+        >
           {/* ── 1. Session ─────────────────────────────────────────────────────────── */}
           <DropdownMenu.Group>
             <DropdownMenu.Item className={TOOLBAR_MENU_ITEM} onSelect={startNewChat}>
@@ -108,7 +133,30 @@ export function OverflowMenu() {
           <DropdownMenu.Separator className={SEPARATOR} />
 
           {/*
-           * ── 2. Take it with you ──────────────────────────────────────────────────
+           * ── 2. This game's services ──────────────────────────────────────────────
+           *
+           * Backend opens the open project's Game Backend panel (supabase-game-backend, §4.15). It was a toolbar
+           * button beside Media until the top bar got crowded (owner, 2026-12-15); the panel itself is hosted by
+           * `BackendPanelHost` in the header, so links into a section still open it.
+           */}
+          <DropdownMenu.Group>
+            <DropdownMenu.Item
+              className={TOOLBAR_MENU_ITEM}
+              title="Set up this game's online services"
+              onSelect={() => {
+                openingBackend.current = true;
+                openBackendPanel(activeProjectId);
+              }}
+            >
+              <div className="i-ph:cloud" />
+              <span>Backend</span>
+            </DropdownMenu.Item>
+          </DropdownMenu.Group>
+
+          <DropdownMenu.Separator className={SEPARATOR} />
+
+          {/*
+           * ── 3. Take it with you ──────────────────────────────────────────────────
            *
            * Both items are ways to get a copy of your game out of this session. Remix Project is the
            * self-remix (§4.8): clone this game into a new owned copy — it moved here from the sidebar
@@ -129,7 +177,7 @@ export function OverflowMenu() {
             </DropdownMenu.Item>
 
             {/*
-             * The disk folder (§4.5.4d) — group 2's question exactly ("how do I get my game out of
+             * The disk folder (§4.5.4d) — group 3's question exactly ("how do I get my game out of
              * this session?"), answered permanently: it is already out, in `<folder>/<project>`.
              * Offered ONLY while the open project is mirrored, never as a disabled row (§4.1a: a
              * permanently-disabled item is a dead end). External edits are polled in by themselves;
@@ -142,35 +190,6 @@ export function OverflowMenu() {
                 <span>Reload from disk</span>
               </DropdownMenu.Item>
             )}
-          </DropdownMenu.Group>
-
-          <DropdownMenu.Separator className={SEPARATOR} />
-
-          {/*
-           * ── 3. Connections ───────────────────────────────────────────────────────
-           *
-           * The Game Backend (§4.15). It used to be a green Supabase mark alone on the right of the
-           * composer row; connecting a backend is something a user goes LOOKING for, which is this
-           * menu's stated rule for what belongs here rather than in the row (§4.1a).
-           *
-           * ⚠️ It opens the dialog by DISPATCHING the event `SupabaseConnection` already listens for —
-           * that component owns the dialog, the per-chat project persistence and the token state, and
-           * it lives in `ChatBox`, which is a different tree. Lifting its state to reach it from the
-           * header would put a second writer on a connection that is written from the Settings tab as
-           * well. The event is the seam that already existed (`SupabaseAlert` uses the same one).
-           *
-           * The label is the fixed noun "Game Backend" (owner, 2026-08-04) — it names the thing the row
-           * opens, in both states, rather than describing what pressing it will do. The dialog itself
-           * already reports whether you are connected and to what.
-           */}
-          <DropdownMenu.Group>
-            <DropdownMenu.Item
-              className={TOOLBAR_MENU_ITEM}
-              onSelect={() => document.dispatchEvent(new CustomEvent('open-supabase-connection'))}
-            >
-              <div className="i-ph:database" />
-              <span>Game Backend</span>
-            </DropdownMenu.Item>
           </DropdownMenu.Group>
 
           <DropdownMenu.Separator className={SEPARATOR} />

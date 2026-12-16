@@ -15,7 +15,12 @@
  *   (c) every pending-debit intent (D6) on a chat or orphan cursor — a charge whose cursor advanced and whose
  *       debit never landed — debited once (`settlePendingDebits`);
  *   (d) plans a missed payment message left behind (`payments/maintenance.ts`);
- *   (e) credits whose date has passed, and the email before it happens (`credit-expiry.ts`).
+ *   (e) credits whose date has passed, and the email before it happens (`credit-expiry.ts`);
+ *   (f) the notice period of developers whose plan ended while they own a Game Backend, and its emails
+ *       (`game-backend/notices.ts`, supabase-game-backend D37).
+ *
+ * Beside it, never inside it, every run also starts the daily vendor model check (`vendor-model-check.ts`),
+ * which does nothing until 24 hours have passed on this instance.
  *
  * Started lazily at the first request (`ensureBillingSweep`, from the same doorways as the cache warmer and
  * from `/api/me`), then every `BILLING_SWEEP_INTERVAL_MS` (default 10 min). Every run goes through
@@ -43,6 +48,7 @@ import {
 } from '~/lib/.server/agent-managed/sweep';
 import { getChatIndex } from '~/lib/.server/projects/chat-index';
 import { envNumber } from '~/lib/.server/env';
+import { runGameBackendNotices, type GameBackendNoticeReport } from '~/lib/.server/game-backend/notices';
 import { maintainSubscriptions, type MaintenanceReport } from '~/lib/.server/payments/maintenance';
 import { keepAlive } from '~/lib/.server/runtime/keep-alive';
 import { createScopedLogger } from '~/utils/logger';
@@ -50,6 +56,7 @@ import { runCreditExpiryJob, type ExpiryJobReport } from './credit-expiry';
 import { getGenerationStore } from './generations';
 import { isGenerationInFlight } from './in-flight';
 import { settleInterruptedGeneration } from './running-generation';
+import { runVendorModelCheck } from './vendor-model-check';
 
 const logger = createScopedLogger('billing-sweep');
 
@@ -66,6 +73,7 @@ export interface SweepReport {
   pendingDebits: number;
   maintenance: MaintenanceReport | null;
   creditExpiry: ExpiryJobReport | null;
+  gameBackendNotices: GameBackendNoticeReport | null;
   ms: number;
 }
 
@@ -82,6 +90,7 @@ function emptyReport(): SweepReport {
     pendingDebits: 0,
     maintenance: null,
     creditExpiry: null,
+    gameBackendNotices: null,
     ms: 0,
   };
 }
@@ -277,6 +286,12 @@ async function sweepOnce(context: unknown, options: { now?: number; client?: Ant
     logger.error(`Could not expire credits: ${(error as Error)?.message}`);
   }
 
+  try {
+    report.gameBackendNotices = await runGameBackendNotices(context, now);
+  } catch (error) {
+    logger.error(`Could not run the Game Backend notices: ${(error as Error)?.message}`);
+  }
+
   report.ms = Date.now() - startedAt;
 
   const billed = report.legacy.credits + (report.managed?.credits ?? 0) + (report.orphans?.credits ?? 0);
@@ -315,8 +330,22 @@ export function runBillingSweep(
     });
 
   running = run;
+  startVendorModelCheck(context);
 
   return keepAlive(context, run, 'billing sweep');
+}
+
+/**
+ * Start the daily vendor model check (`vendor-model-check.ts`, `data-driven-media-model-catalogue` FR16) beside
+ * the sweep, never inside it: the sweep never waits on a vendor, and the check is a no-op until 24 hours have
+ * passed. It cannot reject, and a synchronous throw is caught here, so it can never fail the sweep.
+ */
+function startVendorModelCheck(context: unknown): void {
+  try {
+    void keepAlive(context, runVendorModelCheck(context), 'vendor model check');
+  } catch (error) {
+    logger.error(`Could not start the vendor model check: ${(error as Error)?.message}`);
+  }
 }
 
 /**

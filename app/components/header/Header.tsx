@@ -8,6 +8,8 @@ import { ProjectTitle } from './ProjectTitle.client';
 import { CreditsIndicator } from '~/components/chat/CreditsIndicator.client';
 import { AccountMenu } from '~/components/auth/AccountMenu.client';
 import { ExpiryNotice } from '~/components/billing/ExpiryNotice.client';
+import { GameBackendLinkOpener } from '~/components/game-backend/GameBackendLinkOpener';
+import { HeaderPlanNotice } from '~/components/game-backend/PlanNotice';
 import { ClosedBetaNotice } from '~/components/auth/ClosedBetaNotice.client';
 
 /*
@@ -220,7 +222,16 @@ export function Header() {
       <ClientOnly>{() => <AuthGate />}</ClientOnly>
 
       {/* Outside the conditional for the same reason: a warning must not come and go when a chat starts. */}
-      <ClientOnly>{() => <ExpiryNotice />}</ClientOnly>
+      <ClientOnly>
+        {() => (
+          <>
+            <ExpiryNotice />
+            {/* A Game Backend link (`/?openProject=…&backend=…`) and the backend plan notice (supabase-game-backend T6). */}
+            <GameBackendLinkOpener />
+            <HeaderPlanNotice />
+          </>
+        )}
+      </ClientOnly>
 
       {/*
        * The closed beta's one notice (closed-beta-whitelist T4), outside the conditional for the same reason. It also

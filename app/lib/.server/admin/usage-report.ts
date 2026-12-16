@@ -14,6 +14,7 @@
  * answered with "more caching" before the step log is read — this report IS that step log, aggregated.
  */
 import type { GenerationRecord } from '~/lib/.server/billing/generations';
+import type { ModelTestRecords } from '~/lib/media/media-catalogue-types';
 import { generationKind } from './generation-kind';
 import { MEDIA_UNCONFIRMED_REASON } from '~/lib/.server/media/unconfirmed';
 
@@ -127,6 +128,24 @@ export interface MediaUsage {
    */
   unconfirmed: number;
   unconfirmedTasks: UnconfirmedMediaTask[];
+
+  /**
+   * Admin test renders the PLATFORM paid for (`data-driven-media-model-catalogue` FR14, OQ3) — never a
+   * user debit, so they are not in `renders` / `creditsCharged`. Summed from every gateway's model-test
+   * records (`loadPlatformTestRenderRecords`); present only when the caller passed them.
+   *
+   * ⚠️ A record is the LATEST test of a model, so a model tested twice counts once at its latest cost.
+   */
+  platformTestRenders?: PlatformTestRenderSpend;
+}
+
+/** What the platform spent on admin test renders. */
+export interface PlatformTestRenderSpend {
+  /** Test renders recorded (one per tested model and gateway). */
+  count: number;
+
+  /** Their summed cost to the platform, in USD (a failed render costs 0). */
+  usd: number;
 }
 
 export interface UnconfirmedMediaTask {
@@ -177,7 +196,27 @@ function n(value: number | undefined): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
-export function buildUsageReport(allRecords: GenerationRecord[]): UsageReport {
+/**
+ * The platform's admin test-render spend across gateways.
+ * @param testRecords - Each gateway's model-test records.
+ * @returns How many test renders are recorded and their summed USD.
+ */
+export function platformTestRenderSpend(testRecords: readonly ModelTestRecords[]): PlatformTestRenderSpend {
+  const records = testRecords.flatMap((gatewayRecords) => Object.values(gatewayRecords));
+
+  return { count: records.length, usd: records.reduce((sum, record) => sum + n(record.usd), 0) };
+}
+
+/**
+ * Aggregate generation records into the admin usage report.
+ * @param allRecords - The generation records (LLM turns and `med_*` renders).
+ * @param testRecords - Each gateway's model-test records; when given, `media.platformTestRenders` is filled.
+ * @returns The report.
+ */
+export function buildUsageReport(
+  allRecords: GenerationRecord[],
+  testRecords?: readonly ModelTestRecords[],
+): UsageReport {
   /*
    * 🔴 MEDIA RENDERS SHARE THIS TABLE AND ARE NOT GENERATIONS (`generation-kind.ts`, edge case 4).
    *
@@ -221,7 +260,14 @@ export function buildUsageReport(allRecords: GenerationRecord[]): UsageReport {
     charsPerOutputToken: 0,
     markers: { forcedContinuation: 0, unproductiveRescue: 0, providerRetry: 0, rescued: 0 },
     integrity: { turnsWithViolations: 0, byInvariant: {}, turnsWithReissues: 0 },
-    media: { renders: 0, creditsCharged: 0, rawCostUsd: 0, unconfirmed: 0, unconfirmedTasks: [] },
+    media: {
+      renders: 0,
+      creditsCharged: 0,
+      rawCostUsd: 0,
+      unconfirmed: 0,
+      unconfirmedTasks: [],
+      ...(testRecords ? { platformTestRenders: platformTestRenderSpend(testRecords) } : {}),
+    },
     byModel: [],
   };
 

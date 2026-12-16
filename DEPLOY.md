@@ -139,7 +139,24 @@ aws ssm put-parameter --name /btk/staging/GAMES_CLOUDFRONT_DISTRIBUTION_ID --typ
 
 # Sandbox provider (CodeSandbox). The KEY is a platform secret — server-only, never VITE_-prefixed.
 aws ssm put-parameter --name /btk/staging/CODESANDBOX_API_KEY --type SecureString --value 'csb_...'
+
+# Game Backends. The pass key signs the passes a game's backend checks (generate with
+# `node scripts/game-backend-pass-key.mjs generate`). The cookie key encrypts each developer's own Supabase
+# access in their browser session; changing it only makes developers connect Supabase again.
+aws ssm put-parameter --name /btk/staging/GAME_BACKEND_PASS_PRIVATE_KEY --type SecureString --value '<PEM private key>'
+aws ssm put-parameter --name /btk/staging/GAME_BACKEND_ACCESS_COOKIE_KEY --type SecureString --value "$(openssl rand -base64 32)"
+# Optional: "Connect with Supabase" (OAuth). Unset = developers paste a Supabase personal access token instead.
+aws ssm put-parameter --name /btk/staging/SUPABASE_OAUTH_CLIENT_ID --type SecureString --value '<OAuth app client id>'
+aws ssm put-parameter --name /btk/staging/SUPABASE_OAUTH_CLIENT_SECRET --type SecureString --value '<OAuth app client secret>'
 ```
+
+**The Supabase OAuth app** (only for "Connect with Supabase"; one per env). Register it in the Supabase dashboard
+under your organisation's **OAuth Apps** with the callback URL `<APP_URL>/api/game-backend/supabase/callback`
+(staging: `https://staging.codewrx.ai/api/game-backend/supabase/callback`) and these scopes, as the dashboard
+names them: **Projects** Read · **Organizations** Read · **Database** Write · **Auth** Read and Write ·
+**Edge Functions** Read and Write · **Secrets** Read and Write (Supabase files a project's API keys under
+Secrets) · **Rest** Read and Write. Supabase asks for the scopes on its approval page itself; the App Builder
+sends none.
 
 #### CodeSandbox tunables (`CODESANDBOX_*`)
 
@@ -314,7 +331,11 @@ Create `deployment-staging.json` (CI renders this template with SSM values):
         "S3_REGION": "us-west-2",
         "GIT_TOKEN_ENCRYPTION_KEY": "<from SSM>",
         "BILLING_ENFORCED": "false",
-        "CODESANDBOX_API_KEY": "<from SSM>"
+        "CODESANDBOX_API_KEY": "<from SSM>",
+        "GAME_BACKEND_PASS_PRIVATE_KEY": "<from SSM>",
+        "GAME_BACKEND_ACCESS_COOKIE_KEY": "<from SSM>",
+        "SUPABASE_OAUTH_CLIENT_ID": "<from SSM>",
+        "SUPABASE_OAUTH_CLIENT_SECRET": "<from SSM>"
       }
     }
   },

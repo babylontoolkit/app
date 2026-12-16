@@ -26,7 +26,7 @@ import { CreationPlanCard } from './CreationPlanCard';
 import { VaguePromptOffer } from './VaguePromptOffer';
 import type { GamePlatformId, GameRegistryEntry } from '~/types/game-registry';
 import type { WizardSelection } from '~/lib/registry/wizard';
-import type { ActionAlert, SupabaseAlert, DeployAlert, LlmErrorAlertType } from '~/types/actions';
+import type { ActionAlert, DeployAlert, LlmErrorAlertType } from '~/types/actions';
 import DeployChatAlert from '~/components/deploy/DeployAlert';
 import ChatAlert from './ChatAlert';
 import { TurnOutcomeAlert } from './TurnOutcomeAlert';
@@ -34,7 +34,6 @@ import type { TurnOutcome } from '~/lib/agent/turn-outcome';
 import type { ModelInfo } from '~/lib/modules/llm/types';
 import ProgressCompilation from './ProgressCompilation';
 import type { ProgressAnnotation } from '~/types/context';
-import { SupabaseChatAlert } from '~/components/chat/SupabaseAlert';
 import { expoUrlAtom } from '~/lib/stores/qrCodeStore';
 import { useStore } from '@nanostores/react';
 import { StickToBottom, useStickToBottomContext } from '~/lib/hooks';
@@ -79,8 +78,6 @@ interface BaseChatProps {
   setImageDataList?: (dataList: string[]) => void;
   actionAlert?: ActionAlert;
   clearAlert?: () => void;
-  supabaseAlert?: SupabaseAlert;
-  clearSupabaseAlert?: () => void;
   deployAlert?: DeployAlert;
   clearDeployAlert?: () => void;
 
@@ -154,8 +151,6 @@ export const BaseChat = React.forwardRef<HTMLDivElement, BaseChatProps>(
       deployAlert,
       clearDeployAlert,
       openProjectPlatform,
-      supabaseAlert,
-      clearSupabaseAlert,
       llmErrorAlert,
       clearLlmErrorAlert,
       turnOutcomeAlert,
@@ -506,17 +501,7 @@ export const BaseChat = React.forwardRef<HTMLDivElement, BaseChatProps>(
                       clearAlert={() => clearDeployAlert?.()}
                       postMessage={(message: string | undefined) => {
                         sendMessage?.({} as any, message);
-                        clearSupabaseAlert?.();
-                      }}
-                    />
-                  )}
-                  {supabaseAlert && (
-                    <SupabaseChatAlert
-                      alert={supabaseAlert}
-                      clearAlert={() => clearSupabaseAlert?.()}
-                      postMessage={(message) => {
-                        sendMessage?.({} as any, message);
-                        clearSupabaseAlert?.();
+                        clearDeployAlert?.();
                       }}
                     />
                   )}

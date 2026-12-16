@@ -110,6 +110,14 @@ export const ALERT_SIGNALS = {
    * that gets muted inside a day, and a muted pager is the same as no guard.
    */
   REQUEST_INTEGRITY: 'request_integrity',
+
+  /**
+   * A vendor (KIE, fal, Anthropic) lists models the active price list lacks, or no longer lists models it
+   * carries (`billing/vendor-model-check.ts`, `data-driven-media-model-catalogue` FR16). Severity `info`:
+   * nothing is broken and nothing is applied — it tells the operator to open Settings → Admin →
+   * Marketplace prices → New models. Raised once per provider per change, with a 7-day re-alert.
+   */
+  VENDOR_MODELS_CHANGED: 'vendor_models_changed',
 } as const;
 
 export type AlertSignal = (typeof ALERT_SIGNALS)[keyof typeof ALERT_SIGNALS];

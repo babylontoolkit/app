@@ -1,25 +1,34 @@
 /**
  * The game platform picker (SPEC §4.4, `game-platform-pill` T4) — which platform the next project is
- * created on: ThreeJS, BabylonJS, Unity Engine or Unreal Engine (BabylonJS is the default).
+ * created on. BabylonJS is the default; the card lists every platform in `game-registry.json`'s order.
  *
  * Opened by the landing composer's `GamePlatformPill`. It mirrors `EffortPanel`: anchored above the
- * pill, closed by Escape, the close button or a click outside. Each platform shows its label and its
- * one-line description. A platform that cannot be created on is disabled and says why, so the picker
- * never offers a creation that would fail (`gamePlatformBlock`, a reason per platform):
+ * pill, closed by Escape, the close button or a click outside.
+ *
+ * 🔴 COMPACT BY DESIGN. The card used to stack every platform's two-line description, so each new
+ * platform made it taller. Now each platform is one tile in a three-column grid (icon, label, a short
+ * tag), and ONE detail area under the grid describes the platform the pointer or keyboard focus is on —
+ * the chosen platform until then. The detail keeps the last platform shown when the pointer leaves the
+ * grid, so its Set up the bridge button can be reached. Every platform's detail shares one grid cell, so the
+ * card keeps one size whichever tile is shown. Arrow keys move between tiles (ARIA radio group).
+ *
+ * A platform that cannot be created on stays on the card, dimmed, with its badge in place of its tag, so
+ * the picker never offers a creation that would fail (`gamePlatformBlock`, a reason per platform):
  *
  *  - its starter is not served yet (`/api/registry` reports it unavailable) → **Coming soon**;
  *  - its game is a build of a companion project and the Desktop Client Bridge cannot build it yet
- *    (Unity Engine, Unreal Engine — validate-desktop-client-bridge T5; ThreeJS and BabylonJS never need it) → the bridge's reason and
- *    a **Set up the bridge** button that opens the bridge dialog, no project needed (when the bridge is
- *    online and only the engine is missing, the reason names the engine and there is no Set up button).
+ *    (Unity Engine, Unreal Engine — validate-desktop-client-bridge T5 — and Generic Engine, owner 2026-12-15;
+ *    the other platforms never need it) → the bridge's reason and a **Set up the bridge** button that opens the bridge dialog, no
+ *    project needed (when the bridge is online and only the engine is missing, the reason names the
+ *    engine and there is no Set up button).
  *
  * The bridge is checked each time the panel opens (never polled). Picking a platform applies it and closes
  * the panel, like the model tier picker.
  */
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useStore } from '@nanostores/react';
 import { IconButton } from '~/components/ui/IconButton';
-import { GAME_PLATFORMS } from '~/lib/registry/platforms';
+import { findPlatform, GAME_PLATFORMS, platformOrDefault } from '~/lib/registry/platforms';
 import { bridgeReadinessStore, refreshBridgeReadiness } from '~/lib/stores/bridge-readiness';
 import {
   chosenGamePlatformStore,
@@ -32,6 +41,7 @@ import {
 } from '~/lib/stores/game-platform';
 import { bridgeDialogStore } from '~/lib/stores/unity-bridge';
 import { classNames } from '~/utils/classNames';
+import { platformIcon } from './platform-icons';
 
 /** Marks the pill, so a click on it is not also an "outside click" that closes the panel it is toggling. */
 export const GAME_PLATFORM_PILL_ATTR = 'data-game-platform-pill';
@@ -45,7 +55,21 @@ export const SET_UP_BRIDGE_LABEL = 'Set up the bridge';
 /** Marks the Set up the bridge buttons (the panel's and the tour's). */
 export const BRIDGE_SETUP_ATTR = 'data-bridge-setup';
 
-/** The small badge beside a blocked platform's label, by why it is blocked. */
+/** How many tiles each row of the card holds; the arrow keys move by this much up and down. */
+const TILE_COLUMNS = 3;
+
+/** The id of the detail area every tile is described by. */
+const DETAIL_ID = 'game-platform-detail';
+
+/** How far each arrow key moves the focus through the tiles. */
+const ARROW_STEPS: Record<string, number> = {
+  ArrowRight: 1,
+  ArrowLeft: -1,
+  ArrowDown: TILE_COLUMNS,
+  ArrowUp: -TILE_COLUMNS,
+};
+
+/** The small badge in place of a blocked platform's tag, by why it is blocked. */
 const BLOCK_BADGE: Record<GamePlatformBlock['kind'], string> = {
   'coming-soon': 'Coming soon',
   bridge: 'Needs the bridge',
@@ -91,7 +115,7 @@ export function SetUpBridgeButton() {
     <button
       type="button"
       onClick={openBridgeSetup}
-      className="self-start ml-2 mb-1 inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium border border-bolt-elements-borderColor text-bolt-elements-item-contentAccent hover:bg-bolt-elements-item-backgroundActive transition-theme"
+      className="self-start mt-2 inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium border border-bolt-elements-borderColor text-bolt-elements-item-contentAccent hover:bg-bolt-elements-item-backgroundActive transition-theme"
       {...{ [BRIDGE_SETUP_ATTR]: '' }}
     >
       <div className="i-ph:plugs-connected text-xs" />
@@ -111,13 +135,25 @@ export function GamePlatformPanel() {
   const readiness = useStore(bridgeReadinessStore);
   const open = useStore(gamePlatformPanelOpen);
   const panelRef = useRef<HTMLDivElement>(null);
+  const tileRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [shownPlatformId, setShownPlatformId] = useState<string | null>(null);
   const bridgeEnabled = readiness?.enabled ?? true;
 
-  // Each opening re-checks the bridge, so a helper that came online since enables its platforms.
+  /*
+   * Each opening re-checks the bridge, so a helper that came online since enables its platforms, and puts
+   * the keyboard focus on the chosen tile so the arrow keys work at once. Closing forgets the tile the
+   * detail area was showing.
+   */
   useEffect(() => {
-    if (open) {
-      void refreshBridgeReadiness();
+    if (!open) {
+      setShownPlatformId(null);
+      return;
     }
+
+    void refreshBridgeReadiness();
+
+    const chosenIndex = GAME_PLATFORMS.findIndex((platform) => platform.id === chosen);
+    tileRefs.current[Math.max(chosenIndex, 0)]?.focus();
   }, [open]);
 
   /*
@@ -155,7 +191,7 @@ export function GamePlatformPanel() {
   }, [open]);
 
   /**
-   * Applies a pick and closes the panel. A refused pick (Coming soon) leaves both unchanged.
+   * Applies a pick and closes the panel. A refused pick (a blocked platform) leaves both unchanged.
    * @param platformId - The platform the user clicked.
    */
   const choosePlatform = (platformId: string) => {
@@ -164,6 +200,29 @@ export function GamePlatformPanel() {
     }
   };
 
+  /**
+   * Moves the keyboard focus to the neighbouring tile for an arrow key; other keys pass through.
+   * @param event - The key event on a tile.
+   * @param tileIndex - The index of the tile the event came from.
+   */
+  const moveFocus = (event: ReactKeyboardEvent<HTMLButtonElement>, tileIndex: number) => {
+    const step = ARROW_STEPS[event.key];
+
+    if (step === undefined) {
+      return;
+    }
+
+    event.preventDefault();
+
+    const nextIndex = tileIndex + step;
+
+    if (nextIndex >= 0 && nextIndex < GAME_PLATFORMS.length) {
+      tileRefs.current[nextIndex]?.focus();
+    }
+  };
+
+  const shownPlatform = findPlatform(shownPlatformId) ?? platformOrDefault(chosen);
+
   return (
     <div className="relative">
       {open && (
@@ -171,59 +230,113 @@ export function GamePlatformPanel() {
           ref={panelRef}
           role="dialog"
           aria-label="Game platform"
-          className="absolute bottom-full right-0 mb-2 w-80 z-50 rounded-lg border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 shadow-lg p-4 text-sm text-bolt-elements-textPrimary"
+          className="absolute bottom-full right-0 mb-2 w-[22rem] z-50 rounded-lg border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 shadow-lg p-3 text-sm text-bolt-elements-textPrimary"
         >
-          <div className="flex items-center justify-between mb-1">
+          <div className="flex items-center justify-between mb-2 pl-1">
             <span className="font-medium">Game platform</span>
             <IconButton title="Close" className="transition-all" onClick={() => gamePlatformPanelOpen.set(false)}>
               <div className="i-ph:x text-base" />
             </IconButton>
           </div>
-          <p className="mb-3 text-xs leading-snug text-bolt-elements-textSecondary">
-            Your new project is created on this platform.
-          </p>
-          <div role="radiogroup" aria-label="Game platform" className="flex flex-col gap-1">
-            {GAME_PLATFORMS.map((platform) => {
+          <div role="radiogroup" aria-label="Game platform" className="grid grid-cols-3 gap-1.5">
+            {GAME_PLATFORMS.map((platform, tileIndex) => {
               const block = gamePlatformBlock(platform.id, availability, readiness);
               const isAvailable = block === null;
               const isSelected = platform.id === chosen;
 
               return (
-                <div key={platform.id} className="flex flex-col gap-0.5">
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={isSelected}
-                    disabled={!isAvailable}
-                    data-platform-id={platform.id}
-                    onClick={() => choosePlatform(platform.id)}
+                <button
+                  key={platform.id}
+                  ref={(element) => {
+                    tileRefs.current[tileIndex] = element;
+                  }}
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  aria-disabled={!isAvailable}
+                  aria-describedby={DETAIL_ID}
+                  tabIndex={isSelected ? 0 : -1}
+                  data-platform-id={platform.id}
+                  onClick={() => isAvailable && choosePlatform(platform.id)}
+                  onMouseEnter={() => setShownPlatformId(platform.id)}
+                  onFocus={() => setShownPlatformId(platform.id)}
+                  onKeyDown={(event) => moveFocus(event, tileIndex)}
+                  className={classNames(
+                    'relative flex flex-col items-center gap-1 rounded-md border px-1 pt-2.5 pb-2 text-center transition-theme outline-none focus-visible:ring-2 focus-visible:ring-bolt-elements-focus',
+                    isSelected
+                      ? 'border-bolt-elements-focus bg-bolt-elements-item-backgroundAccent'
+                      : 'border-bolt-elements-borderColor',
+                    isAvailable ? 'hover:bg-bolt-elements-item-backgroundActive' : 'opacity-60 cursor-not-allowed',
+                  )}
+                >
+                  {isSelected && (
+                    <div
+                      aria-hidden="true"
+                      className="i-ph:check-circle-fill absolute top-1 right-1 text-xs text-bolt-elements-item-contentAccent"
+                    />
+                  )}
+                  <div
+                    aria-hidden="true"
                     className={classNames(
-                      'w-full text-left rounded-md px-2 py-1.5 border transition-theme',
-                      isSelected
-                        ? 'border-bolt-elements-focus bg-bolt-elements-item-backgroundAccent'
-                        : 'border-transparent',
-                      isAvailable ? 'hover:bg-bolt-elements-item-backgroundActive' : 'opacity-60 cursor-not-allowed',
+                      platformIcon(platform.id),
+                      'text-xl',
+                      isSelected ? 'text-bolt-elements-item-contentAccent' : 'text-bolt-elements-textSecondary',
+                    )}
+                  />
+                  <span
+                    className={classNames(
+                      'text-xs font-medium leading-tight',
+                      isSelected ? 'text-bolt-elements-item-contentAccent' : 'text-bolt-elements-textPrimary',
                     )}
                   >
-                    <span className="flex items-center justify-between gap-2">
-                      <span
-                        className={classNames(
-                          'text-xs font-medium',
-                          isSelected ? 'text-bolt-elements-item-contentAccent' : 'text-bolt-elements-textPrimary',
-                        )}
-                      >
-                        {platform.label}
+                    {platform.label}
+                  </span>
+                  <span
+                    className={classNames(
+                      'text-[10px] leading-tight',
+                      block ? 'text-amber-500' : 'text-bolt-elements-textTertiary',
+                    )}
+                  >
+                    {block ? blockBadge(block) : platform.tag}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {/*
+           * Every platform's detail is drawn into the SAME grid cell and only the shown one is visible (the
+           * `EffortPill` technique, §4.1a), so the area is always as tall as the longest detail and the card never
+           * changes size while the pointer moves across the tiles. `visibility: hidden` also keeps the hidden
+           * details, and their Set up buttons, out of the accessibility tree and the tab order.
+           */}
+          <div
+            id={DETAIL_ID}
+            aria-live="polite"
+            className="mt-3 border-t border-bolt-elements-borderColor pt-2.5 px-1 grid"
+          >
+            {GAME_PLATFORMS.map((platform) => {
+              const block = gamePlatformBlock(platform.id, availability, readiness);
+              const isShown = platform.id === shownPlatform.id;
+
+              return (
+                <div
+                  key={platform.id}
+                  data-detail-for={platform.id}
+                  aria-hidden={!isShown}
+                  className={classNames('[grid-area:1/1] flex flex-col', isShown ? 'visible' : 'invisible')}
+                >
+                  <span className="flex items-center gap-1.5 text-xs font-medium">
+                    <div aria-hidden="true" className={classNames(platformIcon(platform.id), 'text-sm')} />
+                    {platform.label}
+                    {block && (
+                      <span className="text-[10px] font-normal uppercase tracking-wide text-amber-500">
+                        {blockBadge(block)}
                       </span>
-                      {block && (
-                        <span className="text-[10px] uppercase tracking-wide text-bolt-elements-textTertiary">
-                          {blockBadge(block)}
-                        </span>
-                      )}
-                    </span>
-                    <span className="block mt-0.5 text-[11px] leading-snug text-bolt-elements-textSecondary">
-                      {block ? block.reason : platform.description}
-                    </span>
-                  </button>
+                    )}
+                  </span>
+                  <span className="mt-1 text-[11px] leading-snug text-bolt-elements-textSecondary">
+                    {block ? block.reason : platform.description}
+                  </span>
                   {offersBridgeSetup(block, bridgeEnabled) && <SetUpBridgeButton />}
                 </div>
               );

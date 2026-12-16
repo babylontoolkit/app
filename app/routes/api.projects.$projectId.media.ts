@@ -19,9 +19,9 @@ import { requireOwnedProject } from '~/lib/.server/projects/ownership';
 import { errorResponse } from '~/lib/.server/http';
 import { getObjectStore } from '~/lib/.server/storage';
 import { getMediaConfig, getMediaProvider, NotConfiguredError, mediaKeyEnvFor } from '~/lib/.server/agent/config';
-import { ensureMarketPrices } from '~/lib/.server/billing/market-price-store';
 import { mediaProviderFor } from '~/lib/.server/media/provider';
 import { listMediaTasks } from '~/lib/.server/media/store';
+import { loadActiveMediaCatalogue } from '~/lib/.server/media/active-catalogue';
 import { clearOldMediaWords, MediaRefusedError, quoteMediaRequest, startMediaTask } from '~/lib/.server/media/service';
 import { keepAlive } from '~/lib/.server/runtime/keep-alive';
 import { validatePanelSoundRequest } from '~/lib/media/sound-request';
@@ -86,7 +86,8 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
       );
     }
 
-    await ensureMarketPrices(mediaProvider, context);
+    // The active catalogue (price list + test records, both freshly read): a model tested a moment ago quotes now.
+    const catalogue = await loadActiveMediaCatalogue(mediaProvider, context);
 
     const mediaRequest = {
       model: body.model,
@@ -104,7 +105,10 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
      * first. Same validator, same sentence, as a 4xx.
      */
     if (body.action === 'quote' || body.action === 'start') {
-      const sound = validatePanelSoundRequest(mediaRequest, mediaProvider, { forQuote: body.action === 'quote' });
+      const sound = validatePanelSoundRequest(mediaRequest, mediaProvider, {
+        forQuote: body.action === 'quote',
+        catalogue,
+      });
 
       if (sound && !sound.ok) {
         return json({ error: true, message: sound.error }, { status: 422 });
@@ -113,7 +117,7 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
 
     if (body.action === 'quote') {
       // Never debits — this is the number on the Generate button.
-      return json(quoteMediaRequest(mediaRequest, mediaProvider, context));
+      return json(quoteMediaRequest(mediaRequest, mediaProvider, context, catalogue));
     }
 
     if (body.action === 'start') {

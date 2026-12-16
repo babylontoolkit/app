@@ -21,7 +21,7 @@ import { setMediaDispatcher } from '~/lib/.server/media/dispatch';
 import { MediaCreateError } from '~/lib/.server/media/create-failure';
 import type { CreateMediaTaskInput, MediaProvider, MediaProviderName } from '~/lib/.server/media/provider';
 import { setObjectStore, type ObjectStore } from '~/lib/.server/storage';
-import { mediaModelDefaults, type MediaModelDefaults } from '~/lib/media/provider-defaults';
+import { bakedMediaCatalogue, type MediaCatalogue } from '~/lib/media/media-catalogue';
 import { createManagedDispatcher, MEDIA_TOOLS } from './dispatch';
 import { MANAGED_CUSTOM_TOOL_NAMES } from './tools';
 
@@ -102,7 +102,7 @@ function fakeProvider(name: MediaProviderName, behaviour: 'ok' | 'refuse' | 'tim
   return { provider, created };
 }
 
-function dispatcherWith(media: { provider: MediaProvider; defaults?: MediaModelDefaults } | null) {
+function dispatcherWith(media: { provider: MediaProvider; catalogue?: MediaCatalogue } | null) {
   const tasks: MediaTaskEvent[] = [];
   const dispatcher = createManagedDispatcher({
     generationId: 'gen_media_spec',
@@ -120,12 +120,17 @@ function dispatcherWith(media: { provider: MediaProvider; defaults?: MediaModelD
           provider: media.provider,
           objectStore: store,
           emit: (e: MediaTaskEvent) => tasks.push(e),
-          ...(media.defaults ? { defaults: media.defaults } : {}),
+          ...(media.catalogue ? { catalogue: media.catalogue } : {}),
         }
       : null,
   });
 
   return { dispatcher, tasks };
+}
+
+/** A catalogue with every model of the given roles removed — a gateway that does not serve them. */
+function withoutRoles(catalogue: MediaCatalogue, roles: readonly string[]): MediaCatalogue {
+  return { ...catalogue, models: catalogue.models.filter((model) => !roles.includes(model.role)) };
 }
 
 const call = (name: string, input: Record<string, unknown>) => ({ id: `sevt_${name}`, name, input });
@@ -207,8 +212,8 @@ describe('managed media tools — the server answers them (T8)', () => {
   });
 
   /*
-   * Every shipped gateway serves audio since T6, so a gateway WITHOUT it is a stub defaults table
-   * (`sound: null`) — the shape a future audio-less gateway would have.
+   * Every shipped gateway serves audio since T6, so a gateway WITHOUT it is a stub catalogue with no
+   * audio models — the shape a future audio-less gateway would have.
    */
   it('generate_sound on a gateway with NO audio: "not available on FAL", no debit, no task', async () => {
     await fund(1000);
@@ -216,7 +221,7 @@ describe('managed media tools — the server answers them (T8)', () => {
     const { provider, created } = fakeProvider('FAL');
     const { dispatcher, tasks } = dispatcherWith({
       provider,
-      defaults: { ...mediaModelDefaults('FAL'), sound: null },
+      catalogue: withoutRoles(bakedMediaCatalogue('FAL'), ['sound-effect', 'speech', 'music']),
     });
     const answer = await dispatcher.dispatch(call('generate_sound', { prompt: 'a coin pickup chime' }));
 
@@ -275,6 +280,34 @@ describe('managed media tools — the server answers them (T8)', () => {
     const answer = await dispatcher.dispatch(call('generate_image', {}));
 
     expect(answer?.isError).toBe(true);
+    expect(created).toHaveLength(0);
+    expect(await reasons()).toEqual([['adjustment', 1000]]);
+  });
+
+  /*
+   * The managed agent has ONE video tool. Which ids are Veo — and whether the gateway has a non-Google
+   * default at all — is read from the catalogue's `google-video` and `video` roles (data-driven catalogue T8).
+   */
+  it('generate_video naming a Veo-family model is routed to Google video', async () => {
+    await fund(10_000);
+
+    const { provider, created } = fakeProvider('FAL');
+    const { dispatcher } = dispatcherWith({ provider });
+    const answer = await dispatcher.dispatch(call('generate_video', { prompt: 'a kart drifts', model: 'fal-ai/veo3' }));
+
+    expect(answer?.isError).toBe(false);
+    expect(created.map((task) => task.model)).toEqual(['fal-ai/veo3']);
+  });
+
+  it('generate_video with no model, on a gateway whose only video is Veo: refused, naming the Veo default, nothing spent', async () => {
+    await fund(1000);
+
+    const { provider, created } = fakeProvider('FAL');
+    const { dispatcher } = dispatcherWith({ provider, catalogue: withoutRoles(bakedMediaCatalogue('FAL'), ['video']) });
+    const answer = await dispatcher.dispatch(call('generate_video', { prompt: 'a kart drifts' }));
+
+    expect(answer?.isError).toBe(true);
+    expect(textOf(answer)).toContain('"fal-ai/veo3/fast"');
     expect(created).toHaveLength(0);
     expect(await reasons()).toEqual([['adjustment', 1000]]);
   });

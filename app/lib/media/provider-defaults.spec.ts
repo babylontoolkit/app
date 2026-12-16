@@ -48,16 +48,38 @@ import { BAKED_FAL_PRICES } from '~/lib/.server/billing/baked-fal-prices';
 import { findMediaModel, type MarketPriceList } from '~/lib/.server/billing/market-prices';
 import { activeMarketPrices, invalidateMarketPricesCache } from '~/lib/.server/billing/market-price-store';
 import { type ImageProviderName } from './image-capabilities';
-import { falRouteFor } from './fal-routes';
+import { isGoogleVideoRequest } from '~/lib/.server/agent/media-tools';
+import { bakedMediaCatalogue, findCatalogueModel } from './media-catalogue';
 import {
-  isGoogleVideoModel,
   mediaModelDefaults,
   providersWithDefaults,
-  SOUND_MODELS,
   soundEffectSeconds,
   soundKindForModel,
+  soundModelsFor,
   type MediaModelDefaults,
+  type SoundModels,
 } from './provider-defaults';
+
+/**
+ * A gateway's sound models as its BAKED catalogue resolves them (they replaced the deleted
+ * `SOUND_MODELS` id table).
+ * @param provider - The gateway.
+ * @returns The sound models; every gateway with defaults serves sound.
+ */
+function bakedSound(provider: ImageProviderName): SoundModels {
+  return soundModelsFor(provider)!;
+}
+
+/**
+ * Is `model` Google Veo on `provider`, by the SAME guard `generate_video` refuses with (the catalogue's
+ * `google-video` role, retired ids by their replacement)?
+ * @param provider - The gateway.
+ * @param model - The model id.
+ * @returns True when the gateway's baked catalogue reads the id as Google video.
+ */
+function isGoogleVideoOn(provider: ImageProviderName, model: string): boolean {
+  return isGoogleVideoRequest(bakedMediaCatalogue(provider), model);
+}
 
 /**
  * Which baked list prices which gateway.
@@ -165,14 +187,14 @@ describe('every default model is priced in that gateway’s own baked price list
      * slugs (fine, and then the whole table can collapse) or the mapping above has drifted — and
      * either way the block at the top of this file has stopped meaning anything.
      */
-    expect(findMediaModel(BAKED_FAL_PRICES, 'nano-banana-2')).toBeNull();
+    expect(findMediaModel(BAKED_FAL_PRICES, 'nano-banana-3')).toBeNull();
     expect(findMediaModel(BAKED_FAL_PRICES, 'kling-3.0/video')).toBeNull();
-    expect(findMediaModel(BAKED_FAL_PRICES, 'veo3_fast')).toBeNull();
+    expect(findMediaModel(BAKED_FAL_PRICES, 'veo3_lite')).toBeNull();
 
     // ...and they ARE priced on KIE, so the null above is about the gateway, not about the ids.
-    expect(findMediaModel(BAKED_MARKET_PRICES, 'nano-banana-2')).not.toBeNull();
+    expect(findMediaModel(BAKED_MARKET_PRICES, 'nano-banana-3')).not.toBeNull();
     expect(findMediaModel(BAKED_MARKET_PRICES, 'kling-3.0/video')).not.toBeNull();
-    expect(findMediaModel(BAKED_MARKET_PRICES, 'veo3_fast')).not.toBeNull();
+    expect(findMediaModel(BAKED_MARKET_PRICES, 'veo3_lite')).not.toBeNull();
   });
 });
 
@@ -202,12 +224,15 @@ describe('the gateways have different defaults', () => {
      * what proves each one is priced.
      */
     expect(mediaModelDefaults('KIE')).toEqual({
-      image: 'nano-banana-2',
+      image: 'nano-banana-3',
       video: 'kling-3.0/video',
-      googleVideo: 'veo3_fast',
-      videoAlternatives: ' Also: kling-2.6, bytedance/seedance-2, …',
+      googleVideo: 'veo3_lite',
+      videoAlternatives:
+        ' Also: kling-4.0/reference-to-video (newest Kling; resolution 720p, 1080p or 4k; 3-30s), ' +
+        'bytedance/seedance-2-5 and bytedance/seedance-2-5-flash (newest Seedance; Flash is 480p/720p), ' +
+        'kling-2.6, bytedance/seedance-2, …',
       videoModeHint: 'kling-3.0 tier: std (720p), pro (1080p) or 4K. Default std.',
-      videoResolutionHint: 'For seedance/grok models: 480p, 720p, 1080p, 4K.',
+      videoResolutionHint: 'For kling-4.0, seedance and grok models: 480p, 720p, 1080p, 4K (per model).',
       sound: {
         effect: 'suno/generate-sounds',
         music: 'suno/generate-music',
@@ -244,7 +269,7 @@ describe('the gateways have different defaults', () => {
    */
   it('prices every sound model in the gateway’s own baked list', () => {
     for (const provider of providersWithDefaults()) {
-      const models = SOUND_MODELS[provider];
+      const models = bakedSound(provider);
       const list = BAKED_BY_PROVIDER[provider];
 
       for (const model of [models.effect, models.music, ...models.speech]) {
@@ -262,21 +287,22 @@ describe('the gateways have different defaults', () => {
   });
 
   it('routes every fal sound model — a priced id with no route is refused before the debit', () => {
-    const fal = SOUND_MODELS.FAL;
+    const fal = bakedSound('FAL');
+    const catalogue = bakedMediaCatalogue('FAL');
 
     for (const model of [fal.effect, fal.music, ...fal.speech]) {
-      expect(falRouteFor(model), `${model} has no fal route`).not.toBeNull();
+      expect(findCatalogueModel(catalogue, model)?.endpoint, `${model} has no fal route`).toBe('fal-queue');
     }
   });
 
   it('CONTROL: a KIE sound id is not priced on fal, and a fal one not on KIE', () => {
-    expect(findMediaModel(BAKED_FAL_PRICES, SOUND_MODELS.KIE.effect)).toBeNull();
-    expect(findMediaModel(BAKED_MARKET_PRICES, SOUND_MODELS.FAL.effect)).toBeNull();
+    expect(findMediaModel(BAKED_FAL_PRICES, bakedSound('KIE').effect)).toBeNull();
+    expect(findMediaModel(BAKED_MARKET_PRICES, bakedSound('FAL').effect)).toBeNull();
   });
 
   it('soundKindForModel knows every gateway’s ids', () => {
     for (const provider of providersWithDefaults()) {
-      const models = SOUND_MODELS[provider];
+      const models = bakedSound(provider);
 
       expect(soundKindForModel(models.effect)).toBe('sound_effect');
       expect(soundKindForModel(models.music)).toBe('music');
@@ -298,11 +324,11 @@ describe('the gateways have different defaults', () => {
 
   it('spells Veo differently on each gateway — one character, and it is the whole defect', () => {
     /*
-     * The SAME model, two slugs: KIE wants `veo3_fast`, fal `fal-ai/veo3/fast`. No type can tell you which
+     * The SAME family, two slugs: KIE wants `veo3_lite`, fal `fal-ai/veo3/fast`. No type can tell you which
      * spelling a gateway wants, and the two look identical at a glance — so this is asserted on its
      * own rather than left inside the object comparison above, where a reviewer's eye slides past it.
      */
-    expect(mediaModelDefaults('KIE').googleVideo).toBe('veo3_fast');
+    expect(mediaModelDefaults('KIE').googleVideo).toBe('veo3_lite');
     expect(mediaModelDefaults('FAL').googleVideo).toBe('fal-ai/veo3/fast');
     expect(mediaModelDefaults('KIE').googleVideo).not.toBe(mediaModelDefaults('FAL').googleVideo);
   });
@@ -539,15 +565,16 @@ describe('provider-defaults.ts imports nothing from ~/lib/.server', () => {
 describe('generate_video never falls back to Google Veo', () => {
   it('no gateway has a Veo model as its general video default', () => {
     /*
-     * 🔴 THE RULE. Mutation that kills it: `FAL.video = 'fal-ai/veo3/fast'` — the shape a Veo default
+     * 🔴 THE RULE. Mutation that kills it: flagging `fal-ai/veo3/fast` as fal's catalogue video default — the shape a Veo default
      * shipped in for one live drive, which billed 128 credits of Veo from a tool that had asked for "a video".
      */
     for (const provider of providersWithDefaults()) {
       const { video } = mediaModelDefaults(provider);
 
-      expect(video === null || !isGoogleVideoModel(video), `${provider}.video is the Google model "${video}"`).toBe(
-        true,
-      );
+      expect(
+        video === null || !isGoogleVideoOn(provider, video),
+        `${provider}.video is the Google model "${video}"`,
+      ).toBe(true);
     }
   });
 
@@ -556,14 +583,18 @@ describe('generate_video never falls back to Google Veo', () => {
      * Without this, a predicate that returns `false` for everything satisfies the rule above while
      * permitting exactly what it bans. The ids are read from the REAL baked lists, both spellings.
      */
-    expect(isGoogleVideoModel('veo3-fast')).toBe(true); // hyphenated spelling
-    expect(isGoogleVideoModel('veo3_fast')).toBe(true); // KIE — one character apart
-    expect(isGoogleVideoModel('veo3')).toBe(true);
-    expect(isGoogleVideoModel('veo3_lite')).toBe(true);
+    expect(isGoogleVideoOn('KIE', 'veo3_fast')).toBe(true); // KIE — retired, read by its replacement
+    expect(isGoogleVideoOn('KIE', 'veo3')).toBe(true);
+    expect(isGoogleVideoOn('KIE', 'veo3_lite')).toBe(true);
+
+    // The retired Comet spelling is served by NO gateway, so the money path refuses it as unknown.
+    for (const provider of providersWithDefaults()) {
+      expect(findCatalogueModel(bakedMediaCatalogue(provider), 'veo3-fast'), provider).toBeNull();
+    }
 
     // ...and every gateway's declared Google model is caught by it.
     for (const provider of providersWithDefaults()) {
-      expect(isGoogleVideoModel(mediaModelDefaults(provider).googleVideo)).toBe(true);
+      expect(isGoogleVideoOn(provider, mediaModelDefaults(provider).googleVideo)).toBe(true);
     }
   });
 
@@ -572,17 +603,16 @@ describe('generate_video never falls back to Google Veo', () => {
      * The check used to be anchored at the START of the whole id, so `fal-ai/veo3/fast` read as NOT
      * Google — `generate_video` would have served fal's most expensive video from the general tool.
      */
-    expect(isGoogleVideoModel('fal-ai/veo3/fast')).toBe(true);
-    expect(isGoogleVideoModel('fal-ai/veo3')).toBe(true);
+    expect(isGoogleVideoOn('FAL', 'fal-ai/veo3/fast')).toBe(true);
+    expect(isGoogleVideoOn('FAL', 'fal-ai/veo3')).toBe(true);
 
-    // The earlier spellings still match.
-    expect(isGoogleVideoModel('veo3_fast')).toBe(true);
-    expect(isGoogleVideoModel('veo3-fast')).toBe(true);
+    // KIE's spelling still matches on KIE.
+    expect(isGoogleVideoOn('KIE', 'veo3_fast')).toBe(true);
 
     // CONTROL: fal's non-Google video stays non-Google, prefix and all.
-    expect(isGoogleVideoModel('fal-ai/kling-video/v3/standard/text-to-video')).toBe(false);
-    expect(isGoogleVideoModel('fal-ai/kling-video/v3/pro/text-to-video')).toBe(false);
-    expect(isGoogleVideoModel('xai/grok-imagine-video/text-to-video')).toBe(false);
+    expect(isGoogleVideoOn('FAL', 'fal-ai/kling-video/v3/standard/text-to-video')).toBe(false);
+    expect(isGoogleVideoOn('FAL', 'fal-ai/kling-video/v3/pro/text-to-video')).toBe(false);
+    expect(isGoogleVideoOn('FAL', 'xai/grok-imagine-video/text-to-video')).toBe(false);
   });
 
   it('CONTROL — it does not swallow the non-Google video models', () => {
@@ -591,7 +621,9 @@ describe('generate_video never falls back to Google Veo', () => {
      * much would refuse Kling and Seedance on the general tool, i.e. leave KIE with no video at all.
      */
     for (const id of ['kling-3.0/video', 'kling-2.6', 'bytedance/seedance-2', 'grok-imagine-video-1-5-preview']) {
-      expect(isGoogleVideoModel(id), `"${id}" is not a Google model`).toBe(false);
+      // Served as general video — so a `false` below is the guard's verdict, not an unknown id.
+      expect(findCatalogueModel(bakedMediaCatalogue('KIE'), id)?.role, id).toBe('video');
+      expect(isGoogleVideoOn('KIE', id), `"${id}" is not a Google model`).toBe(false);
     }
   });
 
@@ -603,7 +635,7 @@ describe('generate_video never falls back to Google Veo', () => {
     const kie = mediaModelDefaults('KIE').video;
 
     expect(kie).toBe('kling-3.0/video');
-    expect(isGoogleVideoModel(kie!)).toBe(false);
+    expect(isGoogleVideoOn('KIE', kie!)).toBe(false);
     expect(findMediaModel(BAKED_MARKET_PRICES, kie!)).not.toBeNull();
   });
 });

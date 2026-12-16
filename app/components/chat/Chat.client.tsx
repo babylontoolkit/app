@@ -57,7 +57,7 @@ import { describeTurnOutcome, KEEP_BUILDING_MESSAGE, type TurnOutcome } from '~/
 import { stripOpaqueContent } from '~/lib/context/opaque-files';
 import { applySettlement, canUseTier, sessionStore } from '~/lib/stores/session';
 import { modelTierStore } from '~/lib/stores/settings';
-import { DEFAULT_MODEL, DEFAULT_PROVIDER, PROVIDER_LIST } from '~/utils/constants';
+import { DEFAULT_MODEL, DEFAULT_PROVIDER, PROVIDER_LIST, WORK_DIR } from '~/utils/constants';
 import { cubicEasingFn } from '~/utils/easings';
 import { createScopedLogger, renderLogger } from '~/utils/logger';
 import { BaseChat } from './BaseChat';
@@ -129,13 +129,17 @@ import type { GameRegistryEntry } from '~/types/game-registry';
 import { logStore } from '~/lib/stores/logs';
 import { streamingState } from '~/lib/stores/streaming';
 import { filesToArtifacts } from '~/utils/fileUtils';
-import { supabaseConnection } from '~/lib/stores/supabase';
 import { defaultDesignScheme, type DesignScheme } from '~/types/design-scheme';
 import type { ElementInfo } from '~/components/workbench/Inspector';
 import type { TextUIPart, FileUIPart, Attachment } from '@ai-sdk/ui-utils';
 import { useMCPStore } from '~/lib/stores/mcp';
 import { syncMcpBridge, callMcpTool, mcpToolsAtom } from '~/lib/stores/mcpBridge';
 import { assetNotesAtom } from '~/lib/stores/assetNotes';
+import {
+  PROJECT_BACKEND_SETTINGS_PATH,
+  parseProjectBackendSettings,
+  type ProjectBackendSettings,
+} from '~/lib/game-backend/project-settings';
 import type { LlmErrorAlertType } from '~/types/actions';
 import {
   decideAutoRepair,
@@ -200,6 +204,32 @@ function readSettleableStatuses() {
       })),
     ),
   );
+}
+
+/** Where the open project's Game Backend settings sit in the file map (supabase-game-backend D38). */
+const BACKEND_SETTINGS_FILE = `${WORK_DIR}/${PROJECT_BACKEND_SETTINGS_PATH}`;
+
+/** What the agent is told about the open project's Game Backend (the server's `GameBackendNoteInput`). */
+interface AgentGameBackend {
+  projectRef: string;
+  gameId: string;
+  services: ProjectBackendSettings['services'];
+}
+
+/**
+ * The Game Backend the agent's note names (supabase-game-backend T10): sent only when the settings file has both
+ * a Supabase project and a game ID.
+ * @param settingsText - The text of `src/config/game-backend.json`, or `null` without the file.
+ * @returns The ref, game ID and Ready services, or `undefined` — nothing is sent.
+ */
+function agentGameBackend(settingsText: string | null): AgentGameBackend | undefined {
+  const settings = parseProjectBackendSettings(settingsText);
+
+  if (!settings.supabaseRef || !settings.gameId) {
+    return undefined;
+  }
+
+  return { projectRef: settings.supabaseRef, gameId: settings.gameId, services: settings.services };
 }
 
 /*
@@ -347,11 +377,6 @@ export const ChatImpl = memo(
     const [designScheme, setDesignScheme] = useState<DesignScheme>(defaultDesignScheme);
     const actionAlert = useStore(workbenchStore.alert);
     const deployAlert = useStore(workbenchStore.deployAlert);
-    const supabaseConn = useStore(supabaseConnection);
-    const selectedProject = supabaseConn.stats?.projects?.find(
-      (project) => project.id === supabaseConn.selectedProjectId,
-    );
-    const supabaseAlert = useStore(workbenchStore.supabaseAlert);
     const { activeProviders, promptId, contextOptimizationEnabled } = useSettings();
     const [llmErrorAlert, setLlmErrorAlert] = useState<LlmErrorAlertType | undefined>(undefined);
 
@@ -657,6 +682,12 @@ export const ChatImpl = memo(
      */
     const assetNotes = useStore(assetNotesAtom);
 
+    /* The open project's Game Backend for the agent's note (T10) — a render capture, like every body field. */
+    const backendSettingsFile = files[BACKEND_SETTINGS_FILE];
+    const backendSettingsText =
+      backendSettingsFile?.type === 'file' && !backendSettingsFile.isBinary ? backendSettingsFile.content : null;
+    const gameBackend = useMemo(() => agentGameBackend(backendSettingsText), [backendSettingsText]);
+
     /*
      * SELF-HEALING (§4.2.7, §4.2 item 7) — the client half.
      *
@@ -823,26 +854,13 @@ export const ChatImpl = memo(
         treeReplaced,
 
         designScheme,
-        supabase: {
-          isConnected: supabaseConn.isConnected,
-          hasSelectedProject: !!selectedProject,
-          credentials: {
-            supabaseUrl: supabaseConn?.credentials?.supabaseUrl,
-            anonKey: supabaseConn?.credentials?.anonKey,
-          },
-        },
 
         /*
-         * Game Backend (§4.15) — the SAME user-owned Supabase connection, described for the platform
-         * agent proxy so it scaffolds RLS-first. Only the PUBLIC project ref travels (never the
-         * management PAT), and the server independently refuses a ref that resolves to the platform
-         * Supabase (hard separation). This is what the `/api/agent` proxy actually reads; the upstream
-         * `supabase` block above is left in place for pull compatibility.
+         * Game Backend (§4.15, supabase-game-backend T10): the ref, game ID and Ready services of the project's
+         * committed `src/config/game-backend.json`, or nothing without one. Public facts only; the server keeps
+         * them only when the ref is the project row's own.
          */
-        gameBackend: {
-          connected: Boolean(supabaseConn.isConnected && selectedProject),
-          projectRef: supabaseConn.selectedProjectId,
-        },
+        gameBackend,
 
         /*
          * MCP tools actually RUNNING in this project's WebContainer (§4.14). The server uses these to
@@ -2842,6 +2860,13 @@ export const ChatImpl = memo(
      * on a usable chat, which is worse than the blank screen it replaces.
      */
     const startProject = async (options: Parameters<typeof runStartProject>[0]): Promise<StartProjectOutcome> => {
+      /*
+       * The cover goes up FIRST, synchronously — before the landing exit animation marks the chat started
+       * (~0.2 s) and before the gates and the project record, or the bare workspace shows in that gap
+       * (owner, 2026-12-15). `creating-project` documents why it is safe over the gates.
+       */
+      bootProgress.set({ step: 'creating-project' });
+
       try {
         const outcome = await runStartProject(options);
 
@@ -3694,8 +3719,6 @@ export const ChatImpl = memo(
         setImageDataList={setImageDataList}
         actionAlert={actionAlert}
         clearAlert={() => workbenchStore.clearAlert()}
-        supabaseAlert={supabaseAlert}
-        clearSupabaseAlert={() => workbenchStore.clearSupabaseAlert()}
         deployAlert={deployAlert}
         openProjectPlatform={openProjectPlatform}
         clearDeployAlert={() => workbenchStore.clearDeployAlert()}

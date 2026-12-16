@@ -4,8 +4,9 @@
  *
  * A Unity Engine or Unreal Engine game IS a build of a companion project on the user's computer, so creating
  * one needs the bridge: the server's bridge flag on, one of the user's paired helpers online, and that helper
- * reporting the engine. ThreeJS and BabylonJS never need it — the bridge adds Blender and Unity content, and
- * without it their scenes are built in code (the `BridgeAlert` says so).
+ * reporting the engine. A Generic Engine game needs the bridge too (owner, 2026-12-15), the flag on and a helper
+ * online, but no engine: it has no companion project. ThreeJS, BabylonJS and Phaser never need it — the bridge
+ * adds Blender and Unity content, and without it their scenes are built in code (the `BridgeAlert` says so).
  *
  * The readiness comes from `GET /api/bridge/devices`, the only bridge probe that needs no project (404 when
  * the bridge is off). It is read when the landing page mounts, when the platform panel opens, when the
@@ -28,10 +29,12 @@ export const BRIDGE_REQUIREMENT_REASONS = {
 } as const;
 
 /**
- * The platforms whose game IS a build of its companion project, so one cannot be created without the bridge. The
- * others (ThreeJS, BabylonJS) have a companion too, but their scenes can also be built in code: never gated.
+ * The platforms that cannot be created without the bridge: Unity Engine and Unreal Engine, whose game IS a build of
+ * its companion project, and Generic Engine (owner, 2026-12-15), which has no companion and needs only a helper
+ * online. ThreeJS and BabylonJS have a companion too, but their scenes can also be built in code, and Phaser has
+ * none: never gated.
  */
-const PLATFORMS_BUILT_FROM_COMPANION: readonly GamePlatformId[] = ['unity', 'unreal'];
+const PLATFORMS_GATED_ON_BRIDGE: readonly GamePlatformId[] = ['unity', 'unreal', 'generic'];
 
 /** What the bridge's helper reports about Blender — the version and whether it is usable (5.3 or newer). */
 export interface BridgeBlenderReadiness {
@@ -101,10 +104,10 @@ let inFlightRefresh: Promise<BridgeReadiness | null> | null = null;
 /**
  * Whether creating a project on this platform needs the bridge at all.
  * @param platform - The game platform.
- * @returns True for Unity Engine and Unreal Engine; false for ThreeJS and BabylonJS.
+ * @returns True for Unity Engine, Unreal Engine and Generic Engine; false for ThreeJS, BabylonJS and Phaser.
  */
 export function platformNeedsBridge(platform: GamePlatformId): boolean {
-  return PLATFORMS_BUILT_FROM_COMPANION.includes(platform);
+  return PLATFORMS_GATED_ON_BRIDGE.includes(platform);
 }
 
 /**

@@ -448,7 +448,7 @@ function stringList(value: unknown): string[] {
 
 /**
  * The `/play` part of a check result as the server reads it. `note` is a platform probe's remark that
- * does NOT fail the check — an Unreal Engine or Unity Engine frame that runs without its message bridge.
+ * does NOT fail the check — a Generic Engine, Unreal Engine or Unity Engine frame that runs without its message bridge.
  */
 type CheckedPlay = NonNullable<GameCheckResult['play']> & { note?: string };
 
@@ -518,6 +518,16 @@ export function gameNotRunningSentence(gamePlatform: GamePlatformId | undefined,
         `The ThreeJS game did not start rendering on /play for ${modeName}: ` +
         'window.GameManager.DebugState never reported a drawn frame and no game canvas was found.'
       );
+    case 'phaser':
+      return (
+        `The Phaser game did not start on /play for ${modeName}: ` +
+        'window.GameManager.DebugState never reported a running game with a created scene and no game canvas was found.'
+      );
+    case 'generic':
+      return (
+        'The Generic Engine game frame did not run on /play — check that the game page (game/index.html) loads, or that ' +
+        'VITE_SCENE_BASE_URL in .env points at the served game page.'
+      );
     case 'unreal':
     case 'unity':
       return (
@@ -539,6 +549,9 @@ function playEvidenceLine(gamePlatform: GamePlatformId | undefined, play: Checke
   switch (gamePlatform ?? LEGACY_GAME_PLATFORM) {
     case 'threejs':
       return `Game: rendering=${play.hasScene} meshes=${play.meshes} frameDrawn=${play.ready}`;
+    case 'phaser':
+      return `Game: running=${play.hasScene} objects=${play.meshes} frameDrawn=${play.ready}`;
+    case 'generic':
     case 'unreal':
     case 'unity':
       return `Game frame: running=${play.hasScene} bridge=${play.ready ? 'connected' : 'not connected'}`;
@@ -817,7 +830,7 @@ export function createWorkspaceTools(ctx: WorkspaceToolContext): Record<string, 
     description:
       'Verify the game actually works: type-checks the project (`tsc -b`), loads the landing page, and ' +
       'enters /play to check the game runs on the project’s game platform — with `gameMode` (the registered ' +
-      'game mode) on BabylonJS and ThreeJS; on Unreal Engine and Unity Engine `gameMode` is optional and the game ' +
+      'game mode) on BabylonJS, ThreeJS and Phaser; on Generic Engine, Unreal Engine and Unity Engine `gameMode` is optional and the game ' +
       'frame is checked. Collects runtime errors and returns a screenshot you can SEE. Call it after you ' +
       'change files, fix what it reports, and call it again until it passes. Your turn is not done until it passes.',
     parameters: z.object({

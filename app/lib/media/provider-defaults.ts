@@ -45,6 +45,15 @@
  * agent gets, rather than a second opinion about them.
  */
 import type { ImageProviderName } from './image-capabilities';
+import {
+  bakedMediaCatalogue,
+  catalogueModels,
+  defaultModelFor,
+  findCatalogueModel,
+  type MediaCatalogue,
+} from './media-catalogue';
+import type { MediaRole } from './media-catalogue-types';
+import { bakedCatalogueFields } from './baked-catalogue';
 
 export interface MediaModelDefaults {
   /** `generate_image` when the agent names no model. */
@@ -120,8 +129,20 @@ export interface MediaModelDefaults {
 export type SoundKind = 'sound_effect' | 'music' | 'speech';
 
 /** Suno version options — a REQUEST option, never a price key (every version costs the same). */
-export const SUNO_EFFECT_VERSIONS = ['V5', 'V5_5'] as const;
-export const SUNO_MUSIC_VERSIONS = ['V4', 'V4_5', 'V4_5PLUS', 'V4_5ALL', 'V5', 'V5_5'] as const;
+export const SUNO_EFFECT_VERSIONS = ['V5', 'V5_5', 'V6', 'V6_1'] as const;
+export const SUNO_MUSIC_VERSIONS = [
+  'V4',
+  'V4_5',
+  'V4_5PLUS',
+  'V4_5ALL',
+  'V5',
+  'V5_5',
+  'V6',
+  'V6_MINI',
+  'V6_WILD',
+  'V6_1',
+  'V6_1_WILD',
+] as const;
 
 /**
  * How a gateway's sound arguments are spoken — which validator and which tool text apply.
@@ -143,6 +164,19 @@ export interface SoundModels {
 
   /** Speech model ids, the default FIRST. */
   speech: readonly string[];
+
+  /**
+   * The speech models that accept a `language_code` — a subset of `speech`. Data, never an id test:
+   * the rule used to be "the one whose id contains `turbo`", which stopped being one model the day
+   * ElevenLabs v4 and v4 Turbo shipped (both take a language code).
+   */
+  speechLanguageModels: readonly string[];
+
+  /**
+   * The speech models with NO `speed` / `style` input (ElevenLabs v4). The validator refuses those
+   * options for them before any debit, rather than sending a field the model rejects after it.
+   */
+  speechWithoutSpeedOrStyle: readonly string[];
 
   /**
    * The voice names this gateway accepts, the default FIRST — or `null` when any voice name or id is
@@ -168,35 +202,42 @@ export interface SoundModels {
 }
 
 /**
- * The canonical sound model ids per gateway, named ONCE.
- *
- * These strings are a price-list key, a wire route and a payload shape all at the same time, read by
- * the service, the agent tool and the Media panel. Three copies of one id is how a model gets priced
- * under one spelling and created under another — `isSecretPath`'s rule, applied to a model slug.
- *
- * A RECORD, never a ternary: a gateway added to `ImageProviderName` must state its catalogue here or
- * fail to compile.
+ * The facts about how a gateway speaks sound that are NOT a model list: its dialect, the voices and Suno
+ * versions it accepts, the effect length bounds, and which speech models take a language code or refuse
+ * speed / style. The model ids themselves (effect, music, speech) come from the catalogue
+ * (`soundModelsFor`), so a sound model promoted and tested in Admin needs no code here.
  */
-export const SOUND_MODELS: Readonly<Record<ImageProviderName, SoundModels>> = {
+export type SoundGatewayFacts = Omit<SoundModels, 'effect' | 'music' | 'speech'>;
+
+/**
+ * Each gateway's sound facts, named ONCE (SPEC §4.16).
+ *
+ * A RECORD, never a ternary: a gateway added to `ImageProviderName` must state its facts here or fail to
+ * compile. `speechLanguageModels` / `speechWithoutSpeedOrStyle` name model ids because the catalogue has
+ * no capability for those wire inputs yet; they are validator facts about a model's input schema, never
+ * the list of models a gateway serves.
+ */
+export const SOUND_GATEWAY_FACTS: Readonly<Record<ImageProviderName, SoundGatewayFacts>> = {
   KIE: {
     dialect: 'suno',
-    effect: 'suno/generate-sounds',
-    music: 'suno/generate-music',
-    speech: ['elevenlabs/text-to-speech-multilingual-v2', 'elevenlabs/text-to-speech-turbo-2-5'],
+    speechLanguageModels: [
+      'elevenlabs/text-to-speech-turbo-2-5',
+      'elevenlabs/text-to-speech-v4',
+      'elevenlabs/text-to-speech-v4-turbo',
+    ],
+    speechWithoutSpeedOrStyle: ['elevenlabs/text-to-speech-v4', 'elevenlabs/text-to-speech-v4-turbo'],
     voices: null,
     musicOptions: { effectVersions: SUNO_EFFECT_VERSIONS, musicVersions: SUNO_MUSIC_VERSIONS },
     effectSeconds: null,
   },
 
-  /*
-   * fal.ai — each id is the fal model path, its price-list key (`baked-fal-prices.ts`) and its route
-   * (`fal-routes.ts`). Voices are fal's documented ElevenLabs names (read 2026-10-01).
-   */
+  /* fal.ai — voices are fal's documented ElevenLabs names (read 2026-10-01). */
   FAL: {
     dialect: 'elevenlabs-minimax',
-    effect: 'fal-ai/elevenlabs/sound-effects/v2',
-    music: 'fal-ai/minimax-music/v2.6',
-    speech: ['fal-ai/elevenlabs/tts/multilingual-v2', 'fal-ai/elevenlabs/tts/turbo-v2.5'],
+
+    /* fal's dialect validator takes no language code or speed / style for speech; unread there. */
+    speechLanguageModels: [],
+    speechWithoutSpeedOrStyle: [],
     voices: [
       'Rachel',
       'Aria',
@@ -225,9 +266,74 @@ export const SOUND_MODELS: Readonly<Record<ImageProviderName, SoundModels>> = {
   },
 };
 
-/** A gateway's sound catalogue, or `null` for one this table does not know (never KIE's by default). */
-export function soundModelsFor(provider: ImageProviderName | string): SoundModels | null {
-  return Object.hasOwn(SOUND_MODELS, provider) ? SOUND_MODELS[provider as ImageProviderName] : null;
+/**
+ * A gateway's sound facts, or `null` for a gateway that serves no sound (never KIE's by default).
+ * @param provider - The gateway.
+ * @returns The facts, or `null`.
+ */
+function soundFactsFor(provider: ImageProviderName | string): SoundGatewayFacts | null {
+  return Object.hasOwn(SOUND_GATEWAY_FACTS, provider) ? SOUND_GATEWAY_FACTS[provider as ImageProviderName] : null;
+}
+
+/**
+ * The default model id of a role: the given catalogue's, else the gateway's baked catalogue's (so an
+ * active catalogue that serves no model of the role still names the id a quote then refuses, with the
+ * available models named, before any debit).
+ * @param catalogue - The catalogue to read first.
+ * @param provider - The gateway whose baked catalogue answers when `catalogue` has no model of the role.
+ * @param role - The role.
+ * @returns The default model id, or `null` when neither catalogue serves the role.
+ */
+function catalogueDefaultId(catalogue: MediaCatalogue, provider: string, role: MediaRole): string | null {
+  return (defaultModelFor(catalogue, role) ?? defaultModelFor(bakedMediaCatalogue(provider), role))?.id ?? null;
+}
+
+/**
+ * The speech model ids a catalogue shows, its default FIRST, then the rest in catalogue order.
+ * @param catalogue - The catalogue.
+ * @returns The ids (empty when it serves no speech).
+ */
+function speechIdsDefaultFirst(catalogue: MediaCatalogue): string[] {
+  const speechDefault = defaultModelFor(catalogue, 'speech');
+
+  if (!speechDefault) {
+    return [];
+  }
+
+  const others = catalogueModels(catalogue, 'speech').filter((model) => model !== speechDefault);
+
+  return [speechDefault.id, ...others.map((model) => model.id)];
+}
+
+/**
+ * A gateway's sound catalogue, or `null` for a gateway with no sound facts or no sound models.
+ *
+ * The priced ids (effect, music, speech — default first) are the catalogue's visible ones, so a speech
+ * model promoted and tested in Admin is accepted by the validators with no code; the dialect, voices and
+ * version options are the gateway's facts. A role the given catalogue does not serve is answered from
+ * the gateway's baked catalogue.
+ * @param provider - The gateway.
+ * @param catalogue - The gateway's resolved catalogue (default: its baked one).
+ * @returns The sound catalogue, or `null`.
+ */
+export function soundModelsFor(provider: ImageProviderName | string, catalogue?: MediaCatalogue): SoundModels | null {
+  const facts = soundFactsFor(provider);
+
+  if (!facts) {
+    return null;
+  }
+
+  const source = catalogue ?? bakedMediaCatalogue(provider);
+  const effect = catalogueDefaultId(source, provider, 'sound-effect');
+  const music = catalogueDefaultId(source, provider, 'music');
+  const speech = speechIdsDefaultFirst(source);
+  const speechIds = speech.length > 0 ? speech : speechIdsDefaultFirst(bakedMediaCatalogue(provider));
+
+  if (!effect || !music || speechIds.length === 0) {
+    return null;
+  }
+
+  return { ...facts, effect, music, speech: speechIds };
 }
 
 /**
@@ -238,7 +344,7 @@ export function soundModelsFor(provider: ImageProviderName | string): SoundModel
  * and a body sent with another bills a clip that was never rendered.
  */
 export function soundEffectSeconds(provider: ImageProviderName | string, requested?: number): number | undefined {
-  const range = soundModelsFor(provider)?.effectSeconds;
+  const range = soundFactsFor(provider)?.effectSeconds;
 
   return range ? (requested ?? range.default) : requested;
 }
@@ -246,57 +352,94 @@ export function soundEffectSeconds(provider: ImageProviderName | string, request
 /**
  * Which sound kind a model id is, or `null` when it is not a sound model at all.
  *
- * The ONE writer of that question — `endpointFor`, `buildProviderPayload` and `deriveDestPath` all
- * ask it, and three private spellings is the `isGoogleVideoModel` lesson repeating. Every gateway's
- * ids are checked, through the table, so a fal id is never mistaken for "not sound".
+ * The ONE writer of that question — the Media panel, the sound validators and the agent tools all
+ * ask it, and three private spellings of one question drift apart. The answer is the
+ * model's catalogue ROLE: the given catalogue's, else every gateway's baked one (so a fal id is never
+ * mistaken for "not sound").
+ * @param model - The model id (or alias).
+ * @param catalogue - The gateway's resolved catalogue, when the caller has one.
+ * @returns The sound kind, or `null` when the model is not a sound model the catalogue shows.
  */
-export function soundKindForModel(model: string): SoundKind | null {
-  const id = model.trim();
+export function soundKindForModel(model: string, catalogue?: MediaCatalogue): SoundKind | null {
+  const catalogues = catalogue ? [catalogue] : providersWithDefaults().map((provider) => bakedMediaCatalogue(provider));
 
-  for (const catalogue of Object.values(SOUND_MODELS)) {
-    if (id === catalogue.effect) {
-      return 'sound_effect';
-    }
+  for (const candidate of catalogues) {
+    const entry = findCatalogueModel(candidate, model);
 
-    if (id === catalogue.music) {
-      return 'music';
-    }
-
-    if (catalogue.speech.includes(id)) {
-      return 'speech';
+    if (entry) {
+      return soundKindForRole(entry.role);
     }
   }
 
   return null;
 }
 
-/** The `{effect, music, speech}` defaults a gateway's sound catalogue implies (speech: its first id). */
-function soundDefaults(models: SoundModels): NonNullable<MediaModelDefaults['sound']> {
-  return { effect: models.effect, music: models.music, speech: models.speech[0] };
+/** The sound kind each audio role is, in `generate_sound`'s vocabulary. */
+const SOUND_KIND_BY_ROLE: Readonly<Partial<Record<MediaRole, SoundKind>>> = {
+  'sound-effect': 'sound_effect',
+  music: 'music',
+  speech: 'speech',
+};
+
+/**
+ * The sound kind a catalogue role is, or `null` for a role that is not sound.
+ * @param role - The model's catalogue role.
+ * @returns The sound kind, or `null`.
+ */
+export function soundKindForRole(role: MediaRole): SoundKind | null {
+  return SOUND_KIND_BY_ROLE[role] ?? null;
 }
 
-const DEFAULTS: Record<ImageProviderName, MediaModelDefaults> = {
+/**
+ * Kling 3.0's quality tier when none is named — `std` (720p), the cheapest. ONE constant, read by the
+ * tool, the hint and the payload builder: the builder once defaulted to `pro` while the tool and the
+ * hint said `std`, so an unnamed tier would have been priced as one thing and rendered as another.
+ */
+export const KLING_3_DEFAULT_MODE = bakedStringDefault('kling-3.0/video', 'mode', 'std');
+
+/**
+ * Kling 4.0's resolution when none is named — the cheapest priced row. Read by the tool AND the
+ * payload builder, for the same reason as `KLING_3_DEFAULT_MODE`: Kling 4.0 prices on `resolution`,
+ * so the row the quote picks and the clip the payload asks for must come from one value.
+ */
+export const KLING_4_DEFAULT_RESOLUTION = bakedStringDefault('kling-4.0/reference-to-video', 'resolution', '720p');
+
+/**
+ * One KIE model's baked catalogue default as a string — the catalogue is the one source of these knobs.
+ * @param modelId - The baked KIE model id.
+ * @param key - The option.
+ * @param fallback - Used only if the baked catalogue stops naming the default.
+ * @returns The default.
+ */
+function bakedStringDefault(modelId: string, key: string, fallback: string): string {
+  const value = bakedCatalogueFields('KIE', modelId)?.defaults[key];
+
+  return typeof value === 'string' ? value : fallback;
+}
+
+/** The parts of a gateway's defaults that are prose and wire facts, never model ids. */
+type MediaToolHints = Pick<
+  MediaModelDefaults,
+  'videoAlternatives' | 'videoModeHint' | 'videoResolutionHint' | 'googleVideoResolutions'
+>;
+
+/**
+ * Each gateway's tool hints. The model ids are not here: they come from the catalogue
+ * (`mediaModelDefaults`), so this table names no default a deploy could drift from.
+ */
+const MEDIA_TOOL_HINTS: Readonly<Record<ImageProviderName, MediaToolHints>> = {
   KIE: {
-    image: 'nano-banana-2',
-    video: 'kling-3.0/video',
-    googleVideo: 'veo3_fast',
-    videoAlternatives: ' Also: kling-2.6, bytedance/seedance-2, …',
-    videoModeHint: 'kling-3.0 tier: std (720p), pro (1080p) or 4K. Default std.',
-    videoResolutionHint: 'For seedance/grok models: 480p, 720p, 1080p, 4K.',
-    sound: soundDefaults(SOUND_MODELS.KIE),
+    videoAlternatives:
+      ' Also: kling-4.0/reference-to-video (newest Kling; resolution 720p, 1080p or 4k; 3-30s), ' +
+      'bytedance/seedance-2-5 and bytedance/seedance-2-5-flash (newest Seedance; Flash is 480p/720p), ' +
+      'kling-2.6, bytedance/seedance-2, …',
+    videoModeHint: `kling-3.0 tier: std (720p), pro (1080p) or 4K. Default ${KLING_3_DEFAULT_MODE}.`,
+    videoResolutionHint: 'For kling-4.0, seedance and grok models: 480p, 720p, 1080p, 4K (per model).',
     googleVideoResolutions: ['720p', '1080p', '4k'],
   },
 
-  /*
-   * fal.ai (media-only gateway, `_specs/media-gateways_plan.md` T3). Every id is the fal model path,
-   * which is also its price-list key (`baked-fal-prices.ts`) and its route (`fal-routes.ts`).
-   */
+  /* fal.ai (media-only gateway, `_specs/media-gateways_plan.md` T3). */
   FAL: {
-    image: 'fal-ai/nano-banana-2',
-
-    /* Kling, never Veo — the owner rule this field's doc comment states. */
-    video: 'fal-ai/kling-video/v3/standard/text-to-video',
-    googleVideo: 'fal-ai/veo3/fast',
     videoAlternatives:
       ' Also: fal-ai/kling-video/v3/pro/text-to-video (higher quality), ' +
       'xai/grok-imagine-video/text-to-video (cheapest; resolution 480p or 720p).',
@@ -305,13 +448,17 @@ const DEFAULTS: Record<ImageProviderName, MediaModelDefaults> = {
     videoModeHint: '',
     videoResolutionHint: 'Grok Imagine only: 480p or 720p. Default 720p.',
 
-    /* ElevenLabs effects and speech, MiniMax music (T6). */
-    sound: soundDefaults(SOUND_MODELS.FAL),
-
     /* fal's Veo takes `720p` / `1080p` only — no 4k. */
     googleVideoResolutions: ['720p', '1080p'],
   },
 };
+
+/**
+ * The id named when neither the active nor the baked catalogue serves a role. Not a model: a quote
+ * refuses it as unknown, naming the available models, before any debit. The baked catalogue serves
+ * image and Google video on every gateway (`provider-defaults.spec.ts`), so this is never reached there.
+ */
+const UNSERVED_MODEL_ID = '';
 
 /**
  * The defaults for a gateway.
@@ -319,40 +466,83 @@ const DEFAULTS: Record<ImageProviderName, MediaModelDefaults> = {
  * ⚠️ An unrecognised provider falls back to **KIE's** table rather than throwing: this is called from
  * inside a tool's `execute`, and a throw there kills a generation the user has already paid for. A
  * wrong-but-priced default is refused before any debit and names the alternatives; a throw is not.
+ * @param provider - The gateway.
+ * @param catalogue - The gateway's resolved catalogue (default: its baked one).
+ * @returns The gateway's defaults.
  */
-export function mediaModelDefaults(provider: ImageProviderName | string): MediaModelDefaults {
-  return DEFAULTS[provider as ImageProviderName] ?? DEFAULTS.KIE;
+export function mediaModelDefaults(
+  provider: ImageProviderName | string,
+  catalogue?: MediaCatalogue,
+): MediaModelDefaults {
+  const gateway: ImageProviderName = isKnownGateway(provider) ? provider : 'KIE';
+  const source = catalogue ?? bakedMediaCatalogue(gateway);
+
+  /*
+   * 🔴 THE MODEL IDS COME FROM THE CATALOGUE (FR8) — its `isDefault` row per role, else the role's first
+   * visible model, else the gateway's baked catalogue — so the panel, the tools and the money path name
+   * one default. `video` has no baked fallback on purpose: `null` refuses an unqualified call for free.
+   */
+  const sound = soundModelsFor(gateway, source);
+
+  return {
+    ...MEDIA_TOOL_HINTS[gateway],
+    image: catalogueDefaultId(source, gateway, 'image') ?? UNSERVED_MODEL_ID,
+    video: defaultModelFor(source, 'video')?.id ?? null,
+    googleVideo: catalogueDefaultId(source, gateway, 'google-video') ?? UNSERVED_MODEL_ID,
+    sound: sound ? { effect: sound.effect, music: sound.music, speech: sound.speech[0] } : null,
+  };
 }
 
 /**
- * Is this id a Google/Veo video model?
- *
- * 🔴 THE OTHER HALF OF THE OWNER RULE. Removing the Google DEFAULT stops `generate_video` drifting
- * onto Veo by itself; this stops it being driven there by a model that named the id on the general
- * tool. "You have to explicitly ask for Google video" means calling `generate_google_video` — not
- * mentioning a Veo id somewhere else — and without this the separation is advice rather than a wall.
- * `protocol-strip`'s rule: no prompt wording reliably stops a model, so the pipeline has to refuse.
- *
- * ⚠️ Matches on the FAMILY, after stripping separators, because the gateways spell the same model
- * `veo3_fast`, `veo3-fast` and `fal-ai/veo3/fast`, and a future `veo4` must not need a new entry here. It is deliberately
- * NOT a hardcoded id list: an id list is a thing that goes stale the next time a vendor ships a model,
- * silently, in the expensive direction.
+ * True when `provider` is a gateway this module has defaults for.
+ * @param provider - The gateway name.
+ * @returns True for a known gateway.
  */
-export function isGoogleVideoModel(model: string): boolean {
-  /*
-   * Per PATH SEGMENT: fal prefixes its vendor (`fal-ai/veo3/fast`, `fal-ai/veo3`), so a test anchored
-   * at the start of the whole id read fal's Veo as NOT Google — and `generate_video` would have served
-   * the most expensive video on the gateway from the general tool. `kling-video/…` and
-   * `grok-imagine-video/…` have no segment starting `veo<digit>`, so they stay non-Google.
-   */
-  return model
-    .trim()
-    .toLowerCase()
-    .split('/')
-    .some((segment) => /^veo\d/.test(segment.replace(/[-_.]/g, '')));
+function isKnownGateway(provider: string): provider is ImageProviderName {
+  return Object.hasOwn(MEDIA_TOOL_HINTS, provider);
+}
+
+/** The part of a price list this needs — client-safe, so the server's list type is not imported. */
+export interface PricedMediaIds {
+  media: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * The image model `generate_image` (and the Media panel) uses when none is named (D7, FR8).
+ *
+ * With the gateway's resolved `catalogue`: its image default (`defaultModelFor`). Otherwise, from the
+ * baked catalogue restricted to the ids `list` prices: the flagged default, else the first priced image
+ * model in catalogue order — so an operator list promoted before Nano Banana 3 existed keeps rendering on
+ * Nano Banana 2 rather than defaulting to a model it cannot bill. With nothing priced, the gateway's
+ * static default (which a quote then refuses with the available models named, before any debit).
+ * @param list - The gateway's active price list, when the caller has one.
+ * @param provider - The gateway.
+ * @param catalogue - The gateway's resolved catalogue, when the caller has one (it wins over `list`).
+ * @returns The default image model id.
+ */
+export function resolveDefaultImageModel(
+  list: PricedMediaIds | null | undefined,
+  provider: ImageProviderName | string,
+  catalogue?: MediaCatalogue,
+): string {
+  const fallback = mediaModelDefaults(provider).image;
+
+  if (catalogue) {
+    return defaultModelFor(catalogue, 'image')?.id ?? fallback;
+  }
+
+  if (!list || !isKnownGateway(provider)) {
+    return fallback;
+  }
+
+  const priced = catalogueModels(bakedMediaCatalogue(provider), 'image').filter((model) =>
+    Object.hasOwn(list.media, model.id),
+  );
+
+  return (priced.find((model) => model.isDefault) ?? priced[0])?.id ?? fallback;
 }
 
 /** Every gateway this table knows, for the specs to iterate rather than re-list. */
 export function providersWithDefaults(): ImageProviderName[] {
-  return Object.keys(DEFAULTS) as ImageProviderName[];
+  return Object.keys(MEDIA_TOOL_HINTS) as ImageProviderName[];
 }

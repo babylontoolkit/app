@@ -1,9 +1,22 @@
 {
-  "$comment": "The game registry (SPEC §4.4) — DATA, not code. Becomes a Supabase table in Stage 3; the column names here are the column names there. `platforms` names the four game platforms and the ONE starter repo each is cloned from (its `framework_dir` and `sentinel_files` are what a snapshot must contain to validate). Every entry names its `platform`; its `source_class` must name a file that exists in that platform's starter @ `class_library_dir` (empty for Unreal Engine and Unity Engine, which have no class library), and `scene_url` must be servable with permissive CORS (the framework preloads it cross-origin). Exactly one active entry per platform is its fallback.",
+  "$comment": "The game registry (SPEC §4.4) — DATA, not code. Becomes a Supabase table in Stage 3; the column names here are the column names there. `platforms` names the six game platforms, in the order the platform card lists them, and the ONE starter repo each is cloned from (its `framework_dir` and `sentinel_files` are what a snapshot must contain to validate). Every entry names its `platform`; its `source_class` must name a file that exists in that platform's starter @ `class_library_dir` (empty for Generic Engine, Unreal Engine and Unity Engine, which have no class library), and `scene_url` must be servable with permissive CORS (the framework preloads it cross-origin). Exactly one active entry per platform is its fallback.",
   "platforms": [
+    {
+      "id": "phaser",
+      "label": "Phaser",
+      "tag": "2D · WebGL",
+      "description": "A Phaser 2D game — sprites, Arcade physics, tilemaps and cameras, rendered with WebGL — code your game from the ground up.",
+      "starter_repo": "codewrxai/PhaserTemplate",
+      "framework_dir": "src/phaser",
+      "read_only_dirs": ["src/phaser/classes", "src/phaser/system"],
+      "sentinel_files": ["package.json", "src/phaser/globals.ts", "src/phaser/system/phaser.tsx"],
+      "class_library_dir": "src/phaser/classes",
+      "globals_path": "src/phaser/system/phaser.tsx"
+    },
     {
       "id": "threejs",
       "label": "ThreeJS",
+      "tag": "3D · Lightweight",
       "description": "A lightweight ThreeJS scene with a sky, a sun and an orbit camera — code your game from the ground up.",
       "starter_repo": "codewrxai/ThreeTemplate",
       "framework_dir": "src/three",
@@ -15,6 +28,7 @@
     {
       "id": "babylonjs",
       "label": "BabylonJS",
+      "tag": "3D · Full Engine",
       "description": "The Babylon Toolkit game engine — physics, characters, vehicles and Unity-exported scenes, built for the web.",
       "starter_repo": "codewrxai/AppTemplate",
       "framework_dir": "src/babylon",
@@ -26,6 +40,7 @@
     {
       "id": "unity",
       "label": "Unity Engine",
+      "tag": "Unity web build",
       "description": "Your Unity game in the browser — the web home page, loading screen and overlay around your Unity WebGL build.",
       "starter_repo": "codewrxai/UnityTemplate",
       "framework_dir": "src/unity",
@@ -35,11 +50,27 @@
     {
       "id": "unreal",
       "label": "Unreal Engine",
+      "tag": "Unreal web build",
       "description": "Your Unreal Engine game in the browser — the web home page, loading screen and overlay around your Unreal web build.",
       "starter_repo": "codewrxai/UnrealTemplate",
       "framework_dir": "src/unreal",
       "read_only_dirs": ["src/unreal/system"],
       "sentinel_files": ["package.json", "src/unreal/globals.ts", "src/unreal/system/viewer.tsx"]
+    },
+    {
+      "id": "generic",
+      "label": "Generic Engine",
+      "tag": "Any HTML game",
+      "description": "Any HTML game in a frame — your own page or another engine's web export — with the web home page, loading screen and overlay around it.",
+      "starter_repo": "codewrxai/WindowTemplate",
+      "framework_dir": "src/window",
+      "read_only_dirs": ["src/window/system"],
+      "sentinel_files": [
+        "package.json",
+        "src/window/globals.ts",
+        "src/window/system/viewer.tsx",
+        "public/codewrx-bridge.js"
+      ]
     }
   ],
   "toolkit_version": "9.15",
@@ -211,6 +242,18 @@
       "is_fallback": true
     },
     {
+      "id": "gm_phaser_blank_v1",
+      "platform": "phaser",
+      "title": "Blank Canvas",
+      "genre": "blank",
+      "description": "A small Phaser 2D scene with a player you move with the arrow keys, a few collectibles and a camera that follows. Start from scratch and build your own 2D game.",
+      "source_class": "DefaultGameMode.ts",
+      "match_keywords": [],
+      "icon": "i-ph:square-half",
+      "is_active": true,
+      "is_fallback": true
+    },
+    {
       "id": "gm_unreal_v1",
       "platform": "unreal",
       "title": "Unreal Engine Game",
@@ -228,6 +271,18 @@
       "title": "Unity Engine Game",
       "genre": "blank",
       "description": "The web home page, loading screen and in-game overlay for your Unity game. Connect your Unity WebGL build when it is ready.",
+      "source_class": "",
+      "match_keywords": [],
+      "icon": "i-ph:game-controller",
+      "is_active": true,
+      "is_fallback": true
+    },
+    {
+      "id": "gm_generic_v1",
+      "platform": "generic",
+      "title": "Generic Engine Game",
+      "genre": "blank",
+      "description": "The web home page, loading screen and in-game overlay for any HTML game — Phaser, PixiJS or your own canvas code — running in its own page.",
       "source_class": "",
       "match_keywords": [],
       "icon": "i-ph:game-controller",

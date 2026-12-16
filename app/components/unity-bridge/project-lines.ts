@@ -44,6 +44,9 @@ function versionNumbers(version: string): number[] {
   return [0, 1, 2].map((index) => Number.parseInt(parts[index] ?? '', 10) || 0);
 }
 
+/** What the dialog says about a game whose platform has no companion project (Phaser, Generic Engine). */
+export const NO_COMPANION_PLATFORM_SENTENCE = 'None — this game is built in code, with no editor project.';
+
 /** What the dialog says about the open game's companion project. */
 export interface GameCompanionLine {
   text: string;
@@ -65,11 +68,17 @@ export function describeGameCompanion(
   platform: GamePlatformId,
   hello: BridgeHello | undefined,
 ): GameCompanionLine {
+  const platformEngine = COMPANION_ENGINE_BY_PLATFORM[platform];
+
+  if (!platformEngine) {
+    return { text: NO_COMPANION_PLATFORM_SENTENCE };
+  }
+
   const own = companionOnPlatform(companion, platform);
 
   if (!own) {
     return {
-      text: `No project yet — the AI creates ${projectOfEngine(COMPANION_ENGINE_BY_PLATFORM[platform])} when the game first needs one.`,
+      text: `No project yet — the AI creates ${projectOfEngine(platformEngine)} when the game first needs one.`,
     };
   }
 

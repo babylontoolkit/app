@@ -7,9 +7,26 @@
  *
  * The route (`/api/admin/market-prices`) is the security boundary and the validator; this component
  * renders what it returns and shows every validation error on a refused promotion.
+ *
+ * When a PROMOTED list is active, new baked-catalogue models price nothing until an operator adopts
+ * them (plan D7): the route's `catalogueDiff` drives a notice and an "Adopt baked updates" action,
+ * which the route recomputes and promotes server-side as a new, rollback-able version.
+ *
+ * The **New models** view (`NewModelsSection`, FR12–FR15) finds what a vendor lists that the active list
+ * lacks and merges an adopted row into this panel's JSON draft (`mergeIntoDraft`); the media table flags
+ * models the catalogue hides (`catalogueIssues`: untested, retired, …). Nothing changes until Promote.
  */
 import { useEffect, useState } from 'react';
 import { toast } from 'react-toastify';
+import {
+  HIDDEN_CHIP,
+  NewModelsSection,
+  type AdoptSection,
+  type CatalogueIssue,
+  type DraftListResult,
+  type PriceListProvider,
+} from './NewModelsSection';
+import { RungModelsCard, type RungEnvironmentDefault, type RungId, type RungModels } from './RungModelsCard';
 
 interface LlmRow {
   inputPerMTok: number;
@@ -38,6 +55,16 @@ interface PriceList {
   llm: Record<string, LlmRow>;
   media: Record<string, MediaRow>;
   search?: { creditsPerSearch: number };
+
+  /** The Standard / Premium / Platinum models an admin set on the Anthropic list (T12); absent = env vars. */
+  rungs?: RungModels;
+}
+
+/** The route's `catalogueDiff`: how the active list differs from the baked catalogue (plan D7). */
+interface CatalogueDiff {
+  missingIds: string[];
+  retiredStillListed: string[];
+  adoptedList: PriceList | null;
 }
 interface MarketPricesState {
   /** Which marketplace the SERVER loaded. Optional so an older bundle against a newer route still renders. */
@@ -50,6 +77,15 @@ interface MarketPricesState {
   versions: Array<{ versionId: string; size: number; storedAt?: string; active: boolean }>;
   baked: PriceList;
   storage: string;
+
+  /** Optional so an older route against a newer bundle still renders (no notice). */
+  catalogueDiff?: CatalogueDiff;
+
+  /** Media models the catalogue hides or retires, and their last test render. Optional for an older route. */
+  catalogueIssues?: Record<string, CatalogueIssue>;
+
+  /** What each rung falls back to with no Admin rung (env var, then built-in). Anthropic only; optional. */
+  rungEnvironmentDefaults?: Partial<Record<RungId, RungEnvironmentDefault>>;
 }
 
 /**
@@ -82,10 +118,77 @@ const UNIT_LABEL: Record<MediaRow['unit'], string> = {
  * what the SERVER says it loaded, never what the local state hoped for. Promoting one gateway's rates
  * over another's pointer is a silent repricing, so this is not a cosmetic filter.
  */
-type PriceProvider = 'KIE' | 'Anthropic' | 'FAL';
+type PriceProvider = PriceListProvider;
 
 /** Media-only gateways sell no LLM — their list has no LLM table to show (mirrors the server rule). */
 const MEDIA_ONLY_PROVIDERS: readonly PriceProvider[] = ['FAL'];
+
+/** How many ids the one-line notice names before eliding the rest — the confirm card lists them all. */
+const NOTICE_ID_LIMIT = 4;
+
+/**
+ * The ids a notice clause names, e.g. `nano-banana-3, seedream/5-5-text-to-image, …`.
+ *
+ * @param ids - The model ids to name.
+ * @returns The first `NOTICE_ID_LIMIT` ids, comma-separated, with an ellipsis when more remain.
+ */
+function listIds(ids: string[]): string {
+  const shownIds = ids.slice(0, NOTICE_ID_LIMIT).join(', ');
+
+  return ids.length > NOTICE_ID_LIMIT ? `${shownIds}, …` : shownIds;
+}
+
+/**
+ * The notice sentence: which baked models the active list lacks and which retired ones it still lists.
+ *
+ * @param diff - The route's catalogue diff (at least one side non-empty).
+ * @returns One line, e.g. "3 new models in the baked catalogue are not in the active list (…) · 2 retired
+ *   models still listed (…)".
+ */
+function describeCatalogueDiff(diff: CatalogueDiff): string {
+  const clauses: string[] = [];
+  const missingCount = diff.missingIds.length;
+  const retiredCount = diff.retiredStillListed.length;
+
+  if (missingCount > 0) {
+    const subject =
+      missingCount === 1
+        ? '1 new model in the baked catalogue is'
+        : `${missingCount} new models in the baked catalogue are`;
+    clauses.push(`${subject} not in the active list (${listIds(diff.missingIds)})`);
+  }
+
+  if (retiredCount > 0) {
+    const subject = retiredCount === 1 ? '1 retired model' : `${retiredCount} retired models`;
+    clauses.push(`${subject} still listed (${listIds(diff.retiredStillListed)})`);
+  }
+
+  return clauses.join(' · ');
+}
+
+/** What the catalogue says on screen for each reason it hides a priced model (retired has its own label). */
+const HIDDEN_LABEL: Record<Exclude<CatalogueIssue['hidden'], null>, string> = {
+  untested: 'Hidden until tested',
+  retired: 'Retired',
+  unpriced: 'Hidden — no price variants',
+  'unknown-family': 'Hidden — unknown wire family',
+  'no-catalogue-fields': 'Hidden — no catalogue fields',
+};
+
+/**
+ * The flag a media table row carries, if any: its retirement (with the replacement users are sent to)
+ * or why the catalogue hides it.
+ *
+ * @param issue - The route's issue for the row, when it has one.
+ * @returns The label, or null for a visible, current model.
+ */
+function catalogueIssueLabel(issue: CatalogueIssue | undefined): string | null {
+  if (issue?.retired) {
+    return `Retired — use ${issue.retired.replacement}`;
+  }
+
+  return issue?.hidden ? HIDDEN_LABEL[issue.hidden] : null;
+}
 
 /** Map a vendor feed row onto the panel's three columns. */
 function normaliseFeedRow(row: Record<string, unknown>, provider: PriceProvider): FeedRow {
@@ -124,6 +227,8 @@ export function MarketPricesSection() {
   const [errors, setErrors] = useState<string[]>([]);
   const [feed, setFeed] = useState<FeedRow[] | null>(null);
   const [feedFilter, setFeedFilter] = useState('');
+  const [confirmingAdopt, setConfirmingAdopt] = useState(false);
+  const [testModelId, setTestModelId] = useState('');
 
   const load = (which: PriceProvider = provider) => {
     fetch(`/api/admin/market-prices?provider=${encodeURIComponent(which)}`)
@@ -141,6 +246,8 @@ export function MarketPricesSection() {
     setState(null);
     setFeed(null);
     setEditing(false);
+    setConfirmingAdopt(false);
+    setTestModelId('');
     load(provider);
   }, [provider]);
 
@@ -186,6 +293,52 @@ export function MarketPricesSection() {
     }
   };
 
+  /**
+   * Merges an adopted row into the JSON draft (opening the editor on the active list when it is closed),
+   * for the admin to confirm before Promote. Nothing is stored here.
+   *
+   * @param section - `media` or `llm`: which half of the list the row belongs in.
+   * @param modelId - The row's id.
+   * @param row - The prefilled row.
+   * @returns Null when merged, or why it could not be (the open draft is not valid JSON).
+   */
+  const mergeIntoDraft = (section: AdoptSection, modelId: string, row: unknown): string | null => {
+    if (!state) {
+      return 'The price list has not loaded yet.';
+    }
+
+    let list: Record<AdoptSection, Record<string, unknown>>;
+
+    try {
+      list = editing ? JSON.parse(draft) : structuredClone(state.active.list);
+    } catch (error) {
+      return `The open draft is not valid JSON, so nothing was merged: ${(error as Error).message}`;
+    }
+
+    list[section] = { ...list[section], [modelId]: row };
+    setDraft(JSON.stringify(list, null, 2));
+    setErrors([]);
+    setEditing(true);
+
+    return null;
+  };
+
+  /**
+   * The list a test render prices from: the open draft (so an adopted, unpromoted model can be tested),
+   * or none — the active list — when the editor is closed.
+   */
+  const readDraftList = (): DraftListResult => {
+    if (!editing) {
+      return { ok: true, list: null };
+    }
+
+    try {
+      return { ok: true, list: JSON.parse(draft) };
+    } catch (error) {
+      return { ok: false, message: `The open draft is not valid JSON: ${(error as Error).message}` };
+    }
+  };
+
   const rollback = async (versionId: string) => {
     setBusy(true);
 
@@ -198,6 +351,34 @@ export function MarketPricesSection() {
       }
 
       toast.success(`Rolled ${provider} prices back to ${versionId}.`);
+      load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /**
+   * Adopt the baked catalogue's updates. The body names only the provider: the route recomputes the
+   * diff from its own active list and promotes it as a new version, so a stale notice cannot promote
+   * anything the server would not.
+   */
+  const adoptBaked = async () => {
+    setBusy(true);
+    setErrors([]);
+
+    try {
+      const { ok, data } = await post({ action: 'adopt-baked', provider });
+
+      if (!ok) {
+        setErrors((data.errors as string[]) ?? [String(data.message ?? 'Adoption refused.')]);
+        toast.error(String(data.message ?? 'The baked catalogue could not be adopted.'));
+
+        return;
+      }
+
+      const pointer = data.pointer as { versionId: string };
+      toast.success(`Baked catalogue adopted — ${provider} ${pointer.versionId} is live for all billing.`);
+      setConfirmingAdopt(false);
       load();
     } finally {
       setBusy(false);
@@ -233,6 +414,8 @@ export function MarketPricesSection() {
   }
 
   const { active } = state;
+  const catalogueDiff = state.catalogueDiff;
+  const hasCatalogueUpdates = Boolean(catalogueDiff?.adoptedList);
   const mediaEntries = Object.entries(active.list.media);
   const shownFeed = feed?.filter(
     (row) => !feedFilter || `${row.label} ${row.detail}`.toLowerCase().includes(feedFilter.toLowerCase()),
@@ -293,6 +476,88 @@ export function MarketPricesSection() {
           : 'Using the BAKED defaults (nothing promoted yet)'}
         {' · '}captured {active.list.capturedAt}
       </div>
+
+      {/*
+       * The baked catalogue moved on since this list was promoted (plan D7). Nothing changes until the
+       * operator confirms — the notice only says what adopting would do.
+       */}
+      {catalogueDiff && hasCatalogueUpdates && (
+        <div className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-bolt-elements-textSecondary">
+          <div className="flex items-center gap-2">
+            <div className="flex-1">{describeCatalogueDiff(catalogueDiff)}</div>
+            {!confirmingAdopt && (
+              <button
+                className="text-xs px-2 py-1 rounded bg-amber-500/20 text-amber-600 dark:text-amber-400 whitespace-nowrap disabled:opacity-50"
+                disabled={busy}
+                onClick={() => setConfirmingAdopt(true)}
+              >
+                Adopt baked updates
+              </button>
+            )}
+          </div>
+          {confirmingAdopt && (
+            <div
+              role="dialog"
+              aria-label="Confirm adopting the baked catalogue"
+              className="mt-2 rounded-md border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 px-3 py-2"
+            >
+              <div className="font-medium text-bolt-elements-textPrimary">
+                Promote a new {provider} version with these changes? ALL billing prices from it immediately; the current
+                version stays available to roll back to.
+              </div>
+              {catalogueDiff.missingIds.length > 0 && (
+                <div className="mt-1.5">
+                  <div className="text-bolt-elements-textTertiary">Add from the baked catalogue:</div>
+                  <ul className="mt-0.5 list-disc pl-5">
+                    {catalogueDiff.missingIds.map((modelId) => (
+                      <li key={modelId}>
+                        {catalogueDiff.adoptedList?.media[modelId]?.label ?? modelId}
+                        <span className="text-bolt-elements-textTertiary"> · {modelId}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {catalogueDiff.retiredStillListed.length > 0 && (
+                <div className="mt-1.5">
+                  <div className="text-bolt-elements-textTertiary">Remove (retired by kie):</div>
+                  <ul className="mt-0.5 list-disc pl-5">
+                    {catalogueDiff.retiredStillListed.map((modelId) => (
+                      <li key={modelId}>{modelId}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <div className="mt-1.5 text-bolt-elements-textTertiary">
+                LLM rows and every other price stay as they are.
+              </div>
+              {errors.length > 0 && (
+                <div className="mt-1.5 rounded-md bg-red-500/10 px-2 py-1 text-red-500">
+                  {errors.map((error) => (
+                    <div key={error}>{error}</div>
+                  ))}
+                </div>
+              )}
+              <div className="mt-2 flex justify-end gap-2">
+                <button
+                  className="text-xs px-2 py-1 rounded bg-bolt-elements-background-depth-3 text-bolt-elements-textSecondary disabled:opacity-50"
+                  disabled={busy}
+                  onClick={() => setConfirmingAdopt(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  className="text-xs px-3 py-1 rounded bg-green-500/10 text-green-600 dark:text-green-400 disabled:opacity-50"
+                  disabled={busy}
+                  onClick={() => void adoptBaked()}
+                >
+                  Promote adopted list
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* What LLM billing is using right now. Cache handling is per FAMILY — see the footer below. */}
       {MEDIA_ONLY_PROVIDERS.includes(provider) ? (
@@ -359,12 +624,36 @@ export function MarketPricesSection() {
                 const prices = row.variants.map((v) => v.usd);
                 const min = Math.min(...prices);
                 const max = Math.max(...prices);
+                const issue = state.catalogueIssues?.[model];
+                const issueLabel = catalogueIssueLabel(issue);
+                const failedTest = issue?.lastTest && !issue.lastTest.passed ? issue.lastTest : null;
 
                 return (
                   <tr key={model} className="border-t border-bolt-elements-borderColor">
                     <td className="px-3 py-1.5 text-bolt-elements-textPrimary">
                       {row.label}
                       <span className="text-bolt-elements-textTertiary"> · {model}</span>
+                      {issueLabel && (
+                        <span
+                          className={HIDDEN_CHIP}
+                          title={issue?.retired?.message ?? failedTest?.vendorMessage ?? undefined}
+                        >
+                          {issueLabel}
+                        </span>
+                      )}
+                      {failedTest && (
+                        <span className="ml-1 text-[11px] text-red-500">
+                          last test failed: {failedTest.vendorMessage || 'no vendor message'}
+                        </span>
+                      )}
+                      {issue?.hidden === 'untested' && (
+                        <button
+                          className="ml-2 text-[11px] underline text-bolt-elements-textSecondary"
+                          onClick={() => setTestModelId(model)}
+                        >
+                          Test render
+                        </button>
+                      )}
                     </td>
                     <td className="px-3 py-1.5 text-bolt-elements-textSecondary">{row.kind}</td>
                     <td className="px-3 py-1.5 text-bolt-elements-textSecondary">{UNIT_LABEL[row.unit]}</td>
@@ -410,8 +699,29 @@ export function MarketPricesSection() {
         </div>
       </div>
 
+      {/* What the vendor offers that the active list lacks — adopt into the draft below, test, promote. */}
+      <NewModelsSection
+        key={provider}
+        provider={provider}
+        catalogueIssues={state.catalogueIssues ?? {}}
+        testModelId={testModelId}
+        onTestModelChange={setTestModelId}
+        onAdopt={mergeIntoDraft}
+        readDraftList={readDraftList}
+        onTested={() => load()}
+      />
+
       {editing && (
         <div className="mt-2 flex flex-col gap-2">
+          {provider === 'Anthropic' && (
+            <RungModelsCard
+              draft={draft}
+              onDraftChange={setDraft}
+              activeRungs={state.active.list.rungs}
+              environmentDefaults={state.rungEnvironmentDefaults}
+              disabled={busy}
+            />
+          )}
           <textarea
             className="w-full h-64 font-mono text-xs p-2 rounded-md border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 text-bolt-elements-textPrimary"
             value={draft}

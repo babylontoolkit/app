@@ -137,6 +137,8 @@ Media for one game in the same session:
 | 1K image | 16 | $0.16 | $0.04 |
 | Sound effect | 5 | $0.05 | $0.0125 |
 
+These images were measured on Nano Banana 2. Since 2026-12-15 the default image model is **Nano Banana 3**, which costs half as much: a 1K image is **8 credits** ($0.08 to the customer, $0.02 to us) and a 2K image **12 credits** ($0.12, $0.03). Transparent images cost the same, because Nano Banana 3 renders the transparency itself. The only Veo model kie still offers is Veo 3.1 Lite, from 60 credits a clip.
+
 Media is billed at the full 4.0× markup with no subsidy, and is charged **before** the render starts.
 
 ### 5. The cache-write subsidy: what we absorb on every AI turn

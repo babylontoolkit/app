@@ -10,6 +10,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { env, envNumber, NotConfiguredError } from '~/lib/.server/env';
 import { DEFAULT_EFFORT, type EffortLevel, parseEffort } from '~/lib/modules/llm/capabilities';
+import { configuredRungModel } from '~/lib/.server/billing/rates';
 
 export type AgentEngine = 'managed' | 'legacy';
 
@@ -46,7 +47,11 @@ export function resolveAgentEngine(context: unknown): AgentEngine {
 export interface ManagedEngineConfig {
   apiKey: string;
 
-  /** The agent's model (D10) — `LLM_MODEL`, else Sonnet 5.5. */
+  /**
+   * The Standard agent's model (D10) — the Standard rung chosen in Admin (the active Anthropic price
+   * list's `rungs.standard`), else `LLM_MODEL`, else Sonnet 5.5. Read through `configuredRungModel`, the
+   * one door every rung reader shares.
+   */
   model: string;
 
   /**
@@ -92,7 +97,7 @@ export function getManagedEngineConfig(context: unknown): ManagedEngineConfig {
 
   return {
     apiKey,
-    model: env(context, 'LLM_MODEL')?.trim() || DEFAULT_MANAGED_MODEL,
+    model: configuredRungModel('standard', context)?.model ?? DEFAULT_MANAGED_MODEL,
     effort,
     sessionHourUsd: Math.max(0, envNumber(context, 'MANAGED_SESSION_HOUR_USD', DEFAULT_SESSION_HOUR_USD)),
     environmentId: env(context, 'MANAGED_AGENTS_ENVIRONMENT_ID')?.trim() || undefined,

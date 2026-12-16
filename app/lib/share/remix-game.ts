@@ -5,9 +5,13 @@
  * comes before the registration, so a repository that cannot be copied leaves nothing to undo. Whatever fails
  * later is undone in full: the folder this run made, and the project's record.
  *
- * The copy is not linked to the repository it came from; `remixedFrom` only notes where that was.
+ * The copy is not linked to the repository it came from; `remixedFrom` only notes where that was. It never brings
+ * the original's Game Backend either: the settings file is left out and the new row gets no `gameBackendRef`
+ * (supabase-game-backend D38).
  */
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
+import { toProjectRelativePath } from '~/lib/common/sandbox-paths';
+import { PROJECT_BACKEND_SETTINGS_PATH } from '~/lib/game-backend/project-settings';
 import { markProjectComplete, openProjectsFolder, requireProjectsFolderForWorkspace } from '~/lib/local-project';
 import { ALREADY_RUNNING, runExclusive } from '~/lib/local-project/action-lock';
 import { buildProjectMarker } from '~/lib/local-project/dir-name';
@@ -84,12 +88,30 @@ async function makeCopy(game: RemixableGame): Promise<RemixResult> {
       remixedFrom: { shareId: game.shareId, title: game.title, repositoryUrl },
     },
     async (data) => {
-      folderName = await writeNewFolder(projectsFolder, data, files);
+      folderName = await writeNewFolder(projectsFolder, data, withoutBackendSettings(files));
     },
   );
   await refreshProjectLibrary();
 
   return { status: 'done', folderName };
+}
+
+/**
+ * The downloaded files without the original's Game Backend settings (`src/config/game-backend.json`, D38), so the
+ * copy has no backend, game ID or addresses of the original. The map's keys may carry the sandbox's work-dir prefix.
+ * @param files - The downloaded file map.
+ * @returns A new map without the settings file; the given map is left as it is.
+ */
+export function withoutBackendSettings(files: SerializedFileMap): SerializedFileMap {
+  const keptFiles: SerializedFileMap = {};
+
+  for (const [path, entry] of Object.entries(files)) {
+    if (toProjectRelativePath(path) !== PROJECT_BACKEND_SETTINGS_PATH) {
+      keptFiles[path] = entry;
+    }
+  }
+
+  return keptFiles;
 }
 
 /**

@@ -15,6 +15,9 @@
  */
 import { DEFAULT_MODEL } from '~/utils/constants';
 import { FAMILY_POLICY, FAMILY_PREFIXES, familyOf, type CacheProfile } from '~/lib/modules/llm/model-families';
+import type { MediaCatalogueFields, MediaOptionValue } from '~/lib/media/media-catalogue-types';
+import { validateCatalogueList, validateCatalogueRow } from './catalogue-validation';
+import type { ModelTierId, RungModels } from './model-tiers';
 
 /**
  * USD per million tokens.
@@ -109,6 +112,13 @@ export interface MediaModelPricing {
   aliases?: string[];
 
   variants: MediaPriceVariant[];
+
+  /**
+   * How the model is sent, offered and shown (`data-driven-media-model-catalogue` P1). OPTIONAL: a row
+   * without it — every row of a version promoted before the catalogue existed — takes the baked fields
+   * for the same id when the catalogue is resolved (FR4), and a row with fields nowhere is hidden.
+   */
+  catalogue?: MediaCatalogueFields;
 }
 
 /**
@@ -139,9 +149,33 @@ export interface MarketPriceList {
    * field and stays valid. Readers fall back to the baked rate via `searchCreditsFor`.
    */
   search?: SearchMarketRate;
+
+  /**
+   * OPTIONAL, ANTHROPIC LIST ONLY (OQ1, `data-driven-media-model-catalogue` T12): the model each rung
+   * runs, chosen in Admin. A rung set here wins over `LLM_MODEL` / `PREMIUM_MODEL` / `PLATINUM_MODEL`;
+   * an absent key returns that rung to its env var. Every named model must be priced by THIS list's
+   * `llm` table (`validateRungModels`), so model and price stay one fact. Read only through
+   * `rates.ts` `configuredRungModel`.
+   */
+  rungs?: RungModels;
 }
 
 export const MARKET_PRICE_SCHEMA_VERSION = 1;
+
+/** The only provider whose list may carry `rungs` — mirrors `model-tiers.ts` `RUNG_MODELS_PRICE_PROVIDER`. */
+const RUNG_MODELS_PROVIDER = 'Anthropic';
+
+/**
+ * Every rung a `rungs` field may name, typed as a total record so adding a rung to `MODEL_TIER_IDS`
+ * fails to compile here until validation learns it (a type-only import keeps this module pure).
+ */
+const RUNG_KEY_PRESENT: Record<ModelTierId, true> = { standard: true, premium: true, platinum: true };
+
+/** The rung keys `rungs` accepts, in ladder order. */
+const RUNG_KEYS = Object.keys(RUNG_KEY_PRESENT) as ModelTierId[];
+
+/** The model family a rung must name — Anthropic serves Claude only. */
+const RUNG_MODEL_FAMILY = 'claude';
 
 /*
  * ------------------------------------------------------------------------------------------------ *
@@ -279,7 +313,7 @@ export function validateMarketPriceList(value: unknown, provider: string): Valid
     const seenSlugs = new Map<string, string>();
 
     for (const [model, pricing] of Object.entries(value.media)) {
-      validateMediaModel(model, pricing, errors);
+      validateMediaModel(model, pricing, provider, errors);
 
       if (!isPlainObject(pricing)) {
         continue;
@@ -298,6 +332,9 @@ export function validateMarketPriceList(value: unknown, provider: string): Valid
         seenSlugs.set(slug, model);
       }
     }
+
+    // One default per served role, live replacements for retired rows (FR2) — rules that need every row.
+    validateCatalogueList(value.media, provider, errors);
   }
 
   /*
@@ -313,6 +350,10 @@ export function validateMarketPriceList(value: unknown, provider: string): Valid
       const extras = Object.keys(value.search).filter((k) => k !== 'creditsPerSearch');
       errors.push(`search has unsupported keys [${extras.join(', ')}] — only creditsPerSearch.`);
     }
+  }
+
+  if (value.rungs !== undefined) {
+    validateRungModels(value.rungs, value.llm, provider, errors);
   }
 
   return errors.length ? { ok: false, errors } : { ok: true, list: value as unknown as MarketPriceList };
@@ -390,6 +431,67 @@ function validateLlmCachePolicy(model: string, rate: Record<string, unknown>, er
   }
 }
 
+/**
+ * The optional `rungs` field: Anthropic's list only, known rung keys only, and every named model a
+ * `claude-*` id this same list prices. Each error names its rung, so a refused promotion says which
+ * selector to fix. Errors are pushed, never thrown — the admin needs the whole picture.
+ *
+ * @param rungs - The untrusted `rungs` value.
+ * @param llm - The same list's untrusted `llm` table (the prices a rung must be found in).
+ * @param provider - The list's provider; any other than Anthropic is refused outright.
+ * @param errors - Collects every problem found.
+ */
+function validateRungModels(rungs: unknown, llm: unknown, provider: string, errors: string[]): void {
+  if (provider !== RUNG_MODELS_PROVIDER) {
+    errors.push(
+      `rungs is only allowed on the ${RUNG_MODELS_PROVIDER} list — ${provider} serves no chat model, so a ` +
+        'rung chosen here would name a model nothing runs.',
+    );
+
+    return;
+  }
+
+  if (!isPlainObject(rungs)) {
+    errors.push('rungs must be an object of { standard?, premium?, platinum? } → model id.');
+    return;
+  }
+
+  const unknownKeys = Object.keys(rungs).filter((key) => !RUNG_KEYS.includes(key as ModelTierId));
+
+  if (unknownKeys.length) {
+    errors.push(`rungs has unsupported keys [${unknownKeys.join(', ')}] — only ${RUNG_KEYS.join(', ')}.`);
+  }
+
+  const pricedRows = isPlainObject(llm) ? llm : {};
+
+  for (const rung of RUNG_KEYS) {
+    const model = rungs[rung];
+
+    if (model === undefined) {
+      continue;
+    }
+
+    if (typeof model !== 'string' || !model.trim() || model !== model.trim()) {
+      errors.push(
+        `rungs.${rung} must be a model id with no surrounding spaces — remove the key to use the environment variable.`,
+      );
+      continue;
+    }
+
+    if (familyOf(model) !== RUNG_MODEL_FAMILY) {
+      errors.push(`rungs.${rung} "${model}" is not a claude-* model — ${RUNG_MODELS_PROVIDER} serves Claude only.`);
+      continue;
+    }
+
+    if (!isPlainObject(pricedRows[model])) {
+      errors.push(
+        `rungs.${rung} "${model}" is not priced in this list — add its llm row, or clear the rung to use ` +
+          'the environment variable. An unpriced rung cannot be billed.',
+      );
+    }
+  }
+}
+
 /** A whole, non-negative number of credits (search's flat toll — 0 allowed, unlike a USD price). */
 function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0;
@@ -403,7 +505,15 @@ export function searchCreditsFor(list: MarketPriceList, bakedFallback: SearchMar
   return list.search?.creditsPerSearch ?? bakedFallback.creditsPerSearch;
 }
 
-function validateMediaModel(model: string, pricing: unknown, errors: string[]): void {
+/**
+ * One media row's structure, prices and — when present — its catalogue fields.
+ *
+ * @param model - The row id, named in every error.
+ * @param pricing - The untrusted row.
+ * @param provider - The list's provider; catalogue families must belong to it.
+ * @param errors - Every problem found is pushed here.
+ */
+function validateMediaModel(model: string, pricing: unknown, provider: string, errors: string[]): void {
   if (!isPlainObject(pricing)) {
     errors.push(`media["${model}"] must be an object.`);
     return;
@@ -477,7 +587,41 @@ function validateMediaModel(model: string, pricing: unknown, errors: string[]): 
 
     seenOptionSets.add(signature);
   }
+
+  /*
+   * A malformed variant is already an error above; asking `lookupMediaPrice` about it would throw, so
+   * the offers are then checked for shape only and their pricing is judged on the corrected list.
+   */
+  const variantsWellFormed = pricing.variants.every(
+    (variant) => isPlainObject(variant) && isPlainObject(variant.options),
+  );
+  const priceCheck = variantsWellFormed ? rowPriceCheck(model, pricing) : () => true;
+
+  validateCatalogueRow(model, pricing, provider, errors, priceCheck);
 }
+
+/**
+ * The price check the catalogue validation asks of one row: does any of ITS variants price this offered
+ * combination? Runs the real `lookupMediaPrice` over a one-row list, so validation and the quote can
+ * never disagree about what matches (case-insensitive strings, most-specific subset wins).
+ */
+function rowPriceCheck(
+  model: string,
+  pricing: Record<string, unknown>,
+): (options: Record<string, MediaOptionValue>, durationSeconds: number) => boolean {
+  const singleRowList = { media: { [model]: pricing as unknown as MediaModelPricing } } as MarketPriceList;
+
+  return (options, durationSeconds) =>
+    lookupMediaPrice(singleRowList, {
+      model,
+      options,
+      durationSeconds,
+      textChars: CATALOGUE_CHECK_TEXT_CHARS,
+    }) !== null;
+}
+
+/** The text length a per-1k-characters row is asked about when validation checks its offers. */
+const CATALOGUE_CHECK_TEXT_CHARS = 1000;
 
 /*
  * ------------------------------------------------------------------------------------------------ *

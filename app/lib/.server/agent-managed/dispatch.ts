@@ -48,7 +48,12 @@ import type {
   BetaManagedAgentsTextBlock,
 } from '@anthropic-ai/sdk/resources/beta/sessions/events';
 import { createBridgeTools } from '~/lib/.server/agent/bridge-tools';
-import { createMediaTools, type MediaToolContext } from '~/lib/.server/agent/media-tools';
+import {
+  createMediaTools,
+  isGoogleVideoRequest,
+  loadToolCatalogue,
+  type MediaToolContext,
+} from '~/lib/.server/agent/media-tools';
 import type { BridgeRunContext, BridgeTurn } from '~/lib/.server/bridge/service';
 import { awaitClientToolResult } from '~/lib/.server/agent/mcp-relay';
 import type { McpLiveTool, McpToolCallEvent } from '~/lib/.server/agent/mcp-tools';
@@ -63,7 +68,7 @@ import {
 import type { TodoItem } from '~/lib/agent/workspace-protocol-types';
 import { isPlanArtifactPath } from '~/lib/chat/plan-artifacts';
 import type { FileMap } from '~/lib/.server/llm/constants';
-import { isGoogleVideoModel, mediaModelDefaults } from '~/lib/media/provider-defaults';
+import { defaultModelFor } from '~/lib/media/media-catalogue';
 import { projectGrep, projectList, projectRead } from './project-files';
 import type { CustomToolUse } from './events';
 import { MANAGED_BRIDGE_TOOL_NAMES } from './tools';
@@ -568,6 +573,10 @@ export function createManagedDispatcher(ctx: DispatchContext): ManagedDispatcher
    * debit — never a thrown turn. The managed agent has ONE video tool; a Google Veo model named on it is
    * a deliberate choice of Veo, so it runs through the legacy `generate_google_video` execute (the
    * legacy split exists to stop Veo being FALLEN BACK to, which an explicit model id is not).
+   *
+   * Which ids are Veo, and whether the gateway has a non-Google video default, are read from the active
+   * catalogue's `google-video` and `video` roles (data-driven-media-model-catalogue T8) — the same
+   * catalogue the tools' executes read. The provisioned tool definitions (`tools.ts`) stay model-free.
    */
   async function runMedia(call: CustomToolUse, input: Record<string, unknown>): Promise<ToolAnswer> {
     if (!ctx.media) {
@@ -586,17 +595,19 @@ export function createManagedDispatcher(ctx: DispatchContext): ManagedDispatcher
 
     if (name === 'generate_video') {
       const model = typeof input.model === 'string' ? input.model.trim() : '';
+      const catalogue = await loadToolCatalogue(ctx.media);
 
-      if (model && isGoogleVideoModel(model)) {
+      if (model && isGoogleVideoRequest(catalogue, model)) {
         name = 'generate_google_video';
-      } else if (!model && !mediaModelDefaults(ctx.media.provider.name).video) {
-        const veo = mediaModelDefaults(ctx.media.provider.name).googleVideo;
+      } else if (!model && !defaultModelFor(catalogue, 'video')) {
+        const veo = defaultModelFor(catalogue, 'google-video');
+        const veoExample = veo ? ` (e.g. "${veo.id}")` : '';
 
         return {
           content: [
             text(
               `generate_video needs an explicit \`model\` on ${ctx.media.provider.name}: every video model it serves ` +
-                `is Google Veo (e.g. "${veo}"), which is never chosen by default because it is the most expensive ` +
+                `is Google Veo${veoExample}, which is never chosen by default because it is the most expensive ` +
                 'video there is. Name it only if the user asked for video.',
             ),
           ],

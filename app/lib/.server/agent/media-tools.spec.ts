@@ -25,9 +25,19 @@ import type { CreateMediaTaskInput, MediaProvider, MediaProviderName } from '~/l
 import { FsLedger, setLedger } from '~/lib/.server/billing/ledger';
 import { setGenerationStore, type GenerationStore, type GenerationUpsert } from '~/lib/.server/billing/generations';
 import { invalidateMarketPricesCache } from '~/lib/.server/billing/market-price-store';
-import { mediaModelDefaults, SOUND_MODELS, type MediaModelDefaults } from '~/lib/media/provider-defaults';
+import { soundModelsFor, type SoundModels } from '~/lib/media/provider-defaults';
+import { bakedMediaCatalogue, defaultModelFor, type MediaCatalogue } from '~/lib/media/media-catalogue';
 import { createMediaTools, MEDIA_TOOL_NAMES, type MediaTaskEvent } from './media-tools';
 import { setMediaDispatcher } from '~/lib/.server/media/dispatch';
+
+/**
+ * Each gateway's sound models as its BAKED catalogue resolves them — the ids the validators, the tools
+ * and the quote accept when nothing is promoted (they replaced the deleted `SOUND_MODELS` id table).
+ */
+const BAKED_SOUND: Readonly<Record<'KIE' | 'FAL', SoundModels>> = {
+  KIE: soundModelsFor('KIE')!,
+  FAL: soundModelsFor('FAL')!,
+};
 
 /*
  * ⚠️ The allowed-path tests reach `startMediaTask`, whose ledger/store seams FALL BACK to the real
@@ -143,7 +153,7 @@ const tripwireStore = new Proxy(
   },
 ) as unknown as ObjectStore;
 
-function toolsWith(provider: MediaProviderName = 'KIE', defaults?: MediaModelDefaults) {
+function toolsWith(provider: MediaProviderName = 'KIE', catalogue?: MediaCatalogue) {
   const wire = tripwireProvider(provider);
 
   const tools = createMediaTools({
@@ -152,7 +162,7 @@ function toolsWith(provider: MediaProviderName = 'KIE', defaults?: MediaModelDef
     provider: wire.provider,
     objectStore: tripwireStore,
     emit: () => undefined,
-    ...(defaults ? { defaults } : {}),
+    ...(catalogue ? { catalogue } : {}),
   });
 
   return { tools, wire };
@@ -247,6 +257,24 @@ function schemaText(tool: unknown): string {
   return [t.description ?? '', ...params].join('\n');
 }
 
+/** A gateway's default image, video and Google video ids, read from its baked catalogue (the one source). */
+function catalogueDefaults(provider: MediaProviderName): { image: string; video: string | null; googleVideo: string } {
+  const catalogue = bakedMediaCatalogue(provider);
+
+  return {
+    image: defaultModelFor(catalogue, 'image')!.id,
+    video: defaultModelFor(catalogue, 'video')?.id ?? null,
+    googleVideo: defaultModelFor(catalogue, 'google-video')!.id,
+  };
+}
+
+/** A catalogue with every audio model removed — a gateway that serves no sound. */
+function withoutSound(catalogue: MediaCatalogue): MediaCatalogue {
+  const audioRoles = new Set(['sound-effect', 'speech', 'music']);
+
+  return { ...catalogue, models: catalogue.models.filter((model) => !audioRoles.has(model.role)) };
+}
+
 describe('the tool SCHEMAS advertise this gateway’s models, not the other one’s (T9)', () => {
   const OTHER: Record<MediaProviderName, MediaProviderName> = { KIE: 'FAL', FAL: 'KIE' };
 
@@ -272,8 +300,8 @@ describe('the tool SCHEMAS advertise this gateway’s models, not the other one�
        * from the same table as the values and why this is asserted separately from the values.
        */
       const { tools } = toolsWith(provider);
-      const mine = mediaModelDefaults(provider);
-      const theirs = mediaModelDefaults(OTHER[provider]);
+      const mine = catalogueDefaults(provider);
+      const theirs = catalogueDefaults(OTHER[provider]);
 
       const blob = [
         schemaText(tools.generate_image),
@@ -410,7 +438,7 @@ describe('a call that names NO model prices and starts on this gateway (T9)', ()
    * The end-to-end shape of the live defect: prompt only, no model. Everything below drives the REAL
    * `startMediaTask` — the real price lookup against the real baked list, the real debit, the real
    * payload build — and stops at the wire. The literal ids are asserted rather than compared to
-   * `mediaModelDefaults(...)`, because comparing the tool's output to the table it reads from proves
+   * the catalogue's `defaultModelFor`, because comparing the tool's output to the source it reads from proves
    * only that one value was plumbed to one place.
    */
   const CASES: {
@@ -418,9 +446,9 @@ describe('a call that names NO model prices and starts on this gateway (T9)', ()
     tool: 'generate_image' | 'generate_video' | 'generate_google_video' | 'generate_sound';
     model: string;
   }[] = [
-    { provider: 'KIE', tool: 'generate_image', model: 'nano-banana-2' },
+    { provider: 'KIE', tool: 'generate_image', model: 'nano-banana-3' },
     { provider: 'KIE', tool: 'generate_video', model: 'kling-3.0/video' },
-    { provider: 'KIE', tool: 'generate_google_video', model: 'veo3_fast' },
+    { provider: 'KIE', tool: 'generate_google_video', model: 'veo3_lite' },
     { provider: 'FAL', tool: 'generate_image', model: 'fal-ai/nano-banana-2' },
     { provider: 'FAL', tool: 'generate_video', model: 'fal-ai/kling-video/v3/standard/text-to-video' },
     { provider: 'FAL', tool: 'generate_google_video', model: 'fal-ai/veo3/fast' },
@@ -493,7 +521,7 @@ describe('a call that names NO model prices and starts on this gateway (T9)', ()
   it('FAL: naming a Veo id on generate_video is REFUSED — the rule is not just the default', async () => {
     /*
      * Removing the default alone leaves the tool drivable to Veo by naming the id, which is the same
-     * spend through a different door. Mutation that kills it: dropping the `isGoogleVideoModel` guard
+     * spend through a different door. Mutation that kills it: dropping the `isGoogleVideoRequest` guard
      * from `generate_video`'s execute.
      */
     const { call, created, emitted } = drivableTools('FAL');
@@ -605,8 +633,8 @@ describe('generate_sound', () => {
     expect(soundTool('KIE').entry).toBeTypeOf('object');
     expect(soundTool('FAL').entry).toBeTypeOf('object');
 
-    // Every shipped gateway serves audio since T6, so the audio-less gateway is a stub defaults table.
-    const silent = toolsWith('FAL', { ...mediaModelDefaults('FAL'), sound: null }).tools;
+    // Every shipped gateway serves audio since T6, so the audio-less gateway is a stub catalogue.
+    const silent = toolsWith('FAL', withoutSound(bakedMediaCatalogue('FAL'))).tools;
 
     // Absent means absent — not present-and-refusing, which still costs a tool round to discover.
     expect(Object.keys(silent)).not.toContain('generate_sound');
@@ -615,14 +643,14 @@ describe('generate_sound', () => {
   it('generate_sound is offered on FAL with ElevenLabs voices and no KIE ids in its text', () => {
     const text = schemaText(soundTool('FAL').entry);
 
-    for (const voice of SOUND_MODELS.FAL.voices!) {
+    for (const voice of BAKED_SOUND.FAL.voices!) {
       expect(text, `voice ${voice} is not offered`).toContain(voice);
     }
 
     expect(text).toContain('0.5-22');
 
     // Nothing KIE-only: no Suno model or version, no KIE ElevenLabs id, no Suno-only knob.
-    for (const foreign of [SOUND_MODELS.KIE.effect, SOUND_MODELS.KIE.music, ...SOUND_MODELS.KIE.speech]) {
+    for (const foreign of [BAKED_SOUND.KIE.effect, BAKED_SOUND.KIE.music, ...BAKED_SOUND.KIE.speech]) {
       expect(text).not.toContain(foreign);
     }
 

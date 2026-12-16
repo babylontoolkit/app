@@ -1,5 +1,5 @@
 {
-  "$comment": "Guided Tour Wizard content (SPEC §4.7, spec/wizard-config.md) — DATA, not code. Every mechanic must be anchored to a built-in Toolkit system (`backing`): a checkbox is a reliability promise, and one that generates broken code is worse than no checkbox. `registryId` must exist in game-registry.json. A mechanic may carry `platforms` (game platform ids) — absent means every platform; a mechanic backed by a Babylon Toolkit system lists `babylonjs` only, so the tour never offers it on ThreeJS, Unreal Engine or Unity Engine.",
+  "$comment": "Guided Tour Wizard content (SPEC §4.7, spec/wizard-config.md) — DATA, not code. Every mechanic must be anchored to a built-in Toolkit system (`backing`): a checkbox is a reliability promise, and one that generates broken code is worse than no checkbox. `registryId` must exist in game-registry.json. A mechanic may carry `platforms` (game platform ids) — absent means every platform; a mechanic backed by a Babylon Toolkit system lists `babylonjs` only, so the tour never offers it on ThreeJS, Unreal Engine or Unity Engine. A mechanic with `\"requires\": \"gameBackend\"` is offered only while `backend` (Online services) is chosen, and choosing `backend` opens the new project's Supabase section (supabase-game-backend T11).",
   "version": 1,
   "preamble": "Build the first playable version of this game. Keep it simple, keep it running, and make each item below actually work before moving to the next.",
   "vibes": [
@@ -78,10 +78,51 @@
       "platforms": ["babylonjs"]
     },
     {
+      "id": "backend",
+      "label": "Online services: sign-in, saves, leaderboards, a shop",
+      "fragment": "Use the Discord Game Client (`@codewrx/discord-game-client`) for the game's online services (sign-in, saves, leaderboards and a shop) once its Game Backend is set up; its settings are in `src/config/game-backend.json`. Do not create tables or call Supabase directly.",
+      "backing": "Discord Game Client + Game Backend (§4.15)"
+    },
+    {
+      "id": "sign-in",
+      "label": "Players sign in with Discord",
+      "fragment": "Use the Discord Game Client (`@codewrx/discord-game-client`) for Discord sign-in; its settings are in `src/config/game-backend.json`. Do not create tables or call Supabase directly.",
+      "backing": "Discord Game Client + Game Backend (§4.15)",
+      "requires": "gameBackend"
+    },
+    {
+      "id": "saves",
+      "label": "Cloud saves",
+      "fragment": "Use the Discord Game Client (`@codewrx/discord-game-client`) for cloud saves; its settings are in `src/config/game-backend.json`. Do not create tables or call Supabase directly.",
+      "backing": "Discord Game Client + Game Backend (§4.15)",
+      "requires": "gameBackend"
+    },
+    {
       "id": "leaderboard",
       "label": "Online leaderboard",
-      "fragment": "Add an online leaderboard backed by the connected Game Backend.",
-      "backing": "Game Backend (§4.15)",
+      "fragment": "Use the Discord Game Client (`@codewrx/discord-game-client`) for an online leaderboard; its settings are in `src/config/game-backend.json`. Do not create tables or call Supabase directly.",
+      "backing": "Discord Game Client + Game Backend (§4.15)",
+      "requires": "gameBackend"
+    },
+    {
+      "id": "shop",
+      "label": "A shop with real-money items",
+      "fragment": "Use the Discord Game Client (`@codewrx/discord-game-client`) for a shop with real-money items; its settings are in `src/config/game-backend.json`. Do not create tables or call Supabase directly.",
+      "backing": "Discord Game Client + Game Backend (§4.15)",
+      "requires": "gameBackend"
+    },
+    {
+      "id": "discord-player",
+      "label": "Only Discord players can play",
+      "fragment": "Use the Discord Game Client (`@codewrx/discord-game-client`) for letting only signed-in Discord players play (the Discord player mode); its settings are in `src/config/game-backend.json`. Do not create tables or call Supabase directly.",
+      "backing": "Discord Game Client + Game Backend (§4.15)",
+      "requires": "gameBackend"
+    },
+    {
+      "id": "invite-only",
+      "label": "Only invited Discord players can play (Discord Invite Only)",
+      "fragment": "Use the Discord Game Client (`@codewrx/discord-game-client`) for letting only invited Discord players play (Discord Invite Only); its settings are in `src/config/game-backend.json`. Do not create tables or call Supabase directly.",
+      "backing": "Discord Game Client + Game Backend (§4.15)",
       "requires": "gameBackend"
     }
   ],

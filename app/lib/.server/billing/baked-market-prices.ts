@@ -40,9 +40,11 @@
  *    reference), so the price lookup and the createTask payload can never disagree about what was
  *    asked for.
  */
+import { withBakedCatalogue } from '~/lib/media/baked-catalogue';
 import type { MarketPriceList } from './market-prices';
 
-export const BAKED_MARKET_PRICES: MarketPriceList = {
+/** The KIE price rows as captured, before the baked catalogue fields are attached by id. */
+const BAKED_KIE_PRICE_ROWS: MarketPriceList = {
   schemaVersion: 1,
 
   /** When the feed was captured. The ACTIVE list carries its own capturedAt. */
@@ -156,7 +158,29 @@ export const BAKED_MARKET_PRICES: MarketPriceList = {
   media: {
     /* ---- images (jobs endpoint, `/api/v1/jobs/createTask`) ---- */
 
-    /** THE DEFAULT IMAGE MODEL. Google, via KIE. */
+    /**
+     * THE DEFAULT IMAGE MODEL (D1, 2026-12-15). Google, via KIE — and the first KIE image model with a
+     * real alpha channel: `background: "transparent"` returns an RGBA PNG in ONE task at no extra cost,
+     * so a transparent request on KIE renders here instead of paying a cut-out stage
+     * (`image-capabilities.ts`). Cheaper than Nano Banana 2 at every resolution. // captured 2026-12-15
+     */
+    'nano-banana-3': {
+      kind: 'image',
+      label: 'Nano Banana 3',
+      vendor: 'Google',
+      unit: 'per_image',
+      variants: [
+        { options: { resolution: '1K' }, usd: 0.02 },
+        { options: { resolution: '2K' }, usd: 0.03 },
+        { options: { resolution: '4K' }, usd: 0.045 },
+        { options: { resolution: '8K' }, usd: 0.09 },
+      ],
+    },
+
+    /**
+     * The previous default, kept: the image default falls back to it while an operator-promoted list
+     * does not price `nano-banana-3` yet (`resolveDefaultImageModel`, D7).
+     */
     'nano-banana-2': {
       kind: 'image',
       label: 'Nano Banana 2',
@@ -225,7 +249,42 @@ export const BAKED_MARKET_PRICES: MarketPriceList = {
     },
 
     /**
+     * Seedream 5.5 — native alpha like Nano Banana 3 (`background: "transparent"`). Priced on the same
+     * `resolution` key every image row uses; the payload sends it as Seedream's `size` field
+     * (`service.ts` image families). 1K and 1.5K price identically on the feed. // captured 2026-12-15
+     */
+    'seedream/5-5-text-to-image': {
+      kind: 'image',
+      label: 'Seedream 5.5',
+      vendor: 'ByteDance',
+      unit: 'per_image',
+      variants: [
+        { options: { resolution: '1K' }, usd: 0.018 },
+        { options: { resolution: '1.5K' }, usd: 0.018 },
+        { options: { resolution: '2K' }, usd: 0.0315 },
+        { options: { resolution: '3K' }, usd: 0.071 },
+      ],
+    },
+
+    /* Flux 3 Klein — the cheapest image row on the list. // captured 2026-12-15 */
+    'flux-3/klein-text-to-image': {
+      kind: 'image',
+      label: 'Flux 3 Klein',
+      vendor: 'Black Forest Labs',
+      unit: 'per_image',
+      variants: [
+        { options: { resolution: '1K' }, usd: 0.008 },
+        { options: { resolution: '2K' }, usd: 0.0125 },
+        { options: { resolution: '4K' }, usd: 0.0325 },
+      ],
+    },
+
+    /**
      * THE CUT-OUT PASS (§4.16) — the second stage of a transparent image, never a model a user picks.
+     *
+     * ⚠️ SINCE 2026-12-15 KIE NO LONGER REACHES IT: Nano Banana 3 and Seedream 5.5 render alpha
+     * natively, so a transparent KIE request is re-pointed to one of them (D2). The row stays as the KIE
+     * catalogue's `cutout` role (`cutoutModelFor`). The history below is why the stage existed.
      *
      * No image model on KIE emits an alpha channel (measured across every render 2026-07-19 →
      * 2026-07-23: not one transparent pixel, `output_format: "png"` or not — see
@@ -263,6 +322,23 @@ export const BAKED_MARKET_PRICES: MarketPriceList = {
         { options: { mode: 'pro', sound: false }, usd: 0.09 },
         { options: { mode: 'pro', sound: true }, usd: 0.135 },
         { options: { mode: '4K' }, usd: 0.335 },
+      ],
+    },
+
+    /**
+     * Kling 4.0 reference-to-video, per second on `resolution`. These are the feed's SDR rates with no
+     * video input — the App Builder sends neither HDR nor a video (`dynamic_range: 'sdr'` is pinned in
+     * the payload). // captured 2026-12-15
+     */
+    'kling-4.0/reference-to-video': {
+      kind: 'video',
+      label: 'Kling 4.0',
+      vendor: 'Kling',
+      unit: 'per_second',
+      variants: [
+        { options: { resolution: '720p' }, usd: 0.1425 },
+        { options: { resolution: '1080p' }, usd: 0.2125 },
+        { options: { resolution: '4k' }, usd: 0.495 },
       ],
     },
 
@@ -315,6 +391,35 @@ export const BAKED_MARKET_PRICES: MarketPriceList = {
       ],
     },
 
+    /**
+     * Seedance 2.5 and 2.5 Flash, per second on `resolution`. The feed's "no video input" rates — the
+     * App Builder never sends a video input, the convention the Seedance 2 rows above follow for
+     * text/image-to-video. Flash renders 480p and 720p only. // captured 2026-12-15
+     */
+    'bytedance/seedance-2-5': {
+      kind: 'video',
+      label: 'Seedance 2.5',
+      vendor: 'ByteDance',
+      unit: 'per_second',
+      variants: [
+        { options: { resolution: '480p' }, usd: 0.14 },
+        { options: { resolution: '720p' }, usd: 0.315 },
+        { options: { resolution: '1080p' }, usd: 0.79 },
+        { options: { resolution: '4K' }, usd: 1.255 },
+      ],
+    },
+
+    'bytedance/seedance-2-5-flash': {
+      kind: 'video',
+      label: 'Seedance 2.5 Flash',
+      vendor: 'ByteDance',
+      unit: 'per_second',
+      variants: [
+        { options: { resolution: '480p' }, usd: 0.0925 },
+        { options: { resolution: '720p' }, usd: 0.205 },
+      ],
+    },
+
     'bytedance/seedance-1.5-pro': {
       kind: 'video',
       label: 'Seedance 1.5 Pro',
@@ -344,34 +449,10 @@ export const BAKED_MARKET_PRICES: MarketPriceList = {
     /* ---- Google Veo 3.1 (dedicated `/api/v1/veo/generate` endpoint; per video, 4/6/8s) ---- */
 
     /*
-     * The feed's Fast-1080p text-to-video row reads "0,325" (comma typo); the image-to-video row and
-     * the reference-to-video row both read 0.325, so 0.325 it is. Text/image/reference generation
-     * price identically per tier+resolution, which is why the variants carry no generationType.
+     * kie retired `veo3` (Quality) and `veo3_fast` on 2026-12-09; Lite is the only Veo left
+     * (the catalogue's `BAKED_RETIRED_MEDIA_MODELS` refuses the old ids before any debit). Text/image/reference generation
+     * price identically per resolution, which is why the variants carry no generationType.
      */
-    veo3: {
-      kind: 'video',
-      label: 'Veo 3.1 Quality',
-      vendor: 'Google',
-      unit: 'per_video',
-      variants: [
-        { options: { resolution: '720p' }, usd: 1.25 },
-        { options: { resolution: '1080p' }, usd: 1.275 },
-        { options: { resolution: '4k' }, usd: 1.85 },
-      ],
-    },
-
-    veo3_fast: {
-      kind: 'video',
-      label: 'Veo 3.1 Fast',
-      vendor: 'Google',
-      unit: 'per_video',
-      variants: [
-        { options: { resolution: '720p' }, usd: 0.3 },
-        { options: { resolution: '1080p' }, usd: 0.325 },
-        { options: { resolution: '4k' }, usd: 0.9 },
-      ],
-    },
-
     veo3_lite: {
       kind: 'video',
       label: 'Veo 3.1 Lite',
@@ -424,6 +505,23 @@ export const BAKED_MARKET_PRICES: MarketPriceList = {
       unit: 'per_1k_chars',
       variants: [{ options: {}, usd: 0.03 }],
     },
+
+    /* ElevenLabs v4 and v4 Turbo (new 2026-12-01; no `speed` / `style` inputs). // captured 2026-12-15 */
+    'elevenlabs/text-to-speech-v4': {
+      kind: 'audio',
+      label: 'ElevenLabs v4',
+      vendor: 'ElevenLabs',
+      unit: 'per_1k_chars',
+      variants: [{ options: {}, usd: 0.056 }],
+    },
+
+    'elevenlabs/text-to-speech-v4-turbo': {
+      kind: 'audio',
+      label: 'ElevenLabs v4 Turbo',
+      vendor: 'ElevenLabs',
+      unit: 'per_1k_chars',
+      variants: [{ options: {}, usd: 0.028 }],
+    },
   },
 
   /*
@@ -433,4 +531,14 @@ export const BAKED_MARKET_PRICES: MarketPriceList = {
    * Marketplace prices. Free providers (DuckDuckGo/SearXNG) never bill regardless of this number.
    */
   search: { creditsPerSearch: 10 },
+};
+
+/**
+ * THE BAKED KIE LIST: the rows above with the baked catalogue fields attached by id
+ * (`lib/media/baked-catalogue.ts`, `data-driven-media-model-catalogue` T3), in catalogue (panel) order.
+ * Prices are untouched; only `catalogue` is added and the media rows are ordered as the panel lists them.
+ */
+export const BAKED_MARKET_PRICES: MarketPriceList = {
+  ...BAKED_KIE_PRICE_ROWS,
+  media: withBakedCatalogue('KIE', BAKED_KIE_PRICE_ROWS.media),
 };
