@@ -2,18 +2,30 @@
  * `POST /scores/relay` — the game server hands over a score it confirmed (D47): a player who was in the match,
  * or a dedicated session's own result. The only way a Competitive board gets a score.
  *
- * The caller proves itself with the game's score key in `x-codewrx-score-key`. Only the key's SHA-256 is stored
- * (`codewrx_private.score_keys`), so the key is hashed here and compared by `codewrx_private.score_key_matches`;
- * a wrong key, or the key of another game, is refused before anything is read or written. The key opens this
- * route for its own game and nothing else. Like every player-facing route it needs the backend online (D58).
- * No CORS: a browser never calls it.
+ * A game server 3.0 or later proves itself with its codewrx pass in `x-codewrx-server-pass` (codewrx-api-key D14):
+ * signed by codewrx for the account that owns this backend, so it opens the route for every game of this backend.
+ * It is checked before anything is read or written, and a pass that fails any check is 401 `invalidServerPass`.
+ *
+ * Older servers send the game's score key in `x-codewrx-score-key`, exactly as before. Only the key's SHA-256 is
+ * stored (`codewrx_private.score_keys`), so the key is hashed here and compared by
+ * `codewrx_private.score_key_matches`; a wrong key, or the key of another game, is refused before the score is
+ * written. The key opens this route for its own game and nothing else.
+ *
+ * Like every player-facing route it needs the backend online (D58). No CORS: a browser never calls it.
  */
 import { answerOk, HTTP_STATUS, readJsonObject, refuse, statusForDatabaseCode, type RouteAnswer } from './answers';
 import type { FunctionEnvironment } from './environment';
+import { verifyGameServerPass } from './pass';
 import { callRpc } from './postgrest';
 
-/** The header the game server sends the score key in. */
+/** The header a game server older than 3.0 sends the score key in. */
 export const SCORE_KEY_HEADER = 'x-codewrx-score-key';
+
+/** The header a game server 3.0 or later sends its codewrx pass in (codewrx-api-key D14). */
+export const SERVER_PASS_HEADER = 'x-codewrx-server-pass';
+
+/** The refusal of a server pass that fails any check. */
+const INVALID_SERVER_PASS = 'invalidServerPass';
 
 /** What `codewrx_private.record_confirmed_score` answers. */
 interface RecordedScore {
@@ -45,19 +57,25 @@ const SCORE_REFUSAL_STATUS: Record<string, number> = {
 };
 
 /**
- * Handles `POST /scores/relay` with `x-codewrx-score-key` and the body `{ gameId, boardId, discordId, score,
- * metadata?, dedupeId, achievedAt }`.
+ * Handles `POST /scores/relay` with `x-codewrx-server-pass` (or, from an older server, `x-codewrx-score-key`) and
+ * the body `{ gameId, boardId, discordId, score, metadata?, dedupeId, achievedAt }`.
  *
  * @param request - The request.
  * @param environment - The function's settings.
  * @returns `{ ok: true, counted, rank }`; `counted: false` when the same `dedupeId` came before. Refusals:
- * `not_allowed` (401: no key, or not this game's key), `invalid_request`, `not_found` (no such board, or it is
- * archived), `score_out_of_range`, `limit_reached`, `backend_offline` (503).
+ * `invalidServerPass` (401: a server pass that fails any check), `not_allowed` (401: neither header, or not this
+ * game's score key), `invalid_request`, `not_found` (no such board, or it is archived), `score_out_of_range`,
+ * `limit_reached`, `backend_offline` (503).
  */
 export async function relayScore(request: Request, environment: FunctionEnvironment): Promise<RouteAnswer> {
+  const serverPass = request.headers.get(SERVER_PASS_HEADER);
   const scoreKey = request.headers.get(SCORE_KEY_HEADER);
 
-  if (!scoreKey) {
+  if (serverPass) {
+    if (!(await verifyGameServerPass(environment, serverPass))) {
+      return refuse(HTTP_STATUS.unauthorized, INVALID_SERVER_PASS);
+    }
+  } else if (!scoreKey) {
     return refuse(HTTP_STATUS.unauthorized, 'not_allowed');
   }
 
@@ -73,20 +91,11 @@ export async function relayScore(request: Request, environment: FunctionEnvironm
     return refuse(HTTP_STATUS.badRequest, 'invalid_request');
   }
 
-  const keyMatches = await callRpc<boolean>(
-    environment,
-    'codewrx_private',
-    'score_key_matches',
-    { game_id: relayed.gameId, key_hash: await sha256Hex(scoreKey) },
-    environment.secretKey,
-  );
+  // A valid server pass already opens every game of this backend; only a score key is checked per game.
+  const keyRefusal = serverPass ? null : await scoreKeyRefusal(environment, relayed.gameId, scoreKey ?? '');
 
-  if (!keyMatches.ok) {
-    return refuse(statusForRelayCode(keyMatches.code), keyMatches.code);
-  }
-
-  if (keyMatches.data !== true) {
-    return refuse(HTTP_STATUS.unauthorized, 'not_allowed');
+  if (keyRefusal) {
+    return keyRefusal;
   }
 
   const recorded = await callRpc<RecordedScore>(
@@ -110,6 +119,34 @@ export async function relayScore(request: Request, environment: FunctionEnvironm
   }
 
   return answerOk({ counted: recorded.data.counted, rank: recorded.data.rank });
+}
+
+/**
+ * Checks a score key against the game's stored hash (`codewrx_private.score_key_matches`).
+ *
+ * @param environment - The function's settings.
+ * @param gameId - The game the score is for.
+ * @param scoreKey - The key from `x-codewrx-score-key`. A secret: only its hash leaves this function.
+ * @returns `null` when it is this game's key; otherwise the refusal to answer.
+ */
+async function scoreKeyRefusal(
+  environment: FunctionEnvironment,
+  gameId: string,
+  scoreKey: string,
+): Promise<RouteAnswer | null> {
+  const keyMatches = await callRpc<boolean>(
+    environment,
+    'codewrx_private',
+    'score_key_matches',
+    { game_id: gameId, key_hash: await sha256Hex(scoreKey) },
+    environment.secretKey,
+  );
+
+  if (!keyMatches.ok) {
+    return refuse(statusForRelayCode(keyMatches.code), keyMatches.code);
+  }
+
+  return keyMatches.data === true ? null : refuse(HTTP_STATUS.unauthorized, 'not_allowed');
 }
 
 /**

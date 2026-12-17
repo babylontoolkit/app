@@ -12,14 +12,13 @@
 import { timingSafeEqual } from 'node:crypto';
 import { createScopedLogger } from '~/utils/logger';
 import { getGameBackendStore, hashBackendKey } from './backends';
-import { clearOpenNotice, readOpenNotice } from './notices';
-import { checkPlanAccess } from './plan-access';
+import { decideOwnerAccess } from './owner-access';
 import { signPass } from './signed-pass';
 
 const logger = createScopedLogger('game-backend.pass-issuer');
 
-/** How long a pass lasts while the plan is active: 7 days, in seconds. */
-export const PASS_VALID_SECONDS = 604800;
+/** How long a pass lasts while the plan is active: 7 days, in seconds. Decided in `owner-access.ts`. */
+export { PASS_VALID_SECONDS } from './owner-access';
 
 /** Passes one Supabase project may ask for in an hour, counted in this process. */
 export const PASS_RATE_LIMIT_PER_HOUR = 30;
@@ -35,7 +34,6 @@ const PROJECT_REF_PATTERN = /^[a-z0-9]{20}$/;
 const NONCE_PATTERN = new RegExp(`^[A-Za-z0-9_-]{${NONCE_LENGTH}}$`);
 
 const HOUR_MS = 60 * 60 * 1000;
-const MS_PER_SECOND = 1000;
 
 /** Rate windows kept before the old ones are dropped, so junk refs cannot grow the map without end. */
 const MAX_RATE_WINDOWS = 10_000;
@@ -139,7 +137,7 @@ function signedPass(claims: Record<string, unknown>, context: unknown): PassDeci
 }
 
 /**
- * Decides the pass of a backend whose key is already checked.
+ * Decides the pass of a backend whose key is already checked, with the owner decision key checks share.
  *
  * @throws When the plan or the notice store cannot be read or written.
  */
@@ -149,32 +147,23 @@ async function decideForOwner(
   context: unknown,
   now: number,
 ): Promise<PassDecision> {
-  const access = await checkPlanAccess(ownerId, context);
+  const access = await decideOwnerAccess(ownerId, context, now);
   const { projectRef, nonce } = request;
 
-  if (access === 'unavailable') {
+  if (access.state === 'retry') {
     return TRY_AGAIN_LATER;
   }
 
-  if (access === 'allowed') {
-    await clearOpenNotice(ownerId, context, now);
-
-    return signedPass(
-      { projectRef, nonce, state: 'active', validForSeconds: PASS_VALID_SECONDS, noticeEndsAt: null },
-      context,
-    );
-  }
-
-  const notice = await readOpenNotice(ownerId, context, { openIfMissing: true, now });
-  const msUntilOffline = notice ? Date.parse(notice.offlineAt) - now : 0;
-
-  if (!notice || msUntilOffline <= 0) {
+  if (access.state === 'refused') {
     return SUBSCRIPTION_REQUIRED;
   }
 
-  const validForSeconds = Math.min(PASS_VALID_SECONDS, Math.floor(msUntilOffline / MS_PER_SECOND));
+  const noticeEndsAt = access.state === 'notice' ? access.noticeEndsAt : null;
 
-  return signedPass({ projectRef, nonce, state: 'notice', validForSeconds, noticeEndsAt: notice.offlineAt }, context);
+  return signedPass(
+    { projectRef, nonce, state: access.state, validForSeconds: access.validForSeconds, noticeEndsAt },
+    context,
+  );
 }
 
 /**

@@ -19,6 +19,7 @@ export type TabType =
   | 'event-logs'
   | 'mcp'
   | 'assets'
+  | 'api-keys'
   | 'admin';
 
 export type WindowType = 'user' | 'developer';
@@ -84,6 +85,7 @@ export const TAB_LABELS: Record<TabType, string> = {
   'event-logs': 'Event Logs',
   mcp: 'MCP Servers',
   assets: 'Assets',
+  'api-keys': 'API Keys',
   admin: 'Admin',
 };
 

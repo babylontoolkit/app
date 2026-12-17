@@ -3,7 +3,9 @@
  *
  * A backend is one of the developer's own Supabase projects, keyed by its project ref. The record holds the
  * owner and the SHA-256 of the backend key, never the key itself: the key lives only in the developer's
- * Supabase, so this table alone cannot ask for a pass. Hosted mode keeps the rows in `public.game_backends`
+ * Supabase, so this table alone cannot ask for a pass. It also records the backend's Supabase URL and publishable
+ * key (codewrx-api-key D10, migration 0039): public values the game's page already ships, which a game server
+ * holding its owner's API key learns its backends from (D9). Hosted mode keeps the rows in `public.game_backends`
  * (migration 0038); local mode keeps them as JSON files beside the local project store.
  */
 import path from 'node:path';
@@ -16,12 +18,22 @@ export interface GameBackendRecord {
   projectRef: string;
   userId: string;
   keyHash: string;
+
+  /** The backend's Supabase URL, or `null` until setup or a Backend panel read records it. Public. */
+  supabaseUrl: string | null;
+
+  /** The backend's publishable key, or `null` until setup or a Backend panel read records it. Public. */
+  publishableKey: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
-/** What a caller saves: the store stamps the dates. */
-export type NewGameBackendRecord = Omit<GameBackendRecord, 'createdAt' | 'updatedAt'>;
+/**
+ * What a caller saves: the store stamps the dates. An address field left out keeps the value already stored
+ * (`null` for a new backend).
+ */
+export type NewGameBackendRecord = Pick<GameBackendRecord, 'projectRef' | 'userId' | 'keyHash'> &
+  Partial<Pick<GameBackendRecord, 'supabaseUrl' | 'publishableKey'>>;
 
 /** Store of backends: Supabase in hosted mode, JSON files in local mode (like `ProjectStore`). */
 export interface GameBackendStore {
@@ -37,6 +49,9 @@ export interface GameBackendStore {
   /** Insert or replace the row; a takeover changes `userId` and `keyHash`. */
   save(record: NewGameBackendRecord): Promise<GameBackendRecord>;
 
+  /** Records the backend's public address, changing only those two fields. A backend not recorded is left alone. */
+  setAddress(projectRef: string, supabaseUrl: string, publishableKey: string | null): Promise<void>;
+
   /** Forget a backend. Removing one that is not there is fine. */
   remove(projectRef: string): Promise<void>;
 }
@@ -46,6 +61,8 @@ interface GameBackendRow {
   project_ref: string;
   user_id: string;
   key_hash: string;
+  supabase_url: string | null;
+  publishable_key: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -76,14 +93,16 @@ function fromRow(row: GameBackendRow): GameBackendRecord {
     projectRef: row.project_ref,
     userId: row.user_id,
     keyHash: row.key_hash,
+    supabaseUrl: row.supabase_url ?? null,
+    publishableKey: row.publishable_key ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
 }
 
-/** Drops the file key from a stored record. */
+/** Drops the file key from a stored record. A file written before the address existed has none. */
 function fromFile({ id: _projectRef, ...record }: StoredGameBackend): GameBackendRecord {
-  return record;
+  return { ...record, supabaseUrl: record.supabaseUrl ?? null, publishableKey: record.publishableKey ?? null };
 }
 
 /** Backends in `public.game_backends`, through the service-role client. */
@@ -134,6 +153,8 @@ export class SupabaseGameBackendStore implements GameBackendStore {
       project_ref: record.projectRef,
       user_id: record.userId,
       key_hash: record.keyHash,
+      supabase_url: record.supabaseUrl,
+      publishable_key: record.publishableKey,
       updated_at: new Date().toISOString(),
     };
     const { data, error } = await database.from(TABLE).upsert(row, { onConflict: 'project_ref' }).select().single();
@@ -143,6 +164,19 @@ export class SupabaseGameBackendStore implements GameBackendStore {
     }
 
     return fromRow(data as GameBackendRow);
+  }
+
+  /** @throws When the row cannot be updated. */
+  async setAddress(projectRef: string, supabaseUrl: string, publishableKey: string | null): Promise<void> {
+    const database = await createAdminClient(this._context);
+    const { error } = await database
+      .from(TABLE)
+      .update({ supabase_url: supabaseUrl, publishable_key: publishableKey, updated_at: new Date().toISOString() })
+      .eq('project_ref', projectRef);
+
+    if (error) {
+      throw new Error(`Failed to record the address in ${TABLE}: ${error.message}`);
+    }
   }
 
   /** @throws When the row cannot be deleted. */
@@ -191,6 +225,8 @@ export class FsGameBackendStore implements GameBackendStore {
     const existing = await this._table.get(record.projectRef);
     const stored: StoredGameBackend = {
       ...record,
+      supabaseUrl: record.supabaseUrl === undefined ? (existing?.supabaseUrl ?? null) : record.supabaseUrl,
+      publishableKey: record.publishableKey === undefined ? (existing?.publishableKey ?? null) : record.publishableKey,
       id: record.projectRef,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -199,6 +235,14 @@ export class FsGameBackendStore implements GameBackendStore {
     await this._table.put(stored);
 
     return fromFile(stored);
+  }
+
+  async setAddress(projectRef: string, supabaseUrl: string, publishableKey: string | null): Promise<void> {
+    const existing = await this._table.get(projectRef);
+
+    if (existing) {
+      await this._table.put({ ...existing, supabaseUrl, publishableKey, updatedAt: new Date().toISOString() });
+    }
   }
 
   async remove(projectRef: string): Promise<void> {

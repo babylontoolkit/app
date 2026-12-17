@@ -1,9 +1,13 @@
 /**
- * Game server: the address of the codewrx game server that runs this game's rooms (supabase-game-backend T11, D42).
+ * Game server: the address of the Discord Game Server that runs this game's rooms (supabase-game-backend T11, D42;
+ * codewrx-api-key T3, D11).
  *
- * **Check** asks the App Builder to read the server's `/game-server/info` (never from the browser) and says whether
- * the server knows this game and signs its players in through this project's Supabase project. **Save** writes the
- * address into the project's settings file. The config snippet is what the server's config file needs for this game.
+ * Since 3.0 this is the only server setup step: a server deployed with the developer's `CODEWRX_API_KEY` serves every
+ * game of every Game Backend that account owns, with nothing to set up on the server. **Check** asks the App Builder
+ * to read the server's `/game-server/info?supabaseUrl=` (never from the browser) and says, in plain words, one of
+ * *Ready*, *Not linked to your account*, *Key missing or plan ended*, *Waiting for codewrx*, *Older server* or
+ * *Unreachable*. **Save** writes the address into the project's settings file. The config snippet is shown only for
+ * an *Older server*, which still needs this game's entry in its config file.
  *
  * The score key (T22, D47) lets the game server post the scores it confirms to Competitive boards, and nothing else.
  * **Make a score key** shows it once, with a copy button; once that is closed only **Replace** is left, and the
@@ -11,6 +15,7 @@
  */
 import { useCallback, useEffect, useId, useState } from 'react';
 import { toast } from 'react-toastify';
+import { formatDay } from '~/components/billing/format-billing';
 import {
   readOpenProjectBackendSettings,
   saveProjectBackendSettings,
@@ -31,15 +36,59 @@ import {
   PANEL_TEXT,
 } from '~/components/game-backend/sections';
 import type { LeaderboardsList, ScoreKeyAnswer } from '~/routes/api.projects.$projectId.backend.leaderboards';
+import type { GameServerCheck, GameServerReadiness } from '~/routes/api.projects.$projectId.backend.server';
 import { callLeaderboardsRoute } from './LeaderboardsSection';
 import { RefusalMessage } from './SupabaseSection';
 
-/** What the server check answers (`POST …/backend/server { action: 'check' }`). */
-export interface GameServerCheckAnswer {
-  version: string | null;
-  hasGame: boolean;
-  supabaseUrlMatches: boolean;
-}
+/** The section's lead text: the server is a passive service of this backend (D11). */
+export const GAME_SERVER_SETUP_TEXT =
+  'Deploy a Discord Game Server with your CODEWRX_API_KEY, then enter its address here. Every game in this backend ' +
+  'can play on it; there is nothing to set up on the server.';
+
+/** Where the key comes from. */
+export const GAME_SERVER_KEY_TEXT = 'The server needs CODEWRX_API_KEY from Settings ▸ API Keys.';
+
+/** The heading over the config snippet, shown only for a server older than 3.0. */
+export const OLDER_SERVER_CONFIG_TEXT = 'Servers older than 3.0 need this line in their config file';
+
+/** The score key card's heading (codewrx-api-key D14): 3.0 servers post scores with their codewrx pass instead. */
+export const SCORE_KEY_HEADING = 'Score key — only for game servers older than 3.0';
+
+/** What the check found, including a server that did not answer. */
+export type GameServerCheckState = GameServerReadiness | 'unreachable';
+
+/** The label and sentence of each check state, in plain words. Status is never shown by colour alone. */
+export const GAME_SERVER_CHECK_TEXT: Record<GameServerCheckState, { label: string; text: string }> = {
+  ready: {
+    label: 'Ready',
+    text: 'The server holds your CODEWRX_API_KEY and serves this backend. Every game in this backend can play on it.',
+  },
+  not_linked: {
+    label: 'Not linked to your account',
+    text:
+      "The server answers, but its CODEWRX_API_KEY isn't a key of the codewrx account that owns this backend. Set a " +
+      'key from your Settings ▸ API Keys and restart the server. A backend made today is picked up within minutes, the first ' +
+      'time one of its players joins.',
+  },
+  key_missing: {
+    label: 'Key missing or plan ended',
+    text:
+      'The server has no CODEWRX_API_KEY, or codewrx refused it because the plan of its account has ended. Make a key ' +
+      "in Settings ▸ API Keys, set it in the server's environment and restart it, or renew your plan.",
+  },
+  waiting: {
+    label: 'Waiting for codewrx',
+    text: 'The server has a key but has not heard back from codewrx yet. Check again in a minute.',
+  },
+  older: {
+    label: 'Older server',
+    text: "This server is older than 3.0 and doesn't use your codewrx account. Update it to 3.0, or add the entry below to its config file.",
+  },
+  unreachable: {
+    label: 'Unreachable',
+    text: 'The game server did not answer. Check the address and that the server is running.',
+  },
+};
 
 /** The sentence shown when the App Builder itself could not be reached. */
 const UNREACHABLE_MESSAGE = 'The App Builder could not be reached. Check your connection and try again.';
@@ -71,7 +120,7 @@ type ScoreKeyState =
  */
 async function postServerAction<Value>(
   projectId: string,
-  body: { action: 'check' | 'save'; gameServerUrl: string; gameId?: string | null },
+  body: { action: 'check' | 'save'; gameServerUrl: string },
 ): Promise<BackendCallResult<Value>> {
   let response: Response;
 
@@ -129,56 +178,57 @@ export function scoreKeyConfigLine(): string {
   return `"scoreKey": ${JSON.stringify(SCORE_KEY_PLACEHOLDER)}`;
 }
 
+/** What the section shows after **Check**: the server's answer, or that it did not answer. */
+type CheckOutcome = { state: 'answered'; answer: GameServerCheck } | { state: 'unreachable' };
+
 /**
- * One line of the check's answer: a tick or a cross and its sentence.
- * @param props - Whether it passed and what it says.
- * @returns The line.
+ * The line a *Ready* server adds while the account's plan notice is open.
+ * @param noticeEndsAt - ISO time the notice ends.
+ * @returns The sentence.
  */
-function CheckLine({ passed, text }: { passed: boolean; text: string }) {
-  return (
-    <li className="flex items-start gap-2 text-sm text-bolt-elements-textPrimary">
-      <span
-        className={classNames(
-          'mt-0.5 shrink-0 text-base',
-          passed
-            ? 'i-ph:check-circle text-green-600 dark:text-green-400'
-            : 'i-ph:x-circle text-red-600 dark:text-red-400',
-        )}
-        aria-hidden="true"
-      />
-      {text}
-    </li>
-  );
+function noticeEndsText(noticeEndsAt: string): string {
+  return `Your plan has ended: the server keeps admitting players until ${formatDay(noticeEndsAt)}. Renew to keep it running.`;
 }
 
 /**
- * What the check found, in plain words.
- * @param props - The answer and the game ID.
- * @returns The result list.
+ * What the check found, in plain words: a label and a sentence beside an icon, so the state never rests on colour.
+ * @param props - The outcome.
+ * @returns The result.
  */
-function CheckResult({ answer, gameId }: { answer: GameServerCheckAnswer; gameId: string }) {
+function CheckResult({ outcome }: { outcome: CheckOutcome }) {
+  const checkState: GameServerCheckState = outcome.state === 'answered' ? outcome.answer.readiness : 'unreachable';
+  const { label, text } = GAME_SERVER_CHECK_TEXT[checkState];
+  const isReady = checkState === 'ready';
+  const version = outcome.state === 'answered' ? outcome.answer.version : null;
+  const noticeEndsAt = outcome.state === 'answered' ? outcome.answer.noticeEndsAt : null;
+
   return (
-    <ul className="flex flex-col gap-1.5" aria-label="Server check">
-      <CheckLine passed text={`The server answered${answer.version ? ` (version ${answer.version})` : ''}.`} />
-      <CheckLine
-        passed={answer.hasGame}
-        text={
-          answer.hasGame
-            ? `It knows the game "${gameId}".`
-            : `It does not know the game "${gameId}" yet. Add the entry below to its config file and restart it.`
-        }
-      />
-      {answer.hasGame && (
-        <CheckLine
-          passed={answer.supabaseUrlMatches}
-          text={
-            answer.supabaseUrlMatches
-              ? "It signs players in through this game's Supabase project."
-              : "It signs this game's players in through another Supabase project, or none. Use the entry below."
-          }
-        />
+    <div
+      role="status"
+      aria-label="Server check"
+      className={classNames(
+        'flex items-start gap-2 rounded-md border p-3',
+        isReady ? 'border-green-500/40 bg-green-500/5' : 'border-amber-500/40 bg-amber-500/5',
       )}
-    </ul>
+    >
+      <span
+        className={classNames(
+          'mt-0.5 shrink-0 text-base',
+          isReady
+            ? 'i-ph:check-circle text-green-600 dark:text-green-400'
+            : 'i-ph:warning-circle text-amber-600 dark:text-amber-400',
+        )}
+        aria-hidden="true"
+      />
+      <div className="flex min-w-0 flex-col gap-1 text-sm">
+        <p className="font-semibold text-bolt-elements-textPrimary">
+          {label}
+          {version && <span className="font-normal text-bolt-elements-textSecondary"> · version {version}</span>}
+        </p>
+        <p className="text-bolt-elements-textSecondary">{text}</p>
+        {isReady && noticeEndsAt && <p className="text-bolt-elements-textSecondary">{noticeEndsText(noticeEndsAt)}</p>}
+      </div>
+    </div>
   );
 }
 
@@ -284,7 +334,7 @@ function ScoreKeyCard({ projectId, gameId, keyState, onMade }: ScoreKeyCardProps
 
   return (
     <div className={classNames(PANEL_CARD, 'flex flex-col gap-3')}>
-      <h3 className={PANEL_HEADING}>Score key for Competitive boards</h3>
+      <h3 className={PANEL_HEADING}>{SCORE_KEY_HEADING}</h3>
       <p className={PANEL_TEXT}>{SCORE_KEY_PURPOSE_TEXT}</p>
 
       {keyState.state === 'reading' && <p className={PANEL_TEXT}>Reading whether this game has a score key…</p>}
@@ -359,7 +409,7 @@ export function GameServerSection({ projectId, status, reloadStatus }: BackendSe
   const gameId = status.settings.gameId;
   const [address, setAddress] = useState(status.settings.gameServerUrl ?? '');
   const [isBusy, setIsBusy] = useState(false);
-  const [checkAnswer, setCheckAnswer] = useState<GameServerCheckAnswer | null>(null);
+  const [checkOutcome, setCheckOutcome] = useState<CheckOutcome | null>(null);
   const [refusal, setRefusal] = useState<BackendCallRefusal | null>(null);
   const [scoreKeyState, setScoreKeyState] = useState<ScoreKeyState>({ state: 'reading' });
   const hasBackend = status.supabase !== null && gameId !== null;
@@ -400,18 +450,16 @@ export function GameServerSection({ projectId, status, reloadStatus }: BackendSe
   const check = async () => {
     setIsBusy(true);
     setRefusal(null);
-    setCheckAnswer(null);
+    setCheckOutcome(null);
 
-    const answer = await postServerAction<GameServerCheckAnswer>(projectId, {
-      action: 'check',
-      gameServerUrl: address,
-      gameId,
-    });
+    const answer = await postServerAction<GameServerCheck>(projectId, { action: 'check', gameServerUrl: address });
 
     setIsBusy(false);
 
     if (answer.ok) {
-      setCheckAnswer(answer.value);
+      setCheckOutcome({ state: 'answered', answer: answer.value });
+    } else if (answer.reason === 'server_unreachable') {
+      setCheckOutcome({ state: 'unreachable' });
     } else {
       setRefusal(answer);
     }
@@ -443,14 +491,14 @@ export function GameServerSection({ projectId, status, reloadStatus }: BackendSe
   };
 
   const hasAddress = address.trim().length > 0;
+  const isOlderServer = checkOutcome?.state === 'answered' && checkOutcome.answer.readiness === 'older';
 
   return (
     <div className="flex flex-col gap-4">
       <div className={classNames(PANEL_CARD, 'flex flex-col gap-3')}>
-        <h3 className={PANEL_HEADING}>Check your game server</h3>
-        <p className={PANEL_TEXT}>
-          The codewrx game server runs this game's rooms. Enter its address and check that it knows this game.
-        </p>
+        <h3 className={PANEL_HEADING}>Your game server</h3>
+        <p className={PANEL_TEXT}>{GAME_SERVER_SETUP_TEXT}</p>
+        <p className={PANEL_TEXT}>{GAME_SERVER_KEY_TEXT}</p>
         <label htmlFor={fieldId} className="text-sm text-bolt-elements-textPrimary">
           Server address
         </label>
@@ -462,7 +510,7 @@ export function GameServerSection({ projectId, status, reloadStatus }: BackendSe
           value={address}
           onChange={(event) => {
             setAddress(event.target.value);
-            setCheckAnswer(null);
+            setCheckOutcome(null);
           }}
         />
         <div className="flex flex-wrap gap-2">
@@ -484,22 +532,27 @@ export function GameServerSection({ projectId, status, reloadStatus }: BackendSe
             Save
           </button>
         </div>
-        {checkAnswer && <CheckResult answer={checkAnswer} gameId={gameId} />}
+        {checkOutcome && <CheckResult outcome={checkOutcome} />}
         {refusal && <RefusalMessage refusal={refusal} />}
       </div>
 
-      <div className={classNames(PANEL_CARD, 'flex flex-col gap-3')}>
-        <h3 className={PANEL_HEADING}>The server's config file</h3>
-        <p className={PANEL_TEXT}>
-          Add this entry to the <code>games</code> list of the game server's config file, so its players sign in through
-          this game's Supabase project.
-        </p>
-        <pre className="overflow-x-auto rounded bg-bolt-elements-background-depth-3 p-3 text-xs text-bolt-elements-textPrimary">
-          <code>
-            {gameServerConfigSnippet(status, scoreKeyState.state === 'known' && scoreKeyState.createdAt !== null)}
-          </code>
-        </pre>
-      </div>
+      {isOlderServer && (
+        <div className={classNames(PANEL_CARD, 'flex flex-col gap-3')}>
+          <h3 className={PANEL_HEADING}>{OLDER_SERVER_CONFIG_TEXT}</h3>
+          <p className={PANEL_TEXT}>
+            Add this entry to the <code>games</code> list of the game server's config file, so its players sign in
+            through this game's Supabase project.
+          </p>
+          <pre
+            aria-label="Config file entry"
+            className="overflow-x-auto rounded bg-bolt-elements-background-depth-3 p-3 text-xs text-bolt-elements-textPrimary"
+          >
+            <code>
+              {gameServerConfigSnippet(status, scoreKeyState.state === 'known' && scoreKeyState.createdAt !== null)}
+            </code>
+          </pre>
+        </div>
+      )}
 
       <ScoreKeyCard
         projectId={projectId}

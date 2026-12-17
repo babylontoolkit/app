@@ -6,6 +6,7 @@
  * `needs_attention` (with a reason, an action and the panel section that fixes it), `update_available`,
  * `unreachable` — and Overview's next step is the first service that is not Ready.
  */
+import { getGameBackendStore } from './backends';
 import { ManagementApiError } from './errors';
 import { KIT_VERSION } from './kit-manifest';
 import { readBackendPlanState } from './notices';
@@ -412,6 +413,36 @@ export async function projectsSharing(
 }
 
 /**
+ * Records the backend's public address when this reading differs from the stored one (codewrx-api-key D10), so a
+ * backend set up before addresses were recorded joins its owner's game server list after one panel read. Never
+ * throws: the status answer does not depend on it.
+ * @param projectRef - The Supabase project ref.
+ * @param supabaseUrl - Its Supabase URL.
+ * @param publishableKey - The publishable key just read from Supabase, or `null`.
+ * @param context - The Remix load context.
+ */
+async function recordBackendAddress(
+  projectRef: string,
+  supabaseUrl: string,
+  publishableKey: string | null,
+  context: unknown,
+): Promise<void> {
+  try {
+    const store = getGameBackendStore(context);
+    const record = await store.get(projectRef);
+    const isUnchanged = record?.supabaseUrl === supabaseUrl && record.publishableKey === publishableKey;
+
+    if (!record || isUnchanged) {
+      return;
+    }
+
+    await store.setAddress(projectRef, supabaseUrl, publishableKey);
+  } catch (error) {
+    logger.warn(`Could not record the address of backend ${projectRef}: ${(error as Error).message}`);
+  }
+}
+
+/**
  * Live status (D56).
  * @param backend - The guarded request.
  * @param context - The Remix load context.
@@ -464,6 +495,8 @@ export async function readBackendStatus(
   }
 
   const services = serviceStates(readings);
+
+  await recordBackendAddress(projectRef, supabaseUrl, readings.publishableKey, context);
 
   return {
     projectId: backend.project.id,

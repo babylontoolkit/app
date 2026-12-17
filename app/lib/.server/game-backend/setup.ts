@@ -13,7 +13,7 @@
  */
 import { createPublicKey } from 'node:crypto';
 import { getGameBackendStore, hashBackendKey, type GameBackendRecord } from './backends';
-import { BackendRefusal, functionUrlOf, sqlLiteral, type BackendRequest } from './backend-request';
+import { BackendRefusal, functionUrlOf, sqlLiteral, supabaseUrlOf, type BackendRequest } from './backend-request';
 import { ADMIN_KEY_HEADER, ADMIN_KEY_VAULT_NAME } from './function-admin';
 import { KIT_FUNCTION_FILES, KIT_SQL_FILES, KIT_VERSION } from './kit-manifest';
 import { BACKEND_KEY_BYTES } from './pass-issuer';
@@ -80,6 +80,9 @@ interface SetupSurvey {
   hasFunction: boolean;
   missingSecrets: string[];
   record: GameBackendRecord | null;
+
+  /** The project's publishable key, or `null` when it has none: recorded with the backend (D10). */
+  publishableKey: string | null;
 }
 
 /**
@@ -131,13 +134,14 @@ async function surveySupabase(backend: BackendRequest, input: SetupInput, contex
     );
   }
 
-  const [kit, authConfig, apiSchemas, functions, secretNames, record] = await Promise.all([
+  const [kit, authConfig, apiSchemas, functions, secretNames, record, apiKeys] = await Promise.all([
     readKitState(backend.api, input.supabaseRef, input.gameId),
     backend.api.getAuthConfig(input.supabaseRef),
     backend.api.getPostgrestSchemas(input.supabaseRef),
     backend.api.listFunctions(input.supabaseRef),
     backend.api.listSecretNames(input.supabaseRef),
     getGameBackendStore(context).get(input.supabaseRef),
+    backend.api.listApiKeys(input.supabaseRef, true),
   ]);
 
   return {
@@ -148,6 +152,7 @@ async function surveySupabase(backend: BackendRequest, input: SetupInput, contex
     hasFunction: functions.some((edgeFunction) => edgeFunction.slug === KIT_FUNCTION_SLUG),
     missingSecrets: KIT_SECRET_NAMES.filter((name) => !secretNames.includes(name)),
     record,
+    publishableKey: apiKeys.find((key) => key.type === 'publishable')?.apiKey ?? null,
   };
 }
 
@@ -329,7 +334,8 @@ function randomKey(): string {
 }
 
 /**
- * Step 2: the `game_backends` row. A new backend, a takeover, or a lost key secret gets a new backend key.
+ * Step 2: the `game_backends` row, with the backend's public address (D10). A new backend, a takeover, or a lost
+ * key secret gets a new backend key; otherwise only an address that changed is written.
  * @param backend - The guarded request.
  * @param input - The checked input.
  * @param survey - The survey.
@@ -342,18 +348,29 @@ async function saveBackendRecord(
   survey: SetupSurvey,
   context: unknown,
 ): Promise<string | null> {
+  const store = getGameBackendStore(context);
+  const supabaseUrl = supabaseUrlOf(input.supabaseRef);
   const keepsKey = survey.record?.userId === backend.user.id && !survey.missingSecrets.includes('CODEWRX_BACKEND_KEY');
 
   if (keepsKey) {
+    const addressChanged =
+      survey.record?.supabaseUrl !== supabaseUrl || survey.record?.publishableKey !== survey.publishableKey;
+
+    if (addressChanged) {
+      await store.setAddress(input.supabaseRef, supabaseUrl, survey.publishableKey);
+    }
+
     return null;
   }
 
   const backendKey = randomKey();
 
-  await getGameBackendStore(context).save({
+  await store.save({
     projectRef: input.supabaseRef,
     userId: backend.user.id,
     keyHash: await hashBackendKey(backendKey),
+    supabaseUrl,
+    publishableKey: survey.publishableKey,
   });
 
   return backendKey;

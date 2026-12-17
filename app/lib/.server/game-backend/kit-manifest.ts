@@ -37,8 +37,11 @@ import xsollaMessagesSource from '../../../../game-backend-kit/functions/codewrx
 import xsollaSignatureSource from '../../../../game-backend-kit/functions/codewrx/xsolla-signature.ts?raw';
 /* eslint-enable no-restricted-imports */
 
-/** The kit's version. Setup records it in `codewrx_private.kit_info`; a backend behind it shows "update available". */
-export const KIT_VERSION = 7;
+/**
+ * The kit's version. Setup records it in `codewrx_private.kit_info`; a backend behind it shows "update available".
+ * Kit 8: `POST /scores/relay` also takes a 3.0 game server's codewrx pass (codewrx-api-key D14).
+ */
+export const KIT_VERSION = 8;
 
 /** One SQL file of the kit. */
 export interface KitSqlFile {

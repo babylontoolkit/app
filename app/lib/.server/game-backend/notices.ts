@@ -1,8 +1,9 @@
 /**
  * The notice period of an ended plan (supabase-game-backend D37, SPEC §14).
  *
- * When the plan of a developer who owns a Game Backend ends, a notice opens: their backends keep running for
- * `NOTICE_DAYS` while the App Builder warns them, then go offline until they renew. The developer gets three
+ * When the plan of a developer who owns a Game Backend or a developer API key ends, a notice opens: their backends,
+ * game servers and Unity Pro Tools keep working for `NOTICE_DAYS` while the App Builder warns them, then stop
+ * until they renew (codewrx-api-key D3). The developer gets three
  * emails at most — when the notice starts, `REMINDER_DAYS_BEFORE` days before the end, and at the end — each
  * once, and renewing clears the notice so the rest are never sent.
  *
@@ -23,6 +24,7 @@ import { platformDataDir } from '~/lib/.server/prompt/store';
 import { createAdminClient, isSupabaseConfigured } from '~/lib/.server/supabase/client';
 import { createScopedLogger } from '~/utils/logger';
 import { getGameBackendStore } from './backends';
+import { getDeveloperApiKeyStore } from '~/lib/.server/api-keys/api-keys';
 import { ManagementApi } from './management-api';
 import { checkPlanAccess, type PlanAccess } from './plan-access';
 import { readSupabaseAccess } from './supabase-access';
@@ -489,8 +491,35 @@ async function handleOwner(userId: string, context: unknown, now: number, run: N
 }
 
 /**
- * Sweep step (f): opens and clears the notices of every account that owns a Game Backend, and sends the emails
- * that are due. Never throws.
+ * Every account whose paid services a notice covers: owners of a Game Backend and owners of an active developer
+ * API key, each once. A list that cannot be read counts one failure; the other list is still visited.
+ *
+ * @returns The owners of every list that could be read.
+ */
+async function listNoticeOwners(context: unknown, run: NoticeRun): Promise<string[]> {
+  const sources = [
+    { name: 'Game Backends', list: () => getGameBackendStore(context).listOwners() },
+    { name: 'developer API keys', list: () => getDeveloperApiKeyStore(context).listActiveOwners() },
+  ];
+  const owners = new Set<string>();
+
+  for (const source of sources) {
+    try {
+      for (const userId of await source.list()) {
+        owners.add(userId);
+      }
+    } catch (error) {
+      logger.error(`Could not list the owners of ${source.name}: ${(error as Error).message}`);
+      run.report.failed += 1;
+    }
+  }
+
+  return [...owners];
+}
+
+/**
+ * Sweep step (f): opens and clears the notices of every account that owns a Game Backend or an active developer
+ * API key, and sends the emails that are due. One notice per account, however many of each it owns. Never throws.
  *
  * @param now - The current time, in milliseconds since the epoch.
  */
@@ -499,16 +528,7 @@ export async function runGameBackendNotices(
   now: number = Date.now(),
 ): Promise<GameBackendNoticeReport> {
   const run: NoticeRun = { report: { opened: 0, cleared: 0, emailed: 0, failed: 0 }, isDailyLimitReached: false };
-  let owners: string[];
-
-  try {
-    owners = await getGameBackendStore(context).listOwners();
-  } catch (error) {
-    logger.error(`Could not list the owners of Game Backends: ${(error as Error).message}`);
-    run.report.failed += 1;
-
-    return run.report;
-  }
+  const owners = await listNoticeOwners(context, run);
 
   for (const userId of owners) {
     try {

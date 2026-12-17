@@ -9,6 +9,9 @@
  * a `code` takes the backend offline at once; anything else (codewrx unreachable, busy, a bad answer) keeps
  * the pass it has, so a codewrx outage never stops the games while their pass lasts.
  *
+ * It also checks the pass a game server sends with a confirmed score (`verifyGameServerPass`, codewrx-api-key
+ * D14): the same codewrx signature, for the account that owns this backend.
+ *
  * 🔴 The backend key and every pass are secrets: never logged, never answered.
  */
 import { decodeBase64, encodeBase64Url, HTTP_STATUS } from './answers';
@@ -35,6 +38,15 @@ const SECONDS_PER_HOUR = 3600;
 
 /** A codewrx refusal code: snake_case, as `unknown_backend` or `subscription_required`. */
 const REFUSAL_CODE_PATTERN = /^[a-z_]{1,64}$/;
+
+/** The service a game server's pass is issued for (`POST /api/codewrx/key-check`, codewrx-api-key D14). */
+const GAME_SERVER_SERVICE = 'game_server';
+
+/** The domain every hosted Supabase project lives under: `<ref>.supabase.co`. */
+const HOSTED_SUPABASE_DOMAIN = '.supabase.co';
+
+/** Milliseconds in a second. */
+const MILLISECONDS_PER_SECOND = 1000;
 
 /** The algorithm a pass is signed with. */
 const PASS_SIGNATURE_ALGORITHM = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' } as const;
@@ -180,7 +192,7 @@ async function askForPass(environment: FunctionEnvironment, nonce: string): Prom
 }
 
 /**
- * Checks a pass: signature with the pass public key, issuer, key id, project ref and nonce, then the shape of
+ * Checks a pass: signature, issuer and key id (`readSignedPass`), then project ref and nonce, then the shape of
  * what it grants.
  *
  * @param environment - The function's settings.
@@ -189,6 +201,27 @@ async function askForPass(environment: FunctionEnvironment, nonce: string): Prom
  * @returns Its claims, or `null` when any check fails.
  */
 async function verifyPass(environment: FunctionEnvironment, pass: string, nonce: string): Promise<PassClaims | null> {
+  const payload = await readSignedPass(environment.passPublicKey, pass);
+
+  if (!payload) {
+    return null;
+  }
+
+  const isForThisRequest = payload.projectRef === projectRefOf(environment.supabaseUrl) && payload.nonce === nonce;
+
+  return isForThisRequest ? claimsOf(payload) : null;
+}
+
+/**
+ * Reads a pass codewrx signed: the RSA-SHA256 signature verifies with the pass public key, the issuer is
+ * `codewrx-app-builder` and the key id is that key's. Shared by the backend's own pass and a game server's
+ * pass (codewrx-api-key D14); each caller then checks the claims it cares about.
+ *
+ * @param passPublicKey - The pass public key: base64 SPKI DER (`CODEWRX_PASS_PUBLIC_KEY`).
+ * @param pass - The pass: `base64url(JSON) + '.' + base64url(signature over the first part's ASCII)`.
+ * @returns Its claims, or `null` when it is malformed, unsigned, or not from codewrx. Never throws.
+ */
+export async function readSignedPass(passPublicKey: string, pass: string): Promise<Record<string, unknown> | null> {
   try {
     const [encodedPayload, encodedSignature, ...extraParts] = pass.split('.');
 
@@ -196,7 +229,7 @@ async function verifyPass(environment: FunctionEnvironment, pass: string, nonce:
       return null;
     }
 
-    const publicKeyBytes = decodeBase64(environment.passPublicKey);
+    const publicKeyBytes = decodeBase64(passPublicKey);
     const publicKey = await crypto.subtle.importKey('spki', publicKeyBytes, PASS_SIGNATURE_ALGORITHM, false, [
       'verify',
     ]);
@@ -213,12 +246,76 @@ async function verifyPass(environment: FunctionEnvironment, pass: string, nonce:
 
     const payload = JSON.parse(new TextDecoder().decode(decodeBase64(encodedPayload))) as Record<string, unknown>;
     const isFromCodewrx = payload.issuer === PASS_ISSUER && payload.keyId === (await keyIdOf(publicKeyBytes));
-    const isForThisRequest = payload.projectRef === projectRefOf(environment.supabaseUrl) && payload.nonce === nonce;
 
-    return isFromCodewrx && isForThisRequest ? claimsOf(payload) : null;
+    return isFromCodewrx ? payload : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Checks the pass a game server got from `POST /api/codewrx/key-check` (codewrx-api-key D14), in this order:
+ * signed by codewrx, for the `game_server` service, `active` or `notice`, `issuedAt + validForSeconds` not past,
+ * and this backend's project ref in `projectRefs`. It proves the server runs on the key of the account that owns
+ * this backend, so it may relay that backend's confirmed scores.
+ *
+ * @param environment - The function's settings.
+ * @param pass - The pass from `x-codewrx-server-pass`. A secret: never logged.
+ * @param now - The time to check against, in epoch milliseconds. Default: now.
+ * @returns `true` only when every check holds.
+ */
+export async function verifyGameServerPass(
+  environment: FunctionEnvironment,
+  pass: string,
+  now: number = Date.now(),
+): Promise<boolean> {
+  const payload = await readSignedPass(environment.passPublicKey, pass);
+
+  if (payload?.service !== GAME_SERVER_SERVICE) {
+    return false;
+  }
+
+  const claims = claimsOf(payload);
+
+  if (!claims || !isUnexpired(payload.issuedAt, claims.validForSeconds, now)) {
+    return false;
+  }
+
+  const projectRef = hostedProjectRefOf(environment.supabaseUrl);
+  const projectRefs = Array.isArray(payload.projectRefs) ? payload.projectRefs : [];
+
+  return projectRef !== null && projectRefs.includes(projectRef);
+}
+
+/**
+ * Whether a pass issued at `issuedAt` and valid for `validForSeconds` still runs at `now`.
+ *
+ * @param issuedAt - The pass's `issuedAt` claim: an ISO time, or anything else (refused).
+ * @param validForSeconds - How long the pass lasts, in seconds.
+ * @param now - The time to check against, in epoch milliseconds.
+ * @returns `false` when `issuedAt` is not a time or the pass has run out.
+ */
+function isUnexpired(issuedAt: unknown, validForSeconds: number, now: number): boolean {
+  const issuedAtMilliseconds = typeof issuedAt === 'string' ? Date.parse(issuedAt) : Number.NaN;
+
+  if (Number.isNaN(issuedAtMilliseconds)) {
+    return false;
+  }
+
+  return issuedAtMilliseconds + validForSeconds * MILLISECONDS_PER_SECOND >= now;
+}
+
+/**
+ * The project ref of a hosted Supabase address, `abcd` in `https://abcd.supabase.co`. A local address
+ * (`http://127.0.0.1:54321`) has none: codewrx only knows hosted backends, so no game server pass can name it.
+ *
+ * @param supabaseUrl - The project's address (`SUPABASE_URL`).
+ * @returns The ref, or `null` when the address is not a hosted Supabase project.
+ */
+function hostedProjectRefOf(supabaseUrl: string): string | null {
+  const hostname = new URL(supabaseUrl).hostname;
+
+  return hostname.endsWith(HOSTED_SUPABASE_DOMAIN) ? projectRefOf(supabaseUrl) : null;
 }
 
 /**

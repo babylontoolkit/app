@@ -4,7 +4,8 @@
  *
  * A board is Casual (the game posts its own scores) or Competitive (only scores the game server confirms count);
  * the form says what each means in plain words. Nothing here is kept: every list and page is asked for again.
- * The score key that lets the game server post confirmed scores is made in the Game server section.
+ * A game server 3.0 or later posts confirmed scores with its codewrx pass (codewrx-api-key D14); the score key,
+ * made in the Game server section, is only for game servers older than 3.0.
  */
 import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
 import { toast } from 'react-toastify';

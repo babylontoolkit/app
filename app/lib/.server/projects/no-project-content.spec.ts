@@ -67,8 +67,17 @@ const ALLOWED_WRITES: Record<string, string[]> = {
   'lib/.server/git/resolve.ts': ['updated'],
   'lib/.server/payments/store.ts': ['saved', '{…}'],
 
-  // game_backends, local mode: a Supabase project ref, its owner and the SHA-256 of its key — never a game.
-  'lib/.server/game-backend/backends.ts': ['stored'],
+  /*
+   * game_backends, local mode: a Supabase project ref, its owner, the SHA-256 of its key and its public address
+   * (Supabase URL and publishable key, codewrx-api-key D10) — never a game.
+   */
+  'lib/.server/game-backend/backends.ts': ['stored', '{…}'],
+
+  /*
+   * developer_api_keys, local mode (codewrx-api-key D4): an owner, the name the developer gave the key, its SHA-256,
+   * its last four characters and when and where it was last used — never a project, never the key.
+   */
+  'lib/.server/api-keys/api-keys.ts': ['stored', '{…}'],
 
   // game_backend_notices, local mode: an owner and the dates of an ended plan's notice and its emails.
   'lib/.server/game-backend/notices.ts': ['{…}', 'notice'],

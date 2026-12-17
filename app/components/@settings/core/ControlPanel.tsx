@@ -32,6 +32,7 @@ import McpTab from '~/components/@settings/tabs/mcp/McpTab';
 import { AssetsTab } from '~/components/@settings/tabs/assets/AssetsTab';
 import { AdminTab } from '~/components/@settings/tabs/admin/AdminTab';
 import GameBackendsTab from '~/components/@settings/tabs/game-backends/GameBackendsTab';
+import ApiKeysTab from '~/components/@settings/tabs/api-keys/ApiKeysTab';
 
 interface ControlPanelProps {
   open: boolean;
@@ -182,6 +183,8 @@ export const ControlPanel = ({ open, onClose }: ControlPanelProps) => {
         return <McpTab />;
       case 'assets':
         return <AssetsTab />;
+      case 'api-keys':
+        return <ApiKeysTab />;
       case 'admin':
         return <AdminTab />;
 

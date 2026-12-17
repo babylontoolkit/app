@@ -65,6 +65,10 @@ const PUBLIC_BY_DESIGN: Record<string, string> = {
   'api.xsolla-webhook.ts': 'Xsolla calls it. Authenticated by signature verification, which a session cannot replace.',
   'api.game-backend.pass.ts':
     "A developer's Game Backend calls it. Authenticated by its backend key (only its SHA-256 is stored), which a session cannot replace.",
+  'api.codewrx.key-check.ts':
+    "A developer's game server or Unity Pro Tools call it. Authenticated by the developer API key (only its SHA-256 is stored), which a session cannot replace; rate limited per key and per address before anything is read.",
+  'api.codewrx.pass-key.ts':
+    'The PUBLIC half of the pass signing key, so a game server or the Unity Pro Tools can check a pass. Nothing in it can make a pass.',
   'api.monitoring.client-error.ts':
     'Client error capture (§5A) — errors from signed-out pages are the ones worth having.',
   'api.play.$shareId.report.ts': 'Anonymous abuse reporting on a public /play build is the point (§4.8).',

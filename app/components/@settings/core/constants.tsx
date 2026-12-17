@@ -1,5 +1,19 @@
 import type { TabType } from './types';
-import { User, Settings, Bell, Star, Database, Cloud, Laptop, Github, Wrench, List, Box, Sliders } from 'lucide-react';
+import {
+  User,
+  Settings,
+  Bell,
+  Star,
+  Database,
+  Cloud,
+  Laptop,
+  Github,
+  Wrench,
+  List,
+  Box,
+  Sliders,
+  KeyRound,
+} from 'lucide-react';
 
 // GitLab icon component
 const GitLabIcon = () => (
@@ -54,6 +68,7 @@ export const TAB_ICONS: Record<TabType, React.ComponentType<{ className?: string
   'event-logs': List,
   mcp: Wrench,
   assets: Box,
+  'api-keys': KeyRound,
   admin: Sliders,
 };
 
@@ -73,6 +88,7 @@ export const TAB_LABELS: Record<TabType, string> = {
   'event-logs': 'Event Logs',
   mcp: 'MCP Servers',
   assets: 'Assets',
+  'api-keys': 'API Keys',
   admin: 'Admin',
 };
 
@@ -92,6 +108,7 @@ export const TAB_DESCRIPTIONS: Record<TabType, string> = {
   'event-logs': 'View system events and logs',
   mcp: 'Configure MCP (Model Context Protocol) servers',
   assets: 'Browse the asset store and manage your uploaded models, textures, and audio',
+  'api-keys': 'Keys for your game server and the Unity Pro Tools',
   admin: 'Platform usage, cost, gallery curation, and moderation (admins only)',
 };
 
@@ -110,9 +127,10 @@ export const DEFAULT_TAB_CONFIG = [
   { id: 'event-logs', visible: true, window: 'user' as const, order: 10 },
   { id: 'mcp', visible: true, window: 'user' as const, order: 11 },
   { id: 'assets', visible: true, window: 'user' as const, order: 12 },
+  { id: 'api-keys', visible: true, window: 'user' as const, order: 13 },
 
   // Admin — visible by default; the tab itself gates its content on the caller being an admin.
-  { id: 'admin', visible: true, window: 'user' as const, order: 13 },
+  { id: 'admin', visible: true, window: 'user' as const, order: 14 },
 
   // User Window Tabs (In dropdown, initially hidden)
 ];
