@@ -142,7 +142,7 @@ function scaffoldSentence(starter: StarterGameType): string {
       `Its game mode was scaffolded for you at creation from \`src/phaser/classes/${starter.sourceClass}\` — ` +
       'copied into `src/scripts/`, renamed, and registered by an import in `src/phaser/system/phaser.tsx` ' +
       '(its `SceneManager.RegisterClass` call runs on import). It is already on disk and already registered. ' +
-      'It is a `SceneController` from `@phaser-toolkit/next` (not a `Phaser.Scene`; the toolkit runs it in its ' +
+      'It is a `SceneController` from `@phaserjs-toolkit/next` (not a `Phaser.Scene`; the toolkit runs it in its ' +
       '`ToolkitScene`): load art and sounds in `loadAssets(load)`, build the scene in `createScene`, per-frame work in ' +
       'the `update` of a `ScriptComponent` (as its `PlayerMover` does). Read that file for its REAL registered ' +
       'name and navigate to that name; never invent one, and never point the play contract at the library class ' +

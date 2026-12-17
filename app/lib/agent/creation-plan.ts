@@ -911,7 +911,7 @@ const PLATFORM_PHASE_TASKS: Record<Exclude<GamePlatformId, 'babylonjs'>, Partial
       'Do not write game code, the landing page, or the chrome in this step.',
     game:
       'Build the GAME described in `SPEC.md` as a Phaser game mode in `src/scripts/**`: a `SceneController` from ' +
-      '`@phaser-toolkit/next/scenemanager` (`loadAssets` / `createScene`, behaviour in `ScriptComponent`s) registered ' +
+      '`@phaserjs-toolkit/next/scenemanager` (`loadAssets` / `createScene`, behaviour in `ScriptComponent`s) registered ' +
       "with `SceneManager.RegisterClass('<Name>', <Name>)`, loading its art and sounds in `loadAssets` from `public/`. " +
       'Follow `references/phaser-game-platform.md`; never import `three`, `@babylonjs/*` or `@threejs-toolkit/*`. ' +
       'Write your todo list first. Wire the sounds on the Audio list to the events they name. Do NOT touch the ' +

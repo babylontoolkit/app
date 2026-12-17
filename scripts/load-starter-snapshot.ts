@@ -6,7 +6,7 @@
  *
  * Run from AgentWorkspace with plain Node 24 (its built-in TypeScript type stripping — no tsx, no
  * build step). It reads the folder the way a GitHub zipball would arrive (leaving out `node_modules`,
- * `.git`, `dist`, `.env` / `.env.local` and OS / build litter), builds the same `TemplateFile[]` the
+ * `.git`, `dist`, `dist-server`, `.env` / `.env.local` and OS / build litter), builds the same `TemplateFile[]` the
  * template route serves (binaries base64, by the same `isBinaryPath` rule), validates it against the
  * platform's framework folder and sentinel files, then writes it where the running App Builder reads
  * starters: an immutable snapshot, the platform's pin (`pinnedBy: 'local-folder'`) and its
@@ -37,8 +37,11 @@ const APP_DIR = path.join(WORKSPACE_ROOT, 'app');
 /** Extensions tried, in order, for an extension-less app import (the bundler resolution the app is written for). */
 const IMPORT_EXTENSIONS = ['.ts', '.tsx', '/index.ts'];
 
-/** Folders a starter repo's zipball would never carry into a project. */
-const SKIPPED_DIRECTORIES = new Set(['node_modules', '.git', 'dist']);
+/**
+ * Folders a starter repo's zipball would never carry into a project: dependencies, git, and build output — `dist`
+ * (the web build) and `dist-server` (a starter's bundled game-server session, e.g. PhaserTemplate's `npm run build:server`).
+ */
+const SKIPPED_DIRECTORIES = new Set(['node_modules', '.git', 'dist', 'dist-server']);
 
 /** Files that are local secrets or machine litter, never starter content. */
 const SKIPPED_FILES = new Set(['.env', '.env.local', '.DS_Store']);

@@ -313,16 +313,16 @@ const PLATFORM_PLAY_CONTRACTS: Record<Exclude<GamePlatformId, 'babylonjs'>, stri
       'cube icon in the chat box connects it) and build the scene in code.',
   ],
   phaser: [
-    'Gameplay is a game mode in src/scripts/: a SceneController from @phaser-toolkit/next/scenemanager ' +
+    'Gameplay is a game mode in src/scripts/: a SceneController from @phaserjs-toolkit/next/scenemanager ' +
       '(loadAssets(load) / createScene(data), with the ScriptComponent lifecycle: awake, start, update, late, fixed, ' +
       "destroy) that registers itself with SceneManager.RegisterClass('<Name>', <Name>); behaviour on game objects is " +
-      'ScriptComponents, and networking is @phaser-toolkit/next/networking (NetworkRunner). A plain Phaser.Scene ' +
+      'ScriptComponents, and networking is @phaserjs-toolkit/next/networking (NetworkRunner). A plain Phaser.Scene ' +
       "subclass registered the same way still works. src/phaser/system/phaser.tsx imports the project's game mode " +
       '(registration runs on import), so import any further game-mode file from that one. Assets load in the game ' +
       'mode’s loadAssets (a Phaser.Scene’s preload()) from public/ — there is no GLB scene.',
     "Gameplay starts ONLY via navigate('/play', { gameMode: '<Name>' }) from useUnifiedNavigation " +
       '(src/phaser/system/platform). Phaser renders with WebGL (Canvas fallback) — never import three, @babylonjs/*, ' +
-      '@babylonjs-toolkit/* or @threejs-toolkit/*; the toolkit here is @phaser-toolkit/next. Pass gameMode to check_game.',
+      '@babylonjs-toolkit/* or @threejs-toolkit/*; the toolkit here is @phaserjs-toolkit/next. Pass gameMode to check_game.',
     'There is no companion project and no Desktop Client Bridge work: art is generated images and code-drawn ' +
       'textures. The overlay talks to the game only through GameManager.EventBus (src/phaser/globals.ts) with discrete ' +
       'events (score changed, game over), never per-frame values.',

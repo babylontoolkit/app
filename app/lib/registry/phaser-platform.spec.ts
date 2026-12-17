@@ -5,7 +5,7 @@
  * Phaser is a canvas platform modeled after ThreeJS: its starter (`codewrxai/PhaserTemplate`) ships a read-only
  * class library under `src/phaser/classes/`, and creation copies the Blank Canvas game mode into `src/scripts/` and
  * registers it with a side-effect import in `src/phaser/system/phaser.tsx` — the same rule ThreeJS uses, so the
- * scaffold needs no Phaser branch. Since `@phaser-toolkit/next` the Blank Canvas `DefaultGameMode` is a
+ * scaffold needs no Phaser branch. Since `@phaserjs-toolkit/next` the Blank Canvas `DefaultGameMode` is a
  * `SceneController` (as on ThreeJS) that imports the toolkit by package name and its `PlayerMover` component relatively. Pinned here: the registry row and its fallback entry, the scaffold's copy and
  * registration on Phaser's folders, the companion table (none), the per-turn note, the creation steps, the starter
  * note, and the `check_game` probe that reads the running `Phaser.Game` out of `window.GameManager.DebugState`.
@@ -42,7 +42,7 @@ const PHASER_REGISTRATION = [
   '"use client";',
   '',
   'import { useCallback } from "react";',
-  'import { SceneController, SceneManager } from "@phaser-toolkit/next/scenemanager";',
+  'import { SceneController, SceneManager } from "@phaserjs-toolkit/next/scenemanager";',
   "// Registers the template's classes by name. Add an import here for each game mode you write.",
   'import "../classes/DefaultGameMode";',
   '',
@@ -55,8 +55,8 @@ const PHASER_REGISTRATION = [
 /** The library game mode in the starter's shape: a toolkit `SceneController` with a relatively imported component. */
 const PHASER_DEFAULT_GAME_MODE = [
   'import Phaser from "phaser";',
-  'import { SceneController, SceneManager } from "@phaser-toolkit/next/scenemanager";',
-  'import type { ScriptComponentProperties, ToolkitNode } from "@phaser-toolkit/next/scenemanager";',
+  'import { SceneController, SceneManager } from "@phaserjs-toolkit/next/scenemanager";',
+  'import type { ScriptComponentProperties, ToolkitNode } from "@phaserjs-toolkit/next/scenemanager";',
   'import { PlayerMover } from "./PlayerMover";',
   '',
   'export class DefaultGameMode extends SceneController {',
@@ -148,7 +148,7 @@ describe('scaffolding a Phaser project', () => {
 
     expect(copy.path).toBe('src/scripts/StarHopperMode.ts');
     expect(copy.content).toContain(
-      'import { SceneController, SceneManager } from "@phaser-toolkit/next/scenemanager";',
+      'import { SceneController, SceneManager } from "@phaserjs-toolkit/next/scenemanager";',
     );
     expect(copy.content).toContain('import { PlayerMover } from "../phaser/classes/PlayerMover";');
     expect(copy.content).toContain('export class StarHopperMode extends SceneController {');
@@ -170,7 +170,7 @@ describe('scaffolding a Phaser project', () => {
       });
 
       expect(sourceContent).toContain('extends SceneController');
-      expect(sourceContent).toContain('from "@phaser-toolkit/next/scenemanager"');
+      expect(sourceContent).toContain('from "@phaserjs-toolkit/next/scenemanager"');
       expect(copy.content).toContain('export class StarHopperMode extends SceneController');
       expect(copy.content).toContain('SceneManager.RegisterClass("StarHopperMode", StarHopperMode);');
       expect(copy.content).toContain('from "../phaser/classes/PlayerMover"');
@@ -199,7 +199,7 @@ describe('what the agent is told on a Phaser project', () => {
     expect(note).toContain('[Game platform: Phaser — NOT BabylonJS.');
     expect(note).toContain('references/phaser-game-platform.md');
     expect(note).toContain('src/phaser/classes/**, src/phaser/system/**');
-    expect(note).toContain('SceneController from @phaser-toolkit/next/scenemanager');
+    expect(note).toContain('SceneController from @phaserjs-toolkit/next/scenemanager');
     expect(note).toContain('ScriptComponent');
     expect(note).toContain('NetworkRunner');
     expect(note).toContain('A plain Phaser.Scene subclass registered the same way still works');
@@ -211,7 +211,7 @@ describe('what the agent is told on a Phaser project', () => {
   it('builds the game as a toolkit SceneController and checks it with the game mode', () => {
     const task = phaseTaskFor('game', 'phaser');
 
-    expect(task).toContain('`SceneController` from `@phaser-toolkit/next/scenemanager`');
+    expect(task).toContain('`SceneController` from `@phaserjs-toolkit/next/scenemanager`');
     expect(task).toContain('`ScriptComponent`');
     expect(task).toContain('references/phaser-game-platform.md');
     expect(task).toContain("pass the game mode's registered name");
@@ -223,7 +223,7 @@ describe('what the agent is told on a Phaser project', () => {
 
     expect(note).toContain('`src/phaser/classes/DefaultGameMode.ts`');
     expect(note).toContain('`src/phaser/system/phaser.tsx`');
-    expect(note).toContain('`SceneController` from `@phaser-toolkit/next`');
+    expect(note).toContain('`SceneController` from `@phaserjs-toolkit/next`');
     expect(note).toContain('`loadAssets(load)`');
     expect(note).not.toContain('@threejs-toolkit');
   });
