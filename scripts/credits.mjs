@@ -21,24 +21,33 @@ import path from 'node:path';
 
 /** Matches `LOCAL_USER.id` in app/lib/.server/supabase/auth.ts. */
 const LOCAL_USER_ID = '00000000-0000-4000-8000-000000000001';
-const LEDGER = path.join(process.cwd(), '.data', 'ledger', `${LOCAL_USER_ID}.jsonl`);
+
+/** Same folder as `platformDataDir()` in app/lib/.server/platform-dir.ts, so the script and the app agree. */
+const LEDGER = path.join(
+  process.env.PLATFORM_DATA_DIR || path.join(process.cwd(), '.data'),
+  'ledger',
+  `${LOCAL_USER_ID}.jsonl`,
+);
 
 if (process.env.NODE_ENV === 'production') {
   console.error('Refusing to run against a production build. Use the admin endpoint.');
   process.exit(1);
 }
 
-if (!fs.existsSync(LEDGER)) {
-  console.error(`No local ledger at ${LEDGER}\nStart the app and sign in once — the signup grant creates it.`);
-  process.exit(1);
-}
-
-const rows = fs
-  .readFileSync(LEDGER, 'utf8')
-  .trim()
-  .split('\n')
-  .filter(Boolean)
-  .map((line) => JSON.parse(line));
+/*
+ * A missing ledger is an account with no rows yet — balance 0 — exactly as the app's own ledgers read it
+ * (`FsLedger` and `append_ledger_entry`'s `coalesce(v_previous, 0)`). It is NOT an error: with
+ * `SIGNUP_GRANT_CREDITS=0` (a closed beta where users buy their own credits) no grant row is ever
+ * written, so the first row may well be this top-up. The file is created on the first append.
+ */
+const rows = fs.existsSync(LEDGER)
+  ? fs
+      .readFileSync(LEDGER, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+  : [];
 
 const show = () => {
   for (const r of rows) {
@@ -78,11 +87,15 @@ const entry = {
   delta: amount,
   reason: 'adjustment',
   note,
-  id: `led_${now.toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}_${Math.random().toString(36).slice(2, 10)}`,
+  id: `led_${now
+    .toISOString()
+    .replace(/[-:.TZ]/g, '')
+    .slice(0, 14)}_${Math.random().toString(36).slice(2, 10)}`,
   balanceAfter: (last?.balanceAfter ?? 0) + amount,
   createdAt: now.toISOString(),
 };
 
+fs.mkdirSync(path.dirname(LEDGER), { recursive: true });
 fs.appendFileSync(LEDGER, `${JSON.stringify(entry)}\n`);
 rows.push(entry);
 

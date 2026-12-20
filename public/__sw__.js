@@ -23,7 +23,7 @@
  * tab's port and you'd get "No server on {instanceId}/{port}" 503s.
  */
 
-const SW_VERSION = 15;
+const SW_VERSION = 16;
 const DEFAULT_INSTANCE = "default";
 
 let nextId = 1;
@@ -61,6 +61,28 @@ function markHostClient(clientId) {
     if (oldest !== undefined) hostClients.delete(oldest);
   }
   hostClients.add(clientId);
+}
+
+// worker script URL -> pod, for workers a preview document starts. A worker is a
+// client of its own: its requests carry ITS clientId (never the document's), and a
+// blob: worker's requests carry NO referrer at all (a blob: URL is never sent as
+// one). Nothing in the request names the pod, so rule 5 used to hand every
+// importScripts / fetch a worker made to the host -- e.g. Babylon's KTX2 and Draco
+// decoders, which run in blob: workers and importScripts their decoder by URL.
+// The injected page script claims each worker URL before the worker starts
+// (nodepod-worker-claim), and the worker's first request adopts its clientId.
+// Keyed by URL, never walked up: a blob: URL is opaque and unique per worker.
+// bounded LRU.
+const workerClaims = new Map();
+const WORKER_CLAIMS_MAX = 256;
+
+function claimWorkerUrl(workerUrl, pod) {
+  if (workerClaims.size >= WORKER_CLAIMS_MAX) {
+    const oldest = workerClaims.keys().next().value;
+    if (oldest !== undefined) workerClaims.delete(oldest);
+  }
+  workerClaims.delete(workerUrl);
+  workerClaims.set(workerUrl, pod);
 }
 
 // instanceId -> Set<serverPort>. mirrors live virtual servers from
@@ -603,6 +625,30 @@ self.addEventListener("message", (event) => {
     return;
   }
 
+  // a preview document is about to start a worker at this URL (see workerClaims).
+  // The pod is the one baked into the document's injected script, exactly as for
+  // nodepod-preview-claim -- carried in the message rather than looked up from the
+  // sender, because this worker's maps are in memory and an idle restart wipes them
+  // while the page lives on. A document already attributed elsewhere (a host
+  // client) cannot claim.
+  if (
+    data.type === "nodepod-worker-claim" &&
+    typeof data.url === "string" &&
+    data.pod &&
+    typeof data.pod.instanceId === "string" &&
+    Number.isFinite(data.pod.serverPort)
+  ) {
+    const clientId = event.source && event.source.id;
+    if (clientId && hostClients.has(clientId)) return;
+    const pod = {
+      instanceId: data.pod.instanceId,
+      serverPort: data.pod.serverPort,
+    };
+    adoptPreviewClient(clientId, pod);
+    claimWorkerUrl(data.url, pod);
+    return;
+  }
+
   // legacy path-claim from an older SW still alive across the update. only
   // pod-served HTML has the sender script; fall back to pathClaims or
   // resolvePodFromLiveInstances when the sender isn't registered yet.
@@ -865,11 +911,14 @@ self.addEventListener("fetch", (event) => {
 
   const isNavigation = request.mode === "navigate";
 
-  // 5. subresource whose referer (or client URL) resolves via pathClaims.
+  // 5. subresource whose referer (or client URL) resolves via pathClaims, or
+  //    whose client is a worker a preview document started (workerClaims).
   //    top-level host clients pass through; any miss falls through to the host.
   if (!isNavigation) {
     const refererPod = refUrl ? lookupPodForClaimedPath(refUrl.pathname) : null;
-    const mayResolveViaClient = !refUrl && clientId && pathClaims.size > 0;
+    const mayResolveViaClient =
+      Boolean(clientId) &&
+      ((!refUrl && pathClaims.size > 0) || workerClaims.size > 0);
     if (refererPod || mayResolveViaClient) {
       event.respondWith(
         (async () => {
@@ -885,7 +934,13 @@ self.addEventListener("fetch", (event) => {
           if (client && client.frameType === "top-level") {
             return hostPassthrough(request);
           }
-          if (!pod && client && client.url) {
+          // a worker a preview document claimed before starting it. Exact URL
+          // match only: a blob: URL has no path to walk up, and walking a real
+          // worker URL up the claim tree would take the host's workers too.
+          if (!pod && client && client.url && workerClaims.has(client.url)) {
+            pod = workerClaims.get(client.url);
+          }
+          if (!pod && !refUrl && client && client.url) {
             try {
               const clientPath = stripPreviewPrefix(new URL(client.url).pathname);
               pod = lookupPodForClaimedPath(clientPath);
@@ -1222,6 +1277,36 @@ function getLocationPatchScript(instanceId, serverPort) {
   if (navigator.serviceWorker) {
     navigator.serviceWorker.addEventListener('controllerchange', claimPath);
   }
+
+  // a worker is a client of its own, and a blob: worker sends no referrer, so
+  // the SW cannot tell this page's workers from the host's (Babylon's KTX2 and
+  // Draco decoders importScripts their decoder from a blob: worker). Claim each
+  // worker URL -- resolved exactly as the browser will resolve it -- before the
+  // worker starts; the claim is posted first, so it reaches the SW before the
+  // worker's own first request does.
+  function claimWorker(scriptUrl) {
+    try {
+      var sw = navigator.serviceWorker && navigator.serviceWorker.controller;
+      if (!sw) return;
+      var absoluteUrl = new URL(String(scriptUrl), location.href).href;
+      sw.postMessage({ type: 'nodepod-worker-claim', pod: POD, url: absoluteUrl });
+    } catch (e) {}
+  }
+
+  // wrap the constructor, keeping its prototype so instanceof still holds
+  function wrapWorkerConstructor(name) {
+    var Original = window[name];
+    if (typeof Original !== 'function') return;
+    var Wrapped = function(scriptUrl, options) {
+      claimWorker(scriptUrl);
+      return arguments.length > 1 ? new Original(scriptUrl, options) : new Original(scriptUrl);
+    };
+    Wrapped.prototype = Original.prototype;
+    try { Object.setPrototypeOf(Wrapped, Original); } catch (e) {}
+    window[name] = Wrapped;
+  }
+  wrapWorkerConstructor('Worker');
+  wrapWorkerConstructor('SharedWorker');
 
   // swap the visible URL to the stripped form. same document, just history.
   try {

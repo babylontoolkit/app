@@ -1032,10 +1032,29 @@ describe('the signup grant buys the hook', () => {
    * (Anthropic + 1000 -> 2.1x), a KIE machine reads KIE + 500 -> 2.4x, and the one combination that
    * must never ship — Anthropic + 500 -> 1.04x — is the one that fails.
    */
+  /*
+   * A grant switched OFF (`SIGNUP_GRANT_CREDITS=0` or `GRANTS_ENABLED=false`) is an operator decision —
+   * a closed beta whose users buy their own credits (owner, 2026-12-19) — not a grant too small to
+   * finish a build: nobody gets a free first prompt, so there is nothing to exhaust and nobody lands
+   * negative. Holding 0 to the floor failed this test on every machine running the beta config while
+   * guarding nothing. With the grant off the CODE DEFAULT is checked instead (the env vars unset, read
+   * through the same `getBillingConfig`), so the grant a fresh deploy would ship stays guarded.
+   */
   it('covers a cold creation with room to iterate, on the configured provider', () => {
-    const headroom = grantHeadroom(config, PLATFORM_MODEL, getPlatformProvider());
+    const grantSwitchedOff = config.signupGrantCredits <= 0 || !config.grantsEnabled;
 
-    expect(headroom).toBeGreaterThanOrEqual(MIN_GRANT_HEADROOM);
+    if (grantSwitchedOff) {
+      vi.stubEnv('SIGNUP_GRANT_CREDITS', undefined as unknown as string);
+      vi.stubEnv('GRANTS_ENABLED', undefined as unknown as string);
+    }
+
+    const grantConfig = grantSwitchedOff ? getBillingConfig() : config;
+
+    // CONTROL: the default really is a grant that is on, so the fallback is never 0 judged against 0.
+    expect(grantConfig.signupGrantCredits).toBeGreaterThan(0);
+    expect(grantHeadroom(grantConfig, PLATFORM_MODEL, getPlatformProvider())).toBeGreaterThanOrEqual(
+      MIN_GRANT_HEADROOM,
+    );
   });
 
   /*
