@@ -25,6 +25,7 @@ import { createAdminClient, isSupabaseConfigured } from '~/lib/.server/supabase/
 import { createScopedLogger } from '~/utils/logger';
 import { getGameBackendStore } from './backends';
 import { getDeveloperApiKeyStore } from '~/lib/.server/api-keys/api-keys';
+import { getPlayerServicesGameStore } from '~/lib/.server/player-services/games';
 import { ManagementApi } from './management-api';
 import { checkPlanAccess, type PlanAccess } from './plan-access';
 import { readSupabaseAccess } from './supabase-access';
@@ -491,8 +492,9 @@ async function handleOwner(userId: string, context: unknown, now: number, run: N
 }
 
 /**
- * Every account whose paid services a notice covers: owners of a Game Backend and owners of an active developer
- * API key, each once. A list that cannot be read counts one failure; the other list is still visited.
+ * Every account whose paid services a notice covers: owners of a Game Backend, owners of an active developer
+ * API key or a game players signed in to with CODEWRX sign-in, each once. A list that cannot be read counts one
+ * failure; the other lists are still visited.
  *
  * @returns The owners of every list that could be read.
  */
@@ -500,6 +502,7 @@ async function listNoticeOwners(context: unknown, run: NoticeRun): Promise<strin
   const sources = [
     { name: 'Game Backends', list: () => getGameBackendStore(context).listOwners() },
     { name: 'developer API keys', list: () => getDeveloperApiKeyStore(context).listActiveOwners() },
+    { name: 'CODEWRX Player Services', list: () => getPlayerServicesGameStore(context).listActiveOwners() },
   ];
   const owners = new Set<string>();
 
@@ -518,8 +521,9 @@ async function listNoticeOwners(context: unknown, run: NoticeRun): Promise<strin
 }
 
 /**
- * Sweep step (f): opens and clears the notices of every account that owns a Game Backend or an active developer
- * API key, and sends the emails that are due. One notice per account, however many of each it owns. Never throws.
+ * Sweep step (f): opens and clears the notices of every account that owns a Game Backend, an active developer
+ * API key or a game players signed in to with CODEWRX sign-in, and sends the emails that are due. One notice per
+ * account, however many of each it owns. Never throws.
  *
  * @param now - The current time, in milliseconds since the epoch.
  */

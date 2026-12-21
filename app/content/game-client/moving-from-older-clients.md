@@ -17,8 +17,8 @@ This page moves every call, one by one.
   upgrade the server.
 - **Bring the data over first.** The game server's admin console or command line exports the game's boards, seasons,
   scores, products, paid orders and what each player owns to one file; open that file in the App Builder's
-  **Backend** panel. Players find their scores and purchases again when they sign in with the same Discord account.
-- **Set up the services.** Turn on **Leaderboards** and **Shop** in the **Backend** panel, and give the shop your
+  **Game Services** panel. Players find their scores and purchases again when they sign in with the same Discord account.
+- **Set up the services.** Turn on **Leaderboards** and **Shop** in the **Game Services** panel, and give the shop your
   Xsolla keys there. Without them every call answers `refused` `notConfigured`.
 
 ## What changed for every call

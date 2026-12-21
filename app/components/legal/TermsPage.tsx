@@ -4,7 +4,8 @@
  *
  * Every product claim here matches what the code does (credits expire by the rules of credit-age.ts, the
  * creation fee is not refunded, a game is remixed only from the public repository its owner names, projects
- * exist only on the user's computer). Change the product and this page together.
+ * exist only on the user's computer, sign-in and simple leaderboards for games follow the developer's plan with
+ * the same 14 days of notice). Change the product and this page together.
  */
 import { LegalList, LegalPage, LegalSection, SupportLink } from '~/components/legal/LegalPage';
 import { brand } from '~/config/brand';
@@ -158,6 +159,17 @@ export function TermsPage({ rules }: { rules: BillingPageData['rules'] }) {
             Nothing is deleted. When you renew, everything is back within minutes, with no new setup. Xsolla keeps
             charging players who subscribe in your games while your services are offline, so you can stop their
             subscriptions in Xsolla.
+          </li>
+          <li>
+            Sign-in with Discord and simple leaderboards for your games are provided by us, through one Discord
+            application that belongs to {brand.company}. They need no setup and no Game Backend. They follow your plan
+            in the same way: without an active plan they keep running for 14 days, with the same notice and emails, and
+            then stop for your games until you subscribe or renew. If you never had a plan, the 14 days start the first
+            time a player signs in to one of your games.
+          </li>
+          <li>
+            A player’s identity, meaning their Discord ID, username, display name and avatar, is given to your game only
+            after the player agrees, for that game. You must not use it outside that game.
           </li>
           <li>
             The plan check is part of the services we install. Removing it, getting around it, or running the services

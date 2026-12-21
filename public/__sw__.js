@@ -23,7 +23,7 @@
  * tab's port and you'd get "No server on {instanceId}/{port}" 503s.
  */
 
-const SW_VERSION = 16;
+const SW_VERSION = 17;
 const DEFAULT_INSTANCE = "default";
 
 let nextId = 1;
@@ -1307,6 +1307,22 @@ function getLocationPatchScript(instanceId, serverPort) {
   }
   wrapWorkerConstructor('Worker');
   wrapWorkerConstructor('SharedWorker');
+
+  // a service worker script fetch never passes through a service worker (spec),
+  // so a preview's register('./x.js') goes straight to the HOST server (a 404
+  // there), and were it to succeed it would take over this SW's scope and cut
+  // every preview off from its pod. a preview cannot own a service worker:
+  // refuse locally, the way an insecure page would, so page code falls back.
+  try {
+    var container = navigator.serviceWorker;
+    if (container && typeof container.register === 'function') {
+      container.register = function(scriptUrl) {
+        return Promise.reject(new DOMException(
+          'Service workers are not available inside a nodepod preview (' + String(scriptUrl) + ')',
+          'SecurityError'));
+      };
+    }
+  } catch (e) {}
 
   // swap the visible URL to the stripped form. same document, just history.
   try {

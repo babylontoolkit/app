@@ -20,9 +20,12 @@ import {
   BRIDGE_CONSENT_TIMEOUT_MS,
   BRIDGE_MAX_IMAGE_BASE64,
   BRIDGE_PICKUP_TIMEOUT_MS,
+  BRIDGE_PROTOCOL_VERSION,
   BRIDGE_SYNC_WAIT_MS,
+  BRIDGE_UPDATE_HELPER_MESSAGE,
   type BridgeOperation,
 } from '~/lib/bridge/protocol';
+import { isLongOperation } from '~/lib/bridge/pricing';
 import {
   cancelGenerationBridgeJobs,
   deliverBridgeEvent,
@@ -82,7 +85,10 @@ function ctx(overrides: Partial<BridgeRunContext> = {}): BridgeRunContext {
   };
 }
 
-const SET_TRANSFORM: BridgeOperation = { kind: 'unity.command', name: 'set_transform', params: {} };
+const SET_TRANSFORM: BridgeOperation = { kind: 'unity.command', name: 'gameobject set_transform', params: {} };
+
+/** A command that deletes, so it always asks the user first: its Unity Pipeline 1.1.0 name. */
+const DELETE_GAMEOBJECT: BridgeOperation = { kind: 'unity.command', name: 'gameobject delete', params: {} };
 
 /** Real event-loop turns (setImmediate is not faked), so fs I/O completes while setTimeout is frozen. */
 async function until(predicate: () => boolean | Promise<boolean>, tries = 2000): Promise<void> {
@@ -221,11 +227,7 @@ describe('runBridgeOperation', () => {
   });
 
   it('consent denied → nothing dispatched', async () => {
-    const pending = runBridgeOperation(
-      { kind: 'unity.command', name: 'delete_gameobject', params: {} },
-      'unity_command delete_gameobject',
-      ctx(),
-    );
+    const pending = runBridgeOperation(DELETE_GAMEOBJECT, 'unity_command gameobject delete', ctx());
 
     await until(() => events.some((e) => e.type === 'bridge-consent'));
 
@@ -233,7 +235,7 @@ describe('runBridgeOperation', () => {
     expect(events[0]).toMatchObject({ type: 'bridge-consent', toolCallId: 'call_1', target: 'Unity project Racer' });
 
     // The prompt shows the exact operation, not the tool label (T25 step 4).
-    expect(events[0]).toMatchObject({ operation: 'unity command delete_gameobject' });
+    expect(events[0]).toMatchObject({ operation: 'unity command gameobject delete --project-path Racer' });
     expect(
       deliverClientToolResult({
         generationId: GEN,
@@ -243,25 +245,21 @@ describe('runBridgeOperation', () => {
       }),
     ).toBe(true);
 
-    expect(await pending).toBe('The user did not allow this operation (unity_command delete_gameobject). Nothing ran.');
+    expect(await pending).toBe('The user did not allow this operation (unity_command gameobject delete). Nothing ran.');
     expect(await store.listJobs(PROJECT, 10)).toHaveLength(0);
     expect(events.at(-1)).toEqual({ type: 'bridge-consent', toolCallId: 'call_1', closed: true });
     await expectNothingBilled();
   });
 
   it('an UNANSWERED consent (timeout) is not a refusal: its own sentence, the prompt closed, nothing ran', async () => {
-    const pending = runBridgeOperation(
-      { kind: 'unity.command', name: 'delete_gameobject', params: {} },
-      'unity_command delete_gameobject',
-      ctx(),
-    );
+    const pending = runBridgeOperation(DELETE_GAMEOBJECT, 'unity_command gameobject delete', ctx());
 
     await until(() => events.some((e) => e.type === 'bridge-consent'));
     await vi.advanceTimersByTimeAsync(BRIDGE_CONSENT_TIMEOUT_MS + 1);
 
     const outcome = await pending;
     expect(outcome).toBe(
-      "The user did not answer the consent prompt in time (unity_command delete_gameobject); nothing ran. Ask them again if it's still needed.",
+      "The user did not answer the consent prompt in time (unity_command gameobject delete); nothing ran. Ask them again if it's still needed.",
     );
     expect(outcome).not.toMatch(/did not allow/);
     expect(events.at(-1)).toEqual({ type: 'bridge-consent', toolCallId: 'call_1', closed: true });
@@ -272,8 +270,8 @@ describe('runBridgeOperation', () => {
   it('a Stop while the consent is open → the unanswered sentence and a closed part', async () => {
     const abort = new AbortController();
     const pending = runBridgeOperation(
-      { kind: 'unity.command', name: 'delete_gameobject', params: {} },
-      'unity_command delete_gameobject',
+      DELETE_GAMEOBJECT,
+      'unity_command gameobject delete',
       ctx({ abortSignal: abort.signal }),
     );
 
@@ -285,11 +283,7 @@ describe('runBridgeOperation', () => {
   });
 
   it('consent approved → the dispatch carries consentGranted: true, queued only after the answer', async () => {
-    const pending = runBridgeOperation(
-      { kind: 'unity.command', name: 'delete_gameobject', params: {} },
-      'unity_command delete_gameobject',
-      ctx(),
-    );
+    const pending = runBridgeOperation(DELETE_GAMEOBJECT, 'unity_command gameobject delete', ctx());
 
     await until(() => events.some((e) => e.type === 'bridge-consent'));
     expect(await store.listJobs(PROJECT, 10)).toHaveLength(0);
@@ -429,12 +423,9 @@ describe('runBridgeOperation', () => {
   });
 
   it('consent names the project the call asked for, not the companion', async () => {
-    const pending = runBridgeOperation(
-      { kind: 'unity.command', name: 'delete_gameobject', params: {} },
-      'unity_command delete_gameobject',
-      ctx(),
-      { project: 'Archive/Kart' },
-    );
+    const pending = runBridgeOperation(DELETE_GAMEOBJECT, 'unity_command gameobject delete', ctx(), {
+      project: 'Archive/Kart',
+    });
 
     await until(() => events.some((e) => e.type === 'bridge-consent'));
     expect(events[0]).toMatchObject({ type: 'bridge-consent', target: 'Unity project Archive/Kart' });
@@ -447,17 +438,73 @@ describe('runBridgeOperation', () => {
     await pending;
   });
 
-  it('a long job (bt_export_level) runs with zero ledger rows', async () => {
-    const { outcome } = await runToFinal(
-      { kind: 'unity.command', name: 'bt_export_level', params: {} },
-      {
-        ok: true,
-        text: 'exported',
-      },
-    );
+  it('a long job (bt export_level) gets the long timeout and runs with zero ledger rows', async () => {
+    const exportLevel: BridgeOperation = { kind: 'unity.command', name: 'bt export_level', params: {} };
+
+    expect(isLongOperation(exportLevel)).toBe(true);
+
+    const { outcome } = await runToFinal(exportLevel, { ok: true, text: 'exported' });
 
     expect(outcome).toBe('exported');
     await expectNothingBilled();
+  });
+
+  it('a 0.x name still asks first, and the consent shows the 1.x command it was sent as', async () => {
+    const pending = runBridgeOperation(
+      { kind: 'unity.command', name: 'delete_gameobject', params: {} },
+      'unity_command delete_gameobject',
+      ctx(),
+    );
+
+    await until(() => events.some((e) => e.type === 'bridge-consent'));
+    expect(events[0]).toMatchObject({
+      type: 'bridge-consent',
+      operation: 'unity command gameobject delete --project-path Racer (sent as delete_gameobject)',
+    });
+    expect(await store.listJobs(PROJECT, 10)).toHaveLength(0);
+    deliverClientToolResult({
+      generationId: GEN,
+      toolCallId: 'consent:call_1',
+      userId: USER,
+      result: { approved: false },
+    });
+    await pending;
+  });
+
+  it('a helper speaking protocol 5 is refused with the update message, and nothing is dispatched', async () => {
+    touchDevice(DEVICE, {
+      protocol: 5,
+      helperVersion: '1.0.11',
+      os: 'darwin',
+      projectsDir: 'Unity',
+      unityProjects: [],
+      scriptsDisabledLocally: false,
+    });
+
+    const outcome = await runBridgeOperation(DELETE_GAMEOBJECT, 'unity_command gameobject delete', ctx());
+
+    expect(outcome).toBe(
+      `The Desktop Client Bridge refused this: the Desktop Agent on Studio Mac is too old. ${BRIDGE_UPDATE_HELPER_MESSAGE} Nothing ran.`,
+    );
+    expect(events.some((e) => e.type === 'bridge-consent')).toBe(false);
+    expect(events.some((e) => e.type === 'bridge-job')).toBe(false);
+    expect(await store.listJobs(PROJECT, 10)).toHaveLength(0);
+    await expectNothingBilled();
+  });
+
+  it('a helper speaking the current protocol is dispatched to', async () => {
+    touchDevice(DEVICE, {
+      protocol: BRIDGE_PROTOCOL_VERSION,
+      helperVersion: '2.0.3',
+      os: 'darwin',
+      projectsDir: 'Unity',
+      unityProjects: [],
+      scriptsDisabledLocally: false,
+    });
+
+    const { outcome } = await runToFinal(SET_TRANSFORM, { ok: true, text: 'moved' });
+
+    expect(outcome).toBe('moved');
   });
 
   it('still running at 60 s → a sentence naming the job; bridge_job wait then returns the final', async () => {

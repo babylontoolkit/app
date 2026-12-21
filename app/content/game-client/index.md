@@ -1,8 +1,9 @@
 # Discord Game Client docs
 
-The Discord Game Client (`@codewrx/discord-game-client`) connects a browser game to its Game Backend: Discord sign-in, who may
-play, player profiles, cloud saves, friends and invites, leaderboards, a shop, and the hand-over to multiplayer and
-voice on the game's server. It works with any engine — BabylonJS, ThreeJS, Unity WebGL, Unreal WASM — because it never
+The Discord Game Client (`@codewrx/discord-game-client`) connects a browser game to its online services: Discord sign-in
+and simple leaderboards on CODEWRX Player Services, which every game has from the first day, and its own Game Backend
+for who may play, player profiles, cloud saves, friends and invites, custom leaderboards, a shop, and the hand-over to
+multiplayer and voice on the game's server. It works with any engine — BabylonJS, ThreeJS, Unity WebGL, Unreal WASM — because it never
 touches the engine.
 
 - [Start here](/docs/game-client/start-here) — install the client, create it from the game's settings and sign a player in.
@@ -23,7 +24,7 @@ touches the engine.
 - [Recipe: a shop screen](/docs/game-client/recipe-shop-screen) — list products, buy, and unlock a purchase the moment it is granted.
 - [Testing purchases](/docs/game-client/testing-purchases) — test mode, Xsolla's test cards, refunds, and when a test purchase does not arrive.
 - [Go-live checklist](/docs/game-client/go-live-checklist) — what to check before turning on real payments.
-- [Common problems](/docs/game-client/common-problems) — sign-in windows in the preview, Activity URL Mappings, legacy keys, `backendOffline`, `updateRequired`, blocked popups and Invite Only refusals.
+- [Common problems](/docs/game-client/common-problems) — sign-in windows in the preview, `signInDeclined`, an address that is not on the sign-in list, Activity URL Mappings, legacy keys, `backendOffline`, `updateRequired`, blocked popups and Invite Only refusals.
 - [Moving from the older clients](/docs/game-client/moving-from-older-clients) — every call of the toolkits' old `LeaderboardClient` and `PaymentsClient`, moved to the Discord Game Client.
 
 ## Platforms

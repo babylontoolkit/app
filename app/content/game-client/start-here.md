@@ -3,6 +3,31 @@
 This page takes a browser game from nothing to a signed-in player: install the Discord Game Client, create it from the game's
 settings, sign the player in with Discord and read who is playing.
 
+## Three layers
+
+A game's online services come in three layers. A game uses only the layers it needs, and the first one is there from
+the first day with nothing to set up:
+
+| Layer | What it gives the game | Who runs it |
+|---|---|---|
+| **CODEWRX Player Services** | Sign-in with Discord, and simple leaderboards. | CODEWRX, for every game. |
+| **The Game Backend** | Profiles, custom and Competitive leaderboards, cloud saves, who can play, and the shop. | You, in your own Supabase project, set up in the App Builder's **Game Services** panel. |
+| **The game server** | Multiplayer rooms, and voice rooms. | You, with your `CODEWRX_API_KEY`. |
+
+What you set up depends on what the game uses:
+
+| The game uses | The developer sets up |
+|---|---|
+| Sign-in with Discord, a simple leaderboard | Nothing |
+| Profiles, custom leaderboards, saves, who can play | A Game Backend: connect Supabase, pick the project, name the game |
+| A shop | The Game Backend plus their Xsolla keys |
+| Multiplayer rooms | The Game Backend plus a game server with their `CODEWRX_API_KEY` |
+| Voice rooms | The above plus their own Discord bot and Discord server on the game server |
+| A Discord Activity | The Game Backend plus their own Discord application |
+
+The Discord Game Client is the one client of all three layers, and its calls are the same whichever layers a game has.
+A call that needs a layer the game does not have answers `refused` `notConfigured`.
+
 ## Install
 
 ```sh
@@ -31,11 +56,13 @@ Each part has its own import, so a page bundles only the parts it uses:
 
 ## The game's settings
 
-When you set up the project's Game Backend, the App Builder writes the game's public settings to
-`src/config/game-backend.json` and keeps it in the project. It holds nothing secret:
+The App Builder writes the game's public settings to `src/config/game-backend.json` and keeps the file in the
+project. It holds nothing secret. From the first time the project is opened it names CODEWRX Player Services, and once
+you set up a Game Backend it names that too:
 
 ```json
 {
+  "enabled": true,
   "version": 1,
   "gameId": "my-kart-racer",
   "supabaseRef": "abcdefghijklmnop",
@@ -43,19 +70,36 @@ When you set up the project's Game Backend, the App Builder writes the game's pu
   "publishableKey": "sb_publishable_0123456789abcdef",
   "gameServerUrl": null,
   "services": ["signIn", "access", "profiles"],
-  "kitVersion": 1
+  "kitVersion": 9,
+  "playerServices": { "gameKey": "cwx-0a1b2c3d4e5f6g7h8i9j", "url": "https://codewrx.ai" },
+  "defaultLeaderboards": [
+    { "boardId": "arcade-high", "name": "Arcade" },
+    { "boardId": "fastest-clear", "name": "Fastest clear", "sortOrder": "low", "scoreFormat": "time" }
+  ]
 }
 ```
 
-The client reads `gameId`, `supabaseUrl`, `publishableKey` and `gameServerUrl`; the other fields are for the App
-Builder. You can also write the settings by hand:
+`enabled` is the first field and the one switch for every CODEWRX game service. Only `false` turns them off: the App
+Builder then stamps no game key, syncs no boards and leaves the project out of Game Services, and a codewrx template
+makes no client, so you build your own services. A missing field reads as on. While it is on, CODEWRX always signs
+players in.
+
+Before a Game Backend is set up, `gameId`, `supabaseRef`, `supabaseUrl` and `publishableKey` are `null`. A game
+with no Game Backend at all still has CODEWRX sign-in (`playerServices`) and up to five leaderboards
+(`defaultLeaderboards`): nothing to set up but the list.
+
+The client reads `gameId`, `supabaseUrl`, `publishableKey`, `gameServerUrl` and `playerServices`; the other fields are
+for the App Builder and the templates. You can also write the settings by hand:
 
 | Setting | What it is |
 |---|---|
+| `enabled` | The one switch for CODEWRX game services: `false` turns them off; missing reads as on. The App Builder and the templates read it; the client does not. |
 | `gameId` | The game ID: lowercase letters and digits joined by single dashes, at most 64 characters (`my-kart-racer`). |
-| `supabaseUrl` | The Game Backend's Supabase address. Missing → every part answers `refused` `notConfigured`. |
-| `publishableKey` | The Supabase project's publishable key. It is public. Missing → every part answers `notConfigured`. |
+| `supabaseUrl` | The Game Backend's Supabase address. Missing → the parts that need a Game Backend answer `refused` `notConfigured`. |
+| `publishableKey` | The Supabase project's publishable key. It is public. Missing → the same as a missing `supabaseUrl`. |
 | `gameServerUrl` | The game server's address, when the game plays online with others; otherwise `null`. |
+| `playerServices` | `{ gameKey, url }`: the game's key on CODEWRX (`cwx-` and 20 lowercase letters and digits) and the address that serves CODEWRX Player Services. Missing or `null` → sign-in and leaderboards need a Game Backend, and the client never contacts CODEWRX. |
+| `defaultLeaderboards` | Up to five simple leaderboards the App Builder makes for the game on CODEWRX Player Services, with no Game Backend (see [Leaderboards](/docs/game-client/leaderboards#default-leaderboards-in-the-settings-file)). Missing → the game keeps the boards it has. A game made from a starter lists one, `high-score` (*High score*); a game with no list has the automatic `high-scores`. The App Builder reads this field; the client does not. |
 | `redirectUrl` | Where a Discord sign-in returns. Default: the current page's address. |
 | `requestTimeoutMs` | How long one call may take, in milliseconds. Default `8000`. |
 | `fetchFunction` | The `fetch` the client uses, for tests and hosts without a global `fetch`. Default `globalThis.fetch`. |
@@ -72,9 +116,10 @@ const client = createGameClient(gameBackend as GameClientSettings);
 Importing the JSON file needs `resolveJsonModule`, which Vite projects have. The cast covers the file before the
 backend is set up, when `gameId` is still `null`.
 
-`createGameClient` never throws. Calling it again with the same `supabaseUrl` and `gameId` returns the same client,
-so every part shares one sign-in. Without a game ID or Supabase settings, every call answers `refused` with
-`notConfigured`, so the game still runs, offline.
+`createGameClient` never throws. Calling it again with the same `supabaseUrl`, `gameId` and Player Services game key
+returns the same client, so every part shares one sign-in. Without a Game Backend, sign-in and simple leaderboards
+work through CODEWRX Player Services and every other part answers `refused` with `notConfigured`. With neither, every
+call answers `notConfigured`, so the game still runs, offline.
 
 The client itself gives:
 
@@ -82,7 +127,7 @@ The client itself gives:
 |---|---|
 | `client.player` | The signed-in player (`{ playerId, displayName, avatarUrl }`), or `null`. `playerId` is `discord:<Discord id>`. |
 | `client.settings` | The settings the client was created with. |
-| `client.services()` | Which services the backend has set up: `signIn`, `access`, `profiles`, `saves`, `leaderboards`, `shop` and `multiplayer`, each `'ready'`, `'notConfigured'` or `'offline'`. |
+| `client.services()` | Which services the game can use: `signIn`, `access`, `profiles`, `saves`, `leaderboards`, `shop` and `multiplayer`, each `'ready'`, `'notConfigured'` or `'offline'`. Without a Game Backend, `signIn` and `leaderboards` are `'ready'` through CODEWRX Player Services and the rest are `'notConfigured'`. |
 | `client.on(eventName, listener)` | Listens to `signedIn` (`{ player }`) or `signedOut`, here or in another tab of the game. Returns a function that stops listening. |
 | `client.accessToken()` | The player's access token for the game server, or `null`. |
 | `client.dispose()` | Stops the client; the next `createGameClient` makes a new one. |
@@ -102,8 +147,8 @@ does something special for one reason. These reasons can come from any call:
 
 | Reason | When | Message |
 |---|---|---|
-| `notConfigured` | The client has no Game Backend settings, or the backend does not have this service. | *This online feature is not set up for this game.* |
-| `backendOffline` | The developer paused the game's online services. | *Online features are unavailable right now.* |
+| `notConfigured` | The game has no layer that gives this service: no Game Backend settings, a backend without this service, or no CODEWRX Player Services. | *This online feature is not set up for this game.* |
+| `backendOffline` | The game's online services are offline: the developer's plan ended, or they paused them. | *Online features are unavailable right now.* |
 | `signInRequired` | The call needs a signed-in player. | *Sign in to use this.* |
 | `rateLimited` | Too many calls in a short time. | *Too many requests. Wait a moment and try again.* |
 | `updateRequired` | The backend's kit is older than the client needs. | *The game's online services need an update. Try again later.* |
@@ -120,7 +165,9 @@ The messages are exported as `REASON_MESSAGES` and `NOT_SENT_MESSAGES` from `@co
 ## From nothing to a signed-in player
 
 The start screen labels its Play button with who may play. On Play, `requirePlay()` signs the player in with Discord
-when the game needs it, then the game greets the player. Without a Game Backend, the game plays offline as a guest.
+when the game needs it, then the game greets the player. Who may play is a Game Backend service: without a Game
+Backend the game starts at once, as a guest, and a sign-in button (`signIn(client).withDiscord()`, see
+[Sign-in](/docs/game-client/sign-in)) still signs the player in through CODEWRX.
 
 ```ts
 // start-here.ts — from nothing to a signed-in player: create the client from the game's settings, label the Play

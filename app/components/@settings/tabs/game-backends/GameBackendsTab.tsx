@@ -2,18 +2,34 @@
  * Settings → Game Backends (supabase-game-backend T6 step 8, D60).
  *
  * Backends are set up inside each project, so this tab only lists the projects that have one and links to them.
- * It has no controls: a second place to set up a backend would be a second source of truth.
+ * It has no controls: a second place to set up a backend would be a second source of truth. A project with no
+ * Game Backend whose game players signed in to with CODEWRX sign-in is listed too (codewrx-player-services T8).
  */
 import { useEffect, useState } from 'react';
 import { PlanNotice } from '~/components/game-backend/PlanNotice';
 import { fetchBackendProjects } from '~/lib/game-backend/backend-api';
-import type { BackendProjectsAnswer } from '~/lib/game-backend/project-settings';
+import type { BackendProjectEntry, BackendProjectsAnswer } from '~/lib/game-backend/project-settings';
 import { listLocalProjects } from '~/lib/local-project';
 import { MISSING_PROJECT_NAME } from '~/components/game-backend/sections/SupabaseSection';
 
 /** The tab's lead text. */
 export const GAME_BACKENDS_TAB_TEXT =
   'Backends are set up inside each project. Open a project and press Backend beside Media.';
+
+/** What the list says for a project that has no Game Backend and uses CODEWRX Player Services alone. */
+export const PLAYER_SERVICES_ONLY_TEXT = 'CODEWRX sign-in and simple leaderboard';
+
+/** What the tab says when no project of the developer uses a Game Backend or Player Services. */
+export const NO_ONLINE_PROJECTS_TEXT = 'None of your projects uses online services yet.';
+
+/**
+ * What a project's row says about where its online services run.
+ * @param project - The project's entry.
+ * @returns The Supabase project of its Game Backend, or that it uses CODEWRX Player Services alone.
+ */
+function servicesTextOf(project: BackendProjectEntry): string {
+  return project.playerServicesOnly ? PLAYER_SERVICES_ONLY_TEXT : `Supabase ${project.supabaseRef}`;
+}
 
 /**
  * The link that opens a project at its Game Backend overview.
@@ -94,7 +110,7 @@ export default function GameBackendsTab() {
         <>
           <PlanNotice plan={state.answer.plan} />
           {state.answer.projects.length === 0 ? (
-            <p className="text-sm text-bolt-elements-textSecondary">None of your projects has a backend yet.</p>
+            <p className="text-sm text-bolt-elements-textSecondary">{NO_ONLINE_PROJECTS_TEXT}</p>
           ) : (
             <ul className="flex flex-col gap-2">
               {state.answer.projects.map((project) => (
@@ -107,7 +123,7 @@ export default function GameBackendsTab() {
                     <span className="flex-1 truncate">
                       {state.names.get(project.projectId) ?? MISSING_PROJECT_NAME}
                     </span>
-                    <span className="text-xs text-bolt-elements-textSecondary">Supabase {project.supabaseRef}</span>
+                    <span className="text-xs text-bolt-elements-textSecondary">{servicesTextOf(project)}</span>
                     <span className="i-ph:arrow-right" aria-hidden="true" />
                   </a>
                 </li>

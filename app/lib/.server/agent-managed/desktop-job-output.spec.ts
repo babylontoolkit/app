@@ -95,7 +95,7 @@ async function finishJob(): Promise<BridgeJobRow> {
     userId: USER.id,
     projectId: PROJECT,
     deviceId: 'dev_1',
-    operation: 'unity_command bt_export_level',
+    operation: 'unity_command bt export_level',
     tier: 'allowed',
     status: 'succeeded',
     started: true,

@@ -50,11 +50,11 @@ Source: `src/parts/leaderboards.ts`
 |---|---|
 | `leaderboards(client)` | Gives the leaderboards part of a Discord Game Client. |
 | `leaderboards(client).listBoards()` | Lists the game's boards, by name, with the rules each ranks by. |
-| `leaderboards(client).post(boardId, score, metadata?)` | Posts the signed-in player's score to a Casual board. |
+| `leaderboards(client).post(boardId, score, metadata?)` | Posts the signed-in player's score to a Casual board, in the board's own home. |
 | `leaderboards(client).top(boardId, options?)` | Reads a board's best scores, best first; ties share a rank. |
 | `leaderboards(client).aroundMe(boardId, options?)` | Reads the scores just above and below the signed-in player's own on the current season. |
 | `leaderboards(client).mine(boardId)` | Reads the signed-in player's own score on the current season. |
-| `leaderboards(client).flushPendingScores()` | Sends the scores kept on this device for the signed-in player, oldest first. |
+| `leaderboards(client).flushPendingScores()` | Sends the scores kept on this device for the signed-in player, oldest first, each to its board's home. |
 
 ## `@codewrx/discord-game-client/multiplayer`
 
@@ -80,7 +80,7 @@ Source: `src/parts/profile.ts`
 | `profile(client)` | Gives the profile part of a Discord Game Client. |
 | `profile(client).read()` | Reads the signed-in player's profile in this game. |
 | `profile(client).writeGameData(data)` | Replaces the game's own data for the player (at most 16 KB as JSON; more is refused `limitReached`). |
-| `profile(client).deleteMyAccount()` | Deletes the player's account and everything the game keeps about them, then signs out. |
+| `profile(client).deleteMyAccount()` | Deletes the player's account and everything the game keeps about them, then signs out: the account in the game's Game Backend, and on CODEWRX Player Services the player's agreement to share their Discord name with this game, their sessions and their simple-board scores, so their next sign-in asks again. |
 
 ## `@codewrx/discord-game-client/saves`
 

@@ -18,6 +18,10 @@
  *
  * The score key is answered once, by `score-key`, and never again: Supabase keeps only its SHA-256. Making a new
  * one replaces the old one, which stops working at once.
+ *
+ * A new board may not take the ID of one of the game's simple leaderboards, which live in CODEWRX Player Services
+ * (400 `board_id_taken`, codewrx-player-services D22). The owner route of the simple boards
+ * (`api.projects.$projectId.player-services.ts`) reuses this file's form checks and view builders.
  */
 import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from '@remix-run/cloudflare';
 import {
@@ -29,6 +33,7 @@ import {
   withAccessCookie,
   type BackendRequest,
 } from '~/lib/.server/game-backend/backend-request';
+import { refuseSimpleBoardId } from '~/lib/.server/player-services/boards';
 import { isValidGameId } from '~/lib/game-backend/game-id';
 
 /** How many entries one page holds (`board_entries`' page size). */
@@ -204,6 +209,11 @@ export async function action(args: ActionFunctionArgs) {
     const gameId = requireGameId(body.gameId);
 
     await requireLeaderboardsInstalled(backend, gameId);
+
+    // One board ID lives in one place (codewrx-player-services D22): a new custom board may not take a simple one's.
+    if (body.action === 'save' && body.create === true) {
+      await refuseSimpleBoardId(backend.project.id, body.board, args.context);
+    }
 
     return withAccessCookie(await answerAction(backend, gameId, body), backend);
   } catch (error) {
@@ -557,7 +567,7 @@ async function runKitCall(backend: BackendRequest, call: string): Promise<KitRec
  * @returns The form.
  * @throws BackendRefusal (400 `board_invalid`).
  */
-function requireBoardForm(board: unknown): BoardForm {
+export function requireBoardForm(board: unknown): BoardForm {
   if (board === null || typeof board !== 'object') {
     throw new BackendRefusal(400, 'board_invalid', 'The board form is missing.');
   }
@@ -598,7 +608,7 @@ function requireBoardForm(board: unknown): BoardForm {
  * @returns The board ID.
  * @throws BackendRefusal (400 `board_invalid`).
  */
-function requireBoardId(boardId: unknown): string {
+export function requireBoardId(boardId: unknown): string {
   if (typeof boardId !== 'string' || !isValidGameId(boardId)) {
     throw new BackendRefusal(
       400,
@@ -649,7 +659,7 @@ function requireScoreLimit(value: unknown): number | null {
  * @param board - The board as `board_list` or `board_save` answers it.
  * @returns The board.
  */
-function boardViewOf(board: KitRecord): BoardView {
+export function boardViewOf(board: KitRecord): BoardView {
   return {
     boardId: textOf(board.boardId),
     name: textOf(board.name),
@@ -672,7 +682,7 @@ function boardViewOf(board: KitRecord): BoardView {
  * @param entry - The score as `board_entries` answers it.
  * @returns The entry.
  */
-function boardEntryOf(entry: KitRecord): BoardEntry {
+export function boardEntryOf(entry: KitRecord): BoardEntry {
   return {
     id: countOf(entry.id),
     rank: numberOrNullOf(entry.rank),

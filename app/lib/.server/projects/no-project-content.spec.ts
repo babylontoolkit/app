@@ -59,6 +59,13 @@ const ALLOWED_WRITES: Record<string, string[]> = {
   // The closed-beta invite list: emails and domains of people, never a project (closed-beta-whitelist T1).
   'lib/.server/access/whitelist-store.ts': ['WHITELIST_KEY'],
 
+  /*
+   * The CODEWRX Player Services registry (codewrx-player-services T3): one row per project with its game key,
+   * owner, return addresses, sign-in provider and the game name the developer typed for players to see on the
+   * sign-in question — never a project's content, and nothing about a player.
+   */
+  'lib/.server/player-services/games.ts': ['stored'],
+
   // Account records: ids, states and encrypted sign-ins. `FIELDS` below checks the two about projects.
   'lib/.server/projects/store.ts': ['row'],
   'lib/.server/projects/chat-index.ts': ['created', 'updated', 'rest', '{…}'],

@@ -20,16 +20,20 @@ Gives what the game's networking needs to join the game server, in one call:
 | Field | What it is |
 |---|---|
 | `serverUrl` | The game server's address, as configured (`gameServerUrl`). |
-| `authToken` | The signed-in player's Game Backend token; `''` for a game without a Game Backend. |
+| `authToken` | The signed-in player's Game Backend token. |
 | `gameId` | The game ID. |
 
 Hand it to the toolkit unchanged: `runner.startGame({ authToken, gameId, config: { serverUrl }, … })`. The game server
-checks the token against the game's Game Backend, so a player signed in to one game cannot join another. A game
-without a Game Backend (no `supabaseUrl`) gets `authToken: ''` and keeps the server's own sign-in.
+checks the token against the game's Game Backend, so a player signed in to one game cannot join another. It does not
+matter how the player signed in — through CODEWRX sign-in or inside a Discord Activity — the token is the Game
+Backend's either way.
+
+Without a Game Backend the hand-over carries an empty token. A game server run with CODEWRX_API_KEY refuses it:
+online play needs a Game Backend session.
 
 | Answer | When |
 |---|---|
-| `ok` with the hand-over | The game has a game server, and a signed-in player or no Game Backend. |
+| `ok` with the hand-over | The game has a game server and a signed-in player. (Without a Game Backend the hand-over is answered with an empty token, which the game server refuses.) |
 | `refused` `signInRequired` | The game has a Game Backend and nobody is signed in. |
 | `refused` `notConfigured` | No `gameServerUrl`, a bad game ID, or incomplete Game Backend settings. |
 

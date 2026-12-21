@@ -1,7 +1,7 @@
 # Access
 
 The access part answers one question: may this player play this game? The developer picks the game's play mode in
-the App Builder's Game Backend panel (*Who can play*), and the backend checks it on every call.
+the App Builder's Game Services panel (*Who can play*), and the backend checks it on every call.
 
 ```ts
 import { access } from '@codewrx/discord-game-client/access';

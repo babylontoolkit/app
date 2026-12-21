@@ -119,15 +119,15 @@ invites itself; the friend joins the same Activity instance.
 Inside an Activity the game signs in with the code from the Embedded App SDK's `authorize`, maps the Game Backend's
 address through Discord's proxy with `patchUrlMappings`, then reads the player's friends and opens the invite dialog.
 In the Discord Developer Portal, add the URL mapping `/supabase` → `<ref>.supabase.co` that the App Builder's
-**Backend** panel lists. The player has the same account, saves and scores as in the browser.
+**Game Services** panel lists. The player has the same account, saves and scores as in the browser.
 
 ```ts
 // activity-sign-in.ts — a game running as a Discord Activity: route the Game Backend through Discord's proxy, ask Discord
-// for a sign-in code, sign in with it (the same account, saves and scores as in the browser), then show the player's
-// Discord friends and open Discord's invite dialog. The game brings its own Embedded App SDK; the Discord Game Client never
+// for a sign-in code, sign in with it (the same account, saves and scores as in the browser), authenticate the SDK with
+// the Discord token the sign-in answers, then show the player's Discord friends and open Discord's invite dialog. The game brings its own Embedded App SDK; the Discord Game Client never
 // loads it.
 
-import { createGameClient, type DiscordFriend, type GameClient, type GameClientResult, type GameClientSettings, type PlayerIdentity } from "@codewrx/discord-game-client";
+import { createGameClient, type ActivityPlayer, type DiscordFriend, type GameClient, type GameClientResult, type GameClientSettings } from "@codewrx/discord-game-client";
 import { friendsAndInvites, type FriendsAndInvitesPart } from "@codewrx/discord-game-client/friends-and-invites";
 import { signIn } from "@codewrx/discord-game-client/sign-in";
 
@@ -144,6 +144,8 @@ declare class DiscordSDK {
     commands: {
         /** Asks the player to allow the scopes; answers a one-time code. */
         authorize(args: { client_id: string; response_type: "code"; state: string; prompt: "none"; scope: string[] }): Promise<{ code: string }>;
+        /** Signs the SDK in with Discord's access token, for the commands that need it (`setActivity` …). */
+        authenticate(args: { access_token: string }): Promise<unknown>;
         /** The player's Discord relationships (needs `relationships.read`). */
         getRelationships(): Promise<{ relationships: unknown[] }>;
         /** Opens Discord's invite dialog over the Activity. */
@@ -202,11 +204,14 @@ async function startActivity(): Promise<{ client: GameClient; invites: FriendsAn
     });
 
     const client: GameClient = createGameClient(gameBackend);
-    const answer: GameClientResult<PlayerIdentity> = await signIn(client).withDiscordActivity(code);
+    const answer: GameClientResult<ActivityPlayer> = await signIn(client).withDiscordActivity(code);
     if (answer.status !== "ok") {
         console.warn(answer.message);
         return null;
     }
+    // Discord's token, kept in this answer only: hand it to the SDK and nowhere else. `null` from an older backend kit,
+    // when only the SDK commands that need `authenticate` (such as `setActivity`) are unavailable.
+    if (answer.value.discordAccessToken !== null) await discordSdk.commands.authenticate({ access_token: answer.value.discordAccessToken });
     return { client, invites: friendsAndInvites(client, { discordSdk }) };
 }
 

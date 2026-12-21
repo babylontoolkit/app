@@ -1,16 +1,36 @@
 /**
- * Leaderboards: this game's boards read live from the developer's Supabase, the board form, and each board's
- * scores with remove and hide (supabase-game-backend T22, D19, D47, *Screen text*).
+ * Leaderboards: this game's boards, the board form, and each board's scores with remove and hide
+ * (supabase-game-backend T22, D19, D47, *Screen text*; codewrx-player-services T8, D22).
+ *
+ * A game's boards live in up to two homes. Simple leaderboards are kept by CODEWRX for every game, with nothing
+ * to set up: always Casual, no seasons, five at most. Custom leaderboards are read live from the developer's
+ * Supabase once the game has a Game Backend. One board ID lives in one home, so the form refuses a new board whose
+ * ID the other home already uses. Both homes answer the same requests, so one set of cards serves both.
  *
  * A board is Casual (the game posts its own scores) or Competitive (only scores the game server confirms count);
  * the form says what each means in plain words. Nothing here is kept: every list and page is asked for again.
  * A game server 3.0 or later posts confirmed scores with its codewrx pass (codewrx-api-key D14); the score key,
  * made in the Game server section, is only for game servers older than 3.0.
+ *
+ * A status that carries no Player Services (they could not be read) shows the section as it was before they
+ * existed, and sends nothing to the Player Services route.
+ *
+ * A game may list its simple boards as `defaultLeaderboards` in its settings file (SIMPLE_LEADERBOARD.md). Those
+ * rows carry an *In game-backend.json* badge, the last sync's problems are shown over the list, and a listed board
+ * edited or archived here is written back to the file, so the next sync does not undo the panel.
  */
-import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
+import { useStore } from '@nanostores/react';
+import { useCallback, useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { toast } from 'react-toastify';
 import type { BackendCallRefusal, BackendCallResult } from '~/lib/game-backend/backend-api';
 import { isValidGameId } from '~/lib/game-backend/game-id';
+import { callPlayerServicesRoute } from '~/lib/game-backend/player-services-api';
+import {
+  recordPanelBoardInFile,
+  removePanelBoardFromFile,
+  simpleBoardSyncStore,
+} from '~/lib/game-backend/simple-board-sync';
+import { isNoticeableSyncResult } from '~/lib/game-backend/simple-boards';
 import { openBackendPanel } from '~/lib/stores/game-backend-panel';
 import type {
   BoardEntriesPage,
@@ -55,6 +75,37 @@ export const BOARD_ID_INVALID_TEXT =
 
 /** Why a score limit is refused. */
 export const SCORE_LIMIT_INVALID_TEXT = 'A score limit is a number, or empty for none.';
+
+/** Why a new board's ID is refused when the game's other home already has a board with it (D22). */
+export const BOARD_ID_TAKEN_TEXT = 'Another leaderboard of this game already uses this ID.';
+
+/** The heading of the boards CODEWRX keeps for every game. */
+export const SIMPLE_BOARDS_HEADING = 'Simple leaderboards (CODEWRX)';
+
+/** The heading of the boards kept in the developer's own Supabase. */
+export const CUSTOM_BOARDS_HEADING = 'Custom leaderboards (your Game Backend)';
+
+/** What a game without a Game Backend reads where its custom boards would be. */
+export const CUSTOM_BOARDS_NEED_BACKEND_TEXT =
+  'Seasons, Competitive boards and more than 5 boards need a Game Backend.';
+
+/** What the simple boards read on an App Builder that has no player store yet. */
+const SIMPLE_BOARDS_NOT_SET_UP_TEXT = 'CODEWRX Player Services are not set up on this server yet.';
+
+/** The badge of a simple board the settings file lists. */
+export const LISTED_IN_FILE_TEXT = 'In game-backend.json';
+
+/** How many simple boards a game may have, as the list says it beside **New board**. */
+const SIMPLE_BOARD_LIMIT_TEXT = '5 at most';
+
+/** Where a set of boards lives: the developer's Game Backend, or CODEWRX Player Services. */
+export type BoardsHomeKind = 'backend' | 'codewrx';
+
+/** How each home reads on a board's badge. */
+const HOME_LABELS: Readonly<Record<BoardsHomeKind, string>> = {
+  backend: 'Game Backend',
+  codewrx: 'CODEWRX',
+};
 
 /** Why a pair of score limits is refused. */
 export const SCORE_LIMITS_ORDER_TEXT = 'The lowest score cannot be above the highest.';
@@ -156,9 +207,10 @@ export type BoardFormCheck = { ok: true; board: BoardForm } | { ok: false; messa
 /**
  * Checks the board form before anything is sent, as the route and the kit will.
  * @param form - What the fields hold.
+ * @param takenBoardIds - The board IDs a new board may not take: those of the game's other home (D22).
  * @returns The board to send, or why it is refused.
  */
-export function checkBoardForm(form: BoardFormText): BoardFormCheck {
+export function checkBoardForm(form: BoardFormText, takenBoardIds: string[] = []): BoardFormCheck {
   const name = form.name.trim();
 
   if (name.length === 0 || name.length > MAXIMUM_BOARD_NAME_LENGTH) {
@@ -167,6 +219,10 @@ export function checkBoardForm(form: BoardFormText): BoardFormCheck {
 
   if (!isValidGameId(form.boardId)) {
     return { ok: false, message: BOARD_ID_INVALID_TEXT };
+  }
+
+  if (takenBoardIds.includes(form.boardId)) {
+    return { ok: false, message: BOARD_ID_TAKEN_TEXT };
   }
 
   const minimumScore = scoreLimitOf(form.minimumScore);
@@ -371,10 +427,65 @@ function ChoiceField<Value extends string>({ label, choices, value, onChange }: 
   );
 }
 
+/** The props of `BoardKindField`. */
+interface BoardKindFieldProps {
+  /** The id that names the group, shared by its legend and its radio buttons. */
+  groupId: string;
+  kind: BoardKind;
+  onChange: (kind: BoardKind) => void;
+}
+
+/**
+ * The choice between a Casual and a Competitive board, each with what it means.
+ * @param props - The chosen kind and what choosing does.
+ * @returns The field.
+ */
+function BoardKindField({ groupId, kind, onChange }: BoardKindFieldProps) {
+  return (
+    <fieldset className="flex flex-col gap-2" aria-labelledby={groupId}>
+      <legend id={groupId} className="mb-1 text-sm text-bolt-elements-textPrimary">
+        Kind of board
+      </legend>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {KIND_CHOICES.map((choice) => (
+          <label
+            key={choice.value}
+            className={classNames(
+              'flex cursor-pointer gap-2 rounded-md border p-3',
+              kind === choice.value
+                ? 'border-bolt-elements-borderColorActive bg-bolt-elements-item-backgroundAccent/40'
+                : 'border-bolt-elements-borderColor',
+            )}
+          >
+            <input
+              type="radio"
+              name={`${groupId}-kind`}
+              className="mt-1"
+              value={choice.value}
+              checked={kind === choice.value}
+              onChange={() => onChange(choice.value)}
+            />
+            <span className="flex flex-col gap-0.5">
+              <span className="text-sm font-medium text-bolt-elements-textPrimary">{choice.label}</span>
+              <span className={PANEL_TEXT}>{choice.explanation}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
 /** The props of `BoardFormCard`. */
 interface BoardFormCardProps {
+  /** Where the board lives. A simple board (`codewrx`) is always Casual and has no seasons. */
+  home: BoardsHomeKind;
+
   /** The board being edited, or `null` for a new one. */
   editing: BoardView | null;
+
+  /** The board IDs the game's other home uses, which a new board may not take (D22). */
+  otherHomeBoardIds: string[];
   isBusy: boolean;
   onSave: (board: BoardForm, create: boolean) => Promise<boolean>;
   onCancel: () => void;
@@ -382,14 +493,18 @@ interface BoardFormCardProps {
 
 /**
  * The board form: name, ID, ranking, format, what is kept, score limits, seasons and the kind, with what Casual
- * and Competitive mean. A board's ID cannot change once it exists.
- * @param props - The board being edited and what Save does.
+ * and Competitive mean. A board's ID cannot change once it exists. A simple board has neither seasons nor a kind
+ * to choose.
+ * @param props - The board's home, the board being edited and what Save does.
  * @returns The card.
  */
-function BoardFormCard({ editing, isBusy, onSave, onCancel }: BoardFormCardProps) {
+function BoardFormCard({ home, editing, otherHomeBoardIds, isBusy, onSave, onCancel }: BoardFormCardProps) {
   const fieldIds = { name: useId(), boardId: useId(), minimum: useId(), maximum: useId(), problem: useId() };
   const kindGroupId = useId();
   const isNew = editing === null;
+  const isSimple = home === 'codewrx';
+  const newBoardTitle = isSimple ? 'New simple board' : 'New board';
+  const title = isNew ? newBoardTitle : `Edit ${editing.name}`;
   const [form, setForm] = useState<BoardFormText>(editing === null ? NEW_BOARD_FORM : formTextOf(editing));
   const [isBoardIdTouched, setIsBoardIdTouched] = useState(!isNew);
   const [problem, setProblem] = useState<string | null>(null);
@@ -409,7 +524,7 @@ function BoardFormCard({ editing, isBusy, onSave, onCancel }: BoardFormCardProps
   const save = async (event: FormEvent) => {
     event.preventDefault();
 
-    const check = checkBoardForm(form);
+    const check = checkBoardForm(form, isNew ? otherHomeBoardIds : []);
 
     if (!check.ok) {
       setProblem(check.message);
@@ -423,11 +538,11 @@ function BoardFormCard({ editing, isBusy, onSave, onCancel }: BoardFormCardProps
   return (
     <form
       className={classNames(PANEL_CARD, 'flex flex-col gap-4')}
-      aria-label={isNew ? 'New board' : `Edit ${editing.name}`}
+      aria-label={title}
       noValidate
       onSubmit={(event) => void save(event)}
     >
-      <h3 className={PANEL_HEADING}>{isNew ? 'New board' : `Edit ${editing.name}`}</h3>
+      <h3 className={PANEL_HEADING}>{title}</h3>
 
       <div className="flex flex-col gap-3 sm:flex-row">
         <div className="flex flex-1 flex-col gap-1">
@@ -516,45 +631,18 @@ function BoardFormCard({ editing, isBusy, onSave, onCancel }: BoardFormCardProps
             onChange={(event) => change('maximumScore', event.target.value)}
           />
         </div>
-        <ChoiceField
-          label="New season"
-          choices={RESET_CHOICES}
-          value={form.reset}
-          onChange={(value) => change('reset', value)}
-        />
+        {!isSimple && (
+          <ChoiceField
+            label="New season"
+            choices={RESET_CHOICES}
+            value={form.reset}
+            onChange={(value) => change('reset', value)}
+          />
+        )}
       </div>
 
-      <fieldset className="flex flex-col gap-2" aria-labelledby={kindGroupId}>
-        <legend id={kindGroupId} className="mb-1 text-sm text-bolt-elements-textPrimary">
-          Kind of board
-        </legend>
-        <div className="grid gap-2 sm:grid-cols-2">
-          {KIND_CHOICES.map((choice) => (
-            <label
-              key={choice.value}
-              className={classNames(
-                'flex cursor-pointer gap-2 rounded-md border p-3',
-                form.kind === choice.value
-                  ? 'border-bolt-elements-borderColorActive bg-bolt-elements-item-backgroundAccent/40'
-                  : 'border-bolt-elements-borderColor',
-              )}
-            >
-              <input
-                type="radio"
-                name={`${kindGroupId}-kind`}
-                className="mt-1"
-                value={choice.value}
-                checked={form.kind === choice.value}
-                onChange={() => change('kind', choice.value)}
-              />
-              <span className="flex flex-col gap-0.5">
-                <span className="text-sm font-medium text-bolt-elements-textPrimary">{choice.label}</span>
-                <span className={PANEL_TEXT}>{choice.explanation}</span>
-              </span>
-            </label>
-          ))}
-        </div>
-      </fieldset>
+      {!isSimple && <BoardKindField groupId={kindGroupId} kind={form.kind} onChange={(kind) => change('kind', kind)} />}
+      {isSimple && <p className={PANEL_TEXT}>A simple board is Casual: {CASUAL_BOARD_TEXT}</p>}
 
       {problem && (
         <p id={fieldIds.problem} role="alert" className="text-sm text-red-600 dark:text-red-400">
@@ -590,26 +678,47 @@ function boardIdSuggestionOf(name: string): string {
 
 /** The props of `BoardRow`. */
 interface BoardRowProps {
+  /** Where the board lives. A simple board (`codewrx`) has no seasons to show. */
+  home: BoardsHomeKind;
+
+  /** Whether the row says where the board lives; false while the panel knows of one home only. */
+  isHomeMarked: boolean;
   board: BoardView;
   isBusy: boolean;
   isOpen: boolean;
+
+  /** Whether the settings file's `defaultLeaderboards` lists the board. */
+  isListedInFile: boolean;
   onOpen: (board: BoardView) => void;
   onEdit: (board: BoardView) => void;
   onVisibility: (board: BoardView, visibility: BoardVisibility) => void;
 }
 
 /**
- * One board of the list: its name and ID, kind, rules, season, entries and visibility, and its actions.
- * @param props - The board and what the actions do.
+ * One board of the list: its name and ID, where it lives, kind, rules, season, entries and visibility, and its
+ * actions.
+ * @param props - The board, its home and what the actions do.
  * @returns The row.
  */
-function BoardRow({ board, isBusy, isOpen, onOpen, onEdit, onVisibility }: BoardRowProps) {
-  const rules = [
+function BoardRow({
+  home,
+  isHomeMarked,
+  board,
+  isBusy,
+  isOpen,
+  isListedInFile,
+  onOpen,
+  onEdit,
+  onVisibility,
+}: BoardRowProps) {
+  const hasSeasons = home === 'backend';
+  const rankingRules = [
     board.sortOrder === 'high' ? 'Highest first' : 'Lowest first',
     board.scoreFormat === 'time' ? 'time' : 'number',
     `keeps ${board.keep}`,
-    `new season: ${labelOf(RESET_CHOICES, board.reset).toLowerCase()}`,
-  ].join(' · ');
+  ];
+  const seasonRules = hasSeasons ? [`new season: ${labelOf(RESET_CHOICES, board.reset).toLowerCase()}`] : [];
+  const rules = [...rankingRules, ...seasonRules].join(' · ');
 
   return (
     <tr
@@ -625,12 +734,16 @@ function BoardRow({ board, isBusy, isOpen, onOpen, onEdit, onVisibility }: Board
         </div>
       </td>
       <td className="py-2 pr-3">
-        <Badge tone={board.kind === 'competitive' ? 'accent' : 'muted'}>
-          {board.kind === 'competitive' ? 'Competitive' : 'Casual'}
-        </Badge>
+        <div className="flex flex-wrap gap-1">
+          {isHomeMarked && <Badge tone={home === 'codewrx' ? 'accent' : 'muted'}>{HOME_LABELS[home]}</Badge>}
+          {isListedInFile && <Badge tone="muted">{LISTED_IN_FILE_TEXT}</Badge>}
+          <Badge tone={board.kind === 'competitive' ? 'accent' : 'muted'}>
+            {board.kind === 'competitive' ? 'Competitive' : 'Casual'}
+          </Badge>
+        </div>
       </td>
       <td className="py-2 pr-3 text-xs">{rules}</td>
-      <td className="py-2 pr-3 text-right tabular-nums">{board.season}</td>
+      {hasSeasons && <td className="py-2 pr-3 text-right tabular-nums">{board.season}</td>}
       <td className="py-2 pr-3 text-right tabular-nums">{board.entries}</td>
       <td className="py-2 pr-3">
         <Badge tone={board.visibility === 'shown' ? 'muted' : 'warning'}>{VISIBILITY_LABELS[board.visibility]}</Badge>
@@ -697,9 +810,17 @@ function BoardRow({ board, isBusy, isOpen, onOpen, onEdit, onVisibility }: Board
 
 /** The props of `BoardListCard`. */
 interface BoardListCardProps {
+  /** Where these boards live. */
+  home: BoardsHomeKind;
+
+  /** Whether each row says where its board lives; false while the panel knows of one home only. */
+  isHomeMarked: boolean;
   list: LeaderboardsList | null;
   isBusy: boolean;
   openBoardId: string | null;
+
+  /** The board IDs the settings file's `defaultLeaderboards` lists. */
+  listedBoardIds: string[];
   onNew: () => void;
   onRefresh: () => void;
   onOpen: (board: BoardView) => void;
@@ -708,25 +829,31 @@ interface BoardListCardProps {
 }
 
 /**
- * Every board of the game, with **New board**.
- * @param props - The list and what the controls do.
+ * Every board of the game in one home, with **New board**.
+ * @param props - The home, its list and what the controls do.
  * @returns The card.
  */
 function BoardListCard({
+  home,
+  isHomeMarked,
   list,
   isBusy,
   openBoardId,
+  listedBoardIds,
   onNew,
   onRefresh,
   onOpen,
   onEdit,
   onVisibility,
 }: BoardListCardProps) {
+  const isSimple = home === 'codewrx';
+
   return (
     <div className={classNames(PANEL_CARD, 'flex flex-col gap-3')}>
       <div className="flex items-center justify-between gap-2">
         <h3 className={PANEL_HEADING}>This game's boards</h3>
-        <div className="flex gap-2">
+        <div className="flex items-center gap-2">
+          {isSimple && <span className="text-xs text-bolt-elements-textTertiary">{SIMPLE_BOARD_LIMIT_TEXT}</span>}
           <button type="button" className={PANEL_SECONDARY_BUTTON} disabled={isBusy} onClick={onRefresh}>
             <span className="i-ph:arrow-clockwise" aria-hidden="true" />
             Read again
@@ -748,13 +875,16 @@ function BoardListCard({
       )}
       {list !== null && list.boards.length > 0 && (
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm text-bolt-elements-textSecondary" aria-label="Boards">
+          <table
+            className="w-full text-left text-sm text-bolt-elements-textSecondary"
+            aria-label={isSimple ? 'Simple boards' : 'Boards'}
+          >
             <thead className="text-xs uppercase tracking-wide text-bolt-elements-textTertiary">
               <tr>
                 <th className="pb-2 pr-3 font-medium">Board</th>
                 <th className="pb-2 pr-3 font-medium">Kind</th>
                 <th className="pb-2 pr-3 font-medium">Rules</th>
-                <th className="pb-2 pr-3 text-right font-medium">Season</th>
+                {!isSimple && <th className="pb-2 pr-3 text-right font-medium">Season</th>}
                 <th className="pb-2 pr-3 text-right font-medium">Scores</th>
                 <th className="pb-2 pr-3 font-medium">Visibility</th>
                 <th className="pb-2 font-medium">
@@ -766,9 +896,12 @@ function BoardListCard({
               {list.boards.map((board) => (
                 <BoardRow
                   key={board.boardId}
+                  home={home}
+                  isHomeMarked={isHomeMarked}
                   board={board}
                   isBusy={isBusy}
                   isOpen={board.boardId === openBoardId}
+                  isListedInFile={listedBoardIds.includes(board.boardId)}
                   onOpen={onOpen}
                   onEdit={onEdit}
                   onVisibility={onVisibility}
@@ -876,6 +1009,8 @@ function EntryRow({
 
 /** The props of `BoardEntriesCard`. */
 interface BoardEntriesCardProps {
+  /** Where the board lives. A simple board (`codewrx`) has one season and no season controls. */
+  home: BoardsHomeKind;
   board: BoardView;
   entriesPage: BoardEntriesPage | null;
   isBusy: boolean;
@@ -889,10 +1024,11 @@ interface BoardEntriesCardProps {
 /**
  * One board's scores in one season, best first and hidden players last, with remove and hide, the seasons and
  * the pages.
- * @param props - The board, its page and what the controls do.
+ * @param props - The board, its home, its page and what the controls do.
  * @returns The card.
  */
 function BoardEntriesCard({
+  home,
   board,
   entriesPage,
   isBusy,
@@ -906,37 +1042,50 @@ function BoardEntriesCard({
   const season = entriesPage?.season ?? board.season;
   const page = entriesPage?.page ?? 1;
   const pageCount = entriesPage === null ? 1 : Math.max(1, Math.ceil(entriesPage.total / entriesPage.pageSize));
+  const hasSeasons = home === 'backend';
 
   return (
     <div className={classNames(PANEL_CARD, 'flex flex-col gap-3')} aria-label={`Scores of ${board.name}`} role="region">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className={PANEL_HEADING}>
-          {board.name} · season {season}
-          {season !== board.season && <span className="ml-1 text-sm font-normal">(current: {board.season})</span>}
+          {board.name}
+          {hasSeasons && <> · season {season}</>}
+          {hasSeasons && season !== board.season && (
+            <span className="ml-1 text-sm font-normal">(current: {board.season})</span>
+          )}
         </h3>
         <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            className={PANEL_SECONDARY_BUTTON}
-            disabled={isBusy || season <= 1}
-            onClick={() => onPage(season - 1, 1)}
-          >
-            <span className="i-ph:caret-left" aria-hidden="true" />
-            Earlier season
-          </button>
-          <button
-            type="button"
-            className={PANEL_SECONDARY_BUTTON}
-            disabled={isBusy || season >= board.season}
-            onClick={() => onPage(season + 1, 1)}
-          >
-            Later season
-            <span className="i-ph:caret-right" aria-hidden="true" />
-          </button>
-          <button type="button" className={PANEL_SECONDARY_BUTTON} disabled={isBusy} onClick={() => onNewSeason(board)}>
-            <span className="i-ph:flag-checkered" aria-hidden="true" />
-            Start a new season
-          </button>
+          {hasSeasons && (
+            <>
+              <button
+                type="button"
+                className={PANEL_SECONDARY_BUTTON}
+                disabled={isBusy || season <= 1}
+                onClick={() => onPage(season - 1, 1)}
+              >
+                <span className="i-ph:caret-left" aria-hidden="true" />
+                Earlier season
+              </button>
+              <button
+                type="button"
+                className={PANEL_SECONDARY_BUTTON}
+                disabled={isBusy || season >= board.season}
+                onClick={() => onPage(season + 1, 1)}
+              >
+                Later season
+                <span className="i-ph:caret-right" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={PANEL_SECONDARY_BUTTON}
+                disabled={isBusy}
+                onClick={() => onNewSeason(board)}
+              >
+                <span className="i-ph:flag-checkered" aria-hidden="true" />
+                Start a new season
+              </button>
+            </>
+          )}
           <button type="button" className={PANEL_SECONDARY_BUTTON} aria-label="Close the scores" onClick={onClose}>
             <span className="i-ph:x" aria-hidden="true" />
           </button>
@@ -949,7 +1098,7 @@ function BoardEntriesCard({
 
       {entriesPage === null && <p className={PANEL_TEXT}>Reading the scores…</p>}
       {entriesPage !== null && entriesPage.entries.length === 0 && (
-        <p className={PANEL_TEXT}>No scores in this season yet.</p>
+        <p className={PANEL_TEXT}>{hasSeasons ? 'No scores in this season yet.' : 'No scores yet.'}</p>
       )}
       {entriesPage !== null && entriesPage.entries.length > 0 && (
         <div className="overflow-x-auto">
@@ -1021,14 +1170,48 @@ function BoardEntriesCard({
 /** Which board form is open: none, a new board, or one board being edited. */
 type FormState = { mode: 'closed' } | { mode: 'new' } | { mode: 'edit'; board: BoardView };
 
+/** Where a set of boards lives, and how the panel reaches it. */
+interface BoardsHome {
+  kind: BoardsHomeKind;
+
+  /** Sends one request to this home's route. */
+  call<Value>(request: LeaderboardsRequest): Promise<BackendCallResult<Value>>;
+}
+
+/** One home's boards: its list, its form and its entries. */
+interface BoardsPanelProps {
+  home: BoardsHome;
+
+  /** The board IDs the other home uses, which a new board here may not take (D22). */
+  otherHomeBoardIds: string[];
+
+  /** Whether each row says where its board lives; false while the panel knows of one home only. */
+  isHomeMarked: boolean;
+
+  /** Called with this home's board IDs each time its list is read. */
+  onBoardIds(boardIds: string[]): void;
+
+  /** The board IDs the settings file lists, for a simple home; empty for a custom one. */
+  listedBoardIds?: string[];
+
+  /** Called after a board here is saved or its visibility changes; only a simple home writes the file. */
+  onBoardChanged?(change: { board: BoardForm } | { boardId: string; visibility: BoardVisibility }): void;
+}
+
 /**
- * The Leaderboards section.
- * @param props - The section props.
- * @returns The section.
+ * The boards of one home: the list, the board form and the open board's scores, each read from and changed
+ * through that home's route.
+ * @param props - The home, the IDs the other home uses, and what hears this home's IDs.
+ * @returns The cards.
  */
-export function LeaderboardsSection({ projectId, status }: BackendSectionProps) {
-  const gameId = status.settings.gameId;
-  const hasBackend = status.supabase !== null && gameId !== null;
+function BoardsPanel({
+  home,
+  otherHomeBoardIds,
+  isHomeMarked,
+  onBoardIds,
+  listedBoardIds = [],
+  onBoardChanged,
+}: BoardsPanelProps) {
   const [list, setList] = useState<LeaderboardsList | null>(null);
   const [formState, setFormState] = useState<FormState>({ mode: 'closed' });
   const [openBoardId, setOpenBoardId] = useState<string | null>(null);
@@ -1038,37 +1221,30 @@ export function LeaderboardsSection({ projectId, status }: BackendSectionProps) 
   const [refusal, setRefusal] = useState<BackendCallRefusal | null>(null);
 
   const loadList = useCallback(async () => {
-    if (!hasBackend || gameId === null) {
-      return;
-    }
-
-    const answer = await callLeaderboardsRoute<LeaderboardsList>(projectId, gameId, { action: 'list' });
+    const answer = await home.call<LeaderboardsList>({ action: 'list' });
 
     if (answer.ok) {
       setList(answer.value);
+      onBoardIds(answer.value.boards.map((board) => board.boardId));
       setRefusal(null);
     } else {
       setRefusal(answer);
     }
-  }, [projectId, gameId, hasBackend]);
+  }, [home, onBoardIds]);
 
   const loadEntries = useCallback(async () => {
-    if (!hasBackend || gameId === null || openBoardId === null) {
+    if (openBoardId === null) {
       return;
     }
 
-    const answer = await callLeaderboardsRoute<BoardEntriesPage>(projectId, gameId, {
-      action: 'entries',
-      boardId: openBoardId,
-      ...entriesQuery,
-    });
+    const answer = await home.call<BoardEntriesPage>({ action: 'entries', boardId: openBoardId, ...entriesQuery });
 
     if (answer.ok) {
       setEntriesPage(answer.value);
     } else {
       setRefusal(answer);
     }
-  }, [projectId, gameId, hasBackend, openBoardId, entriesQuery]);
+  }, [home, openBoardId, entriesQuery]);
 
   useEffect(() => {
     void loadList();
@@ -1077,23 +1253,6 @@ export function LeaderboardsSection({ projectId, status }: BackendSectionProps) 
   useEffect(() => {
     void loadEntries();
   }, [loadEntries]);
-
-  if (!hasBackend || gameId === null) {
-    return (
-      <div className={classNames(PANEL_CARD, 'flex flex-col gap-3')}>
-        <p className={PANEL_TEXT}>Leaderboards live in this game's backend. Set one up first.</p>
-        <div>
-          <button
-            type="button"
-            className={PANEL_PRIMARY_BUTTON}
-            onClick={() => openBackendPanel(projectId, 'supabase')}
-          >
-            Set up a backend for this game
-          </button>
-        </div>
-      </div>
-    );
-  }
 
   /**
    * Sends one change, shows its refusal, and reads the list (and the open board's scores) again after it.
@@ -1104,7 +1263,7 @@ export function LeaderboardsSection({ projectId, status }: BackendSectionProps) 
     setIsBusy(true);
     setRefusal(null);
 
-    const answer = await callLeaderboardsRoute<Value>(projectId, gameId, request);
+    const answer = await home.call<Value>(request);
 
     setIsBusy(false);
 
@@ -1127,6 +1286,7 @@ export function LeaderboardsSection({ projectId, status }: BackendSectionProps) 
 
     toast.success(create ? `Board "${saved.name}" created.` : `Board "${saved.name}" saved.`);
     setFormState({ mode: 'closed' });
+    onBoardChanged?.({ board: saved });
 
     return true;
   };
@@ -1134,6 +1294,7 @@ export function LeaderboardsSection({ projectId, status }: BackendSectionProps) 
   const setVisibility = async (board: BoardView, visibility: BoardVisibility) => {
     if (await change<BoardView>({ action: 'visibility', boardId: board.boardId, visibility })) {
       toast.success(`${board.name} is ${VISIBILITY_LABELS[visibility].toLowerCase()}.`);
+      onBoardChanged?.({ boardId: board.boardId, visibility });
     }
   };
 
@@ -1173,9 +1334,12 @@ export function LeaderboardsSection({ projectId, status }: BackendSectionProps) 
     <div className="flex flex-col gap-4">
       {refusal && <RefusalMessage refusal={refusal} />}
       <BoardListCard
+        home={home.kind}
+        isHomeMarked={isHomeMarked}
         list={list}
         isBusy={isBusy}
         openBoardId={openBoardId}
+        listedBoardIds={listedBoardIds}
         onNew={() => setFormState({ mode: 'new' })}
         onRefresh={() => void loadList()}
         onOpen={openBoard}
@@ -1185,7 +1349,9 @@ export function LeaderboardsSection({ projectId, status }: BackendSectionProps) 
       {formState.mode !== 'closed' && (
         <BoardFormCard
           key={formState.mode === 'edit' ? formState.board.boardId : 'new'}
+          home={home.kind}
           editing={formState.mode === 'edit' ? formState.board : null}
+          otherHomeBoardIds={otherHomeBoardIds}
           isBusy={isBusy}
           onSave={saveBoard}
           onCancel={() => setFormState({ mode: 'closed' })}
@@ -1193,6 +1359,7 @@ export function LeaderboardsSection({ projectId, status }: BackendSectionProps) 
       )}
       {openedBoard !== null && (
         <BoardEntriesCard
+          home={home.kind}
           board={openedBoard}
           entriesPage={entriesPage}
           isBusy={isBusy}
@@ -1202,6 +1369,138 @@ export function LeaderboardsSection({ projectId, status }: BackendSectionProps) 
           onHidden={(entry, isHidden) => void setPlayerHidden(entry, isHidden)}
           onClose={() => setOpenBoardId(null)}
         />
+      )}
+    </div>
+  );
+}
+
+/**
+ * What the section shows where boards would be, for a game whose only home is a Game Backend it does not have.
+ * @param props - The project id.
+ * @returns The card with the button that starts setup.
+ */
+function BackendNeededCard({ projectId }: { projectId: string }) {
+  return (
+    <div className={classNames(PANEL_CARD, 'flex flex-col gap-3')}>
+      <p className={PANEL_TEXT}>Leaderboards live in this game's backend. Set one up first.</p>
+      <div>
+        <button type="button" className={PANEL_PRIMARY_BUTTON} onClick={() => openBackendPanel(projectId, 'supabase')}>
+          Set up a backend for this game
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** The heading over one home's boards. */
+const HOME_HEADING = 'text-sm font-semibold uppercase tracking-wide text-bolt-elements-textSecondary';
+
+/**
+ * The Leaderboards section: the simple boards CODEWRX keeps, then the custom boards of the Game Backend.
+ * @param props - The section props.
+ * @returns The section.
+ */
+export function LeaderboardsSection({ projectId, status }: BackendSectionProps) {
+  const gameId = status.settings.gameId;
+
+  // A status read before Player Services existed carries no such field at all.
+  const playerServices = status.playerServices ?? null;
+  const hasBackend = status.supabase !== null && gameId !== null;
+  const hasSimpleBoards = playerServices?.isConfigured === true;
+  const [boardIdsByHome, setBoardIdsByHome] = useState<Record<BoardsHomeKind, string[]>>({ backend: [], codewrx: [] });
+  const syncState = useStore(simpleBoardSyncStore);
+  const projectSync = syncState?.projectId === projectId ? syncState : null;
+  const listedBoardIds = projectSync?.listedBoardIds ?? [];
+  const syncNotices = (projectSync?.results ?? []).filter(isNoticeableSyncResult);
+
+  const writeSimpleBoardToFile = useCallback(
+    (change: { board: BoardForm } | { boardId: string; visibility: BoardVisibility }) => {
+      if ('board' in change) {
+        void recordPanelBoardInFile(projectId, change.board);
+      } else if (change.visibility === 'archived') {
+        void removePanelBoardFromFile(projectId, change.boardId);
+      }
+    },
+    [projectId],
+  );
+
+  const codewrxHome = useMemo<BoardsHome | null>(() => {
+    if (!hasSimpleBoards) {
+      return null;
+    }
+
+    return { kind: 'codewrx', call: (request) => callPlayerServicesRoute(projectId, request) };
+  }, [projectId, hasSimpleBoards]);
+
+  const backendHome = useMemo<BoardsHome | null>(() => {
+    if (!hasBackend || gameId === null) {
+      return null;
+    }
+
+    return { kind: 'backend', call: (request) => callLeaderboardsRoute(projectId, gameId, request) };
+  }, [projectId, gameId, hasBackend]);
+
+  const noteCodewrxBoardIds = useCallback((boardIds: string[]) => {
+    setBoardIdsByHome((current) => ({ ...current, codewrx: boardIds }));
+  }, []);
+
+  const noteBackendBoardIds = useCallback((boardIds: string[]) => {
+    setBoardIdsByHome((current) => ({ ...current, backend: boardIds }));
+  }, []);
+
+  if (playerServices === null) {
+    return backendHome === null ? (
+      <BackendNeededCard projectId={projectId} />
+    ) : (
+      <BoardsPanel home={backendHome} otherHomeBoardIds={[]} isHomeMarked={false} onBoardIds={noteBackendBoardIds} />
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-6">
+      <section className="flex flex-col gap-3" aria-label={SIMPLE_BOARDS_HEADING}>
+        <h4 className={HOME_HEADING}>{SIMPLE_BOARDS_HEADING}</h4>
+        {playerServices.isConfigured && playerServices.access === 'offline' && (
+          <p className="text-sm text-amber-700 dark:text-amber-300">Paused — your plan has ended.</p>
+        )}
+        {syncNotices.length > 0 && (
+          <div className={classNames(PANEL_CARD, 'flex flex-col gap-1')} role="status">
+            <p className={PANEL_HEADING}>defaultLeaderboards in game-backend.json</p>
+            {syncNotices.map((notice) => (
+              <p key={`${notice.boardId ?? 'list'}-${notice.outcome}`} className={PANEL_TEXT}>
+                {notice.message}
+              </p>
+            ))}
+          </div>
+        )}
+        {codewrxHome === null ? (
+          <div className={PANEL_CARD}>
+            <p className={PANEL_TEXT}>{SIMPLE_BOARDS_NOT_SET_UP_TEXT}</p>
+          </div>
+        ) : (
+          <BoardsPanel
+            home={codewrxHome}
+            otherHomeBoardIds={boardIdsByHome.backend}
+            isHomeMarked={true}
+            onBoardIds={noteCodewrxBoardIds}
+            listedBoardIds={listedBoardIds}
+            onBoardChanged={writeSimpleBoardToFile}
+          />
+        )}
+      </section>
+
+      {backendHome === null ? (
+        <p className={PANEL_TEXT}>{CUSTOM_BOARDS_NEED_BACKEND_TEXT}</p>
+      ) : (
+        <section className="flex flex-col gap-3" aria-label={CUSTOM_BOARDS_HEADING}>
+          <h4 className={HOME_HEADING}>{CUSTOM_BOARDS_HEADING}</h4>
+          <BoardsPanel
+            home={backendHome}
+            otherHomeBoardIds={boardIdsByHome.codewrx}
+            isHomeMarked={true}
+            onBoardIds={noteBackendBoardIds}
+          />
+        </section>
       )}
     </div>
   );

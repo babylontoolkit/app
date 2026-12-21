@@ -12,6 +12,9 @@
  * It also checks the pass a game server sends with a confirmed score (`verifyGameServerPass`, codewrx-api-key
  * D14): the same codewrx signature, for the account that owns this backend.
  *
+ * And it reads the statement CODEWRX signs when a player signed in there (`readSignInStatement`,
+ * codewrx-player-services D21): the same signature again, for this backend's own project.
+ *
  * 🔴 The backend key and every pass are secrets: never logged, never answered.
  */
 import { decodeBase64, encodeBase64Url, HTTP_STATUS } from './answers';
@@ -41,6 +44,12 @@ const REFUSAL_CODE_PATTERN = /^[a-z_]{1,64}$/;
 
 /** The service a game server's pass is issued for (`POST /api/codewrx/key-check`, codewrx-api-key D14). */
 const GAME_SERVER_SERVICE = 'game_server';
+
+/** The service a CODEWRX sign-in statement is issued for (codewrx-player-services D21). */
+const PLAYER_SIGN_IN_SERVICE = 'player_sign_in';
+
+/** The longest validity a sign-in statement may claim: 5 minutes, in seconds. CODEWRX signs them for 120. */
+const MAXIMUM_STATEMENT_VALID_SECONDS = 300;
 
 /** The domain every hosted Supabase project lives under: `<ref>.supabase.co`. */
 const HOSTED_SUPABASE_DOMAIN = '.supabase.co';
@@ -73,6 +82,27 @@ interface PassClaims {
   state: PassState;
   validForSeconds: number;
   noticeEndsAt: string | null;
+}
+
+/** What a CODEWRX sign-in statement says, once its signature and claims are checked. */
+export interface SignInStatement {
+  /** The game the player signed in to. */
+  gameId: string;
+
+  /** The player's Discord id, as CODEWRX read it from Discord. */
+  discordId: string;
+
+  /** Their Discord username. */
+  username: string;
+
+  /** The name Discord shows for them. */
+  displayName: string;
+
+  /** Their avatar address, or `null` when they have none. */
+  avatarUrl: string | null;
+
+  /** The statement's own id: a statement signs a player in once. */
+  nonce: string;
 }
 
 /** What codewrx answered. */
@@ -285,6 +315,83 @@ export async function verifyGameServerPass(
   const projectRefs = Array.isArray(payload.projectRefs) ? payload.projectRefs : [];
 
   return projectRef !== null && projectRefs.includes(projectRef);
+}
+
+/**
+ * Checks the statement CODEWRX signs when a player signed in there (codewrx-player-services D21), in this
+ * order: signed by codewrx, for the `player_sign_in` service, `issuedAt + validForSeconds` not past, and
+ * `projectRef` this backend's own. Whether its nonce was used before is the caller's check.
+ *
+ * @param environment - The function's settings.
+ * @param statement - The statement: `base64url(JSON) + '.' + base64url(signature)`. A secret: never logged.
+ * @param now - The time to check against, in epoch milliseconds.
+ * @returns The statement, or `null` when any check fails.
+ */
+export async function readSignInStatement(
+  environment: FunctionEnvironment,
+  statement: string,
+  now: number,
+): Promise<SignInStatement | null> {
+  const payload = await readSignedPass(environment.passPublicKey, statement);
+
+  if (payload?.service !== PLAYER_SIGN_IN_SERVICE) {
+    return null;
+  }
+
+  const validForSeconds = statementValidSecondsOf(payload.validForSeconds);
+
+  if (validForSeconds === null || !isUnexpired(payload.issuedAt, validForSeconds, now)) {
+    return null;
+  }
+
+  const projectRef = hostedProjectRefOf(environment.supabaseUrl);
+
+  return projectRef !== null && payload.projectRef === projectRef ? signInStatementOf(payload) : null;
+}
+
+/**
+ * How long a sign-in statement says it lasts.
+ *
+ * @param validForSeconds - The statement's `validForSeconds` claim.
+ * @returns The seconds, or `null` unless it is a whole number from 1 to `MAXIMUM_STATEMENT_VALID_SECONDS`.
+ */
+function statementValidSecondsOf(validForSeconds: unknown): number | null {
+  const isValidity =
+    typeof validForSeconds === 'number' &&
+    Number.isInteger(validForSeconds) &&
+    validForSeconds > 0 &&
+    validForSeconds <= MAXIMUM_STATEMENT_VALID_SECONDS;
+
+  return isValidity ? validForSeconds : null;
+}
+
+/**
+ * Reads who a signed statement signs in.
+ *
+ * @param payload - The statement's claims.
+ * @returns The statement, or `null` when `nonce`, `gameId` or `discordId` is not a non-empty string, `username`
+ * or `displayName` is not a string, or `avatarUrl` is neither a string nor `null`.
+ */
+function signInStatementOf(payload: Record<string, unknown>): SignInStatement | null {
+  const { gameId, discordId, username, displayName, avatarUrl, nonce } = payload;
+  const isNamed = isNonEmptyString(gameId) && isNonEmptyString(discordId) && isNonEmptyString(nonce);
+  const isAvatar = avatarUrl === null || typeof avatarUrl === 'string';
+
+  if (!isNamed || typeof username !== 'string' || typeof displayName !== 'string' || !isAvatar) {
+    return null;
+  }
+
+  return { gameId, discordId, username, displayName, avatarUrl, nonce };
+}
+
+/**
+ * Whether a claim is a string with something in it.
+ *
+ * @param value - The claim.
+ * @returns `true` for a non-empty string.
+ */
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
 }
 
 /**

@@ -197,12 +197,12 @@ export function GameBackendPanel({ projectId }: GameBackendPanelProps) {
         <header className="flex items-center justify-between gap-3 border-b border-bolt-elements-borderColor px-4 py-3">
           <h2 id={titleId} className="flex items-center gap-2 text-lg font-semibold text-bolt-elements-textPrimary">
             <span className="i-ph:cloud" aria-hidden="true" />
-            Game Backend
+            Game Services
           </h2>
           <button
             type="button"
             onClick={closeBackendPanel}
-            aria-label="Close the Game Backend panel"
+            aria-label="Close the Game Services panel"
             className="flex h-8 w-8 items-center justify-center rounded-md text-bolt-elements-textSecondary hover:bg-bolt-elements-background-depth-3 hover:text-bolt-elements-textPrimary"
           >
             <span className="i-ph:x text-lg" aria-hidden="true" />
@@ -233,7 +233,7 @@ export function GameBackendPanel({ projectId }: GameBackendPanelProps) {
 
         <div className="flex min-h-0 flex-1">
           <nav
-            aria-label="Game Backend sections"
+            aria-label="Game Services sections"
             className="hidden w-56 shrink-0 border-r border-bolt-elements-borderColor p-2 md:block"
           >
             <ul className="flex flex-col gap-0.5">

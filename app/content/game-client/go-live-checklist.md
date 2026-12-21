@@ -29,6 +29,11 @@ keys, the products and the payment address itself, and warns about a free Supaba
       and `popupBlocked` if it uses `popup` mode.
 - [ ] Nothing the player bought is kept in `localStorage` or in a save: ownership always comes from `owned()`.
 
+## Your sign-in
+
+- [ ] Your own domain is in **Game Services ▸ Sign-in**. A game published on `codewrx.games` is on the list by itself; a
+      game on any other address signs players in only after you add that address there.
+
 ## Your Game Backend
 
 - [ ] The Supabase project is on a paid plan, or you accept that a free project pauses after a week without use and

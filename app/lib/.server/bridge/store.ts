@@ -65,7 +65,7 @@ export interface BridgeJobRow {
   userId: string;
   projectId: string;
   deviceId: string;
-  operation: string; // human label, e.g. "unity_command bt_export_level"
+  operation: string; // human label, e.g. "unity_command bt export_level"
   tier: BridgeTier;
   status: BridgeJobStatus;
   started: boolean;

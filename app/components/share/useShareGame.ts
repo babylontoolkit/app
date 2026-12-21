@@ -28,6 +28,8 @@ import { ActionRunner } from '~/lib/runtime/action-runner';
 import { SHARE_BUILD_COMMAND } from '~/lib/runtime/build-command';
 import { streamingState } from '~/lib/stores/streaming';
 import { decidePublishReadiness } from '~/lib/chat/publish-readiness';
+import { syncListedSimpleBoards } from '~/lib/game-backend/simple-board-sync';
+import { gameServicesEnabledInFiles } from '~/lib/game-backend/player-services-stamp';
 import { describeBuildFailure } from '~/lib/share/build-failure';
 import {
   checkRepository,
@@ -286,6 +288,15 @@ async function describeLinkProblem(projectId: string, shareId: string): Promise<
  */
 async function buildAndPublish(options: PublishOptions): Promise<ShareOutcome> {
   const card = await checkedCard(options);
+
+  /*
+   * The game's listed default leaderboards exist before its first player posts to them. Never blocks the publish, and
+   * sends nothing while the project's game services are off (game-services-gate D3).
+   */
+  if (gameServicesEnabledInFiles(workbenchStore.files.get())) {
+    await syncListedSimpleBoards(options.projectId, { force: true });
+  }
+
   const badgeProblem = await saveRemixSetting(repositoryAfterShare(card, options.game));
   const dist = await readDist(await buildProject());
 

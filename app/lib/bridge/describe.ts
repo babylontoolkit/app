@@ -1,6 +1,6 @@
 /**
  * The exact operation a Unity Bridge consent prompt shows (plan T25 step 4: "the Consent dialog shows the exact
- * command"). The tool label (`unity_cli projects clean`, `unity_command delete_gameobject`) names the TOOL, not
+ * command"). The tool label (`unity_cli projects clean`, `unity_command gameobject delete`) names the TOOL, not
  * what will run — a person asked "allow this?" must see the command line itself, including its parameters.
  *
  * Pure and client-safe. Long renderings are cut at {@link MAX_OPERATION_TEXT} characters with an ellipsis, except the
@@ -9,6 +9,7 @@
  */
 import { ENGINE_LABELS, type CompanionEngine } from './companions';
 import { type BridgeOperation, type BridgeUnrealOpenEditor, type UnrealEditorOperation } from './protocol';
+import { normalizeUnityCommand } from './unity-command-names';
 
 /** A consent prompt is read, not scrolled: cap the rendering (the full op still runs as sent). */
 export const MAX_OPERATION_TEXT = 200;
@@ -18,6 +19,9 @@ export const MAX_OPERATION_TEXT = 200;
  * reads the rest of it: that a level's current actors are lost, or which folder a project is created in.
  */
 const MAX_NAME_TEXT = 120;
+
+/** The Unity CLI stops reading its own options here: everything after it is the command's parameters. */
+const COMMAND_PARAMS_SEPARATOR = '--';
 
 function cap(text: string): string {
   return text.length > MAX_OPERATION_TEXT ? text.slice(0, MAX_OPERATION_TEXT - 1) + '…' : text;
@@ -113,13 +117,8 @@ export function describeOperation(op: BridgeOperation, openEditors?: BridgeUnrea
       return `${op.action} the Unreal web export server`;
     case 'unity.cli':
       return cap(['unity', ...op.args.map(token)].join(' '));
-    case 'unity.command': {
-      const params = Object.entries(op.params ?? {})
-        .filter(([, value]) => value !== undefined)
-        .map(([key, value]) => `--${key} ${token(value)}`);
-
-      return cap(['unity command', op.name, ...params].join(' '));
-    }
+    case 'unity.command':
+      return describeUnityCommand(op);
     case 'unity.script':
       return cap(`C# script ${op.entry}\n${firstLine(op.source)}`);
     case 'blender.script':
@@ -145,6 +144,26 @@ export function describeOperation(op: BridgeOperation, openEditors?: BridgeUnrea
     default:
       return '';
   }
+}
+
+/**
+ * The command line a `unity.command` runs, as Unity CLI 1.3.0 and 1.4.0 are given it: the normalised 1.x name (grouped, intact),
+ * the project, then `--` and every parameter, which the CLI passes to the command instead of reading as its own
+ * options. When the model sent a 0.x name, ` (sent as <name>)` follows, and is never cut.
+ * @param op - The `unity.command` operation.
+ * @returns For example `unity command gameobject delete --project-path Kart -- --target Crate (sent as delete_gameobject)`.
+ */
+function describeUnityCommand(op: Extract<BridgeOperation, { kind: 'unity.command' }>): string {
+  const command = normalizeUnityCommand(op.name, op.params);
+  const projectOption = op.target ? ['--project-path', token(op.target.project)] : [];
+  const params = Object.entries(command.params)
+    .filter(([, value]) => value !== undefined)
+    .map(([key, value]) => `--${key} ${token(value)}`);
+  const commandParams = params.length > 0 ? [COMMAND_PARAMS_SEPARATOR, ...params] : [];
+  const commandLine = ['unity command', command.name, ...projectOption, ...commandParams].join(' ');
+  const legacySuffix = command.legacyName === undefined ? '' : ` (sent as ${command.legacyName})`;
+
+  return shorten(commandLine, MAX_OPERATION_TEXT - legacySuffix.length) + legacySuffix;
 }
 
 /**

@@ -190,6 +190,22 @@ interface Env {
   SUPABASE_OAUTH_CLIENT_SECRET: string;
 
   /*
+   * CODEWRX Player Services (codewrx-player-services T1). All five are optional at run time: a missing one of
+   * the first four means "not configured". They are still declared `NAME: string` like every other name here,
+   * because `bindings.sh` forwards only lines of that exact shape (`NAME?:` would never reach production).
+   */
+  /** `https://<ref>.supabase.co` of the CODEWRX-owned store project. */
+  PLAYER_SERVICES_SUPABASE_URL: string;
+  /** A secret API key of that project (acts as service_role). */
+  PLAYER_SERVICES_SUPABASE_SECRET_KEY: string;
+  /** The CODEWRX Discord application's client id. */
+  PLAYER_SERVICES_DISCORD_CLIENT_ID: string;
+  /** Its client secret. */
+  PLAYER_SERVICES_DISCORD_CLIENT_SECRET: string;
+  /** Optional; default https://discord.com (a stand-in in tests and the harness). */
+  PLAYER_SERVICES_DISCORD_URL: string;
+
+  /*
    * Read by the app but missing from this file until 2026-10-03 — so in production each one was
    * silently ignored and its code default applied (found while shipping the billing sweep).
    * `env-delivery.spec.ts` now fails any `env(context, 'NAME')` read that is not named here.

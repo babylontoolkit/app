@@ -6,7 +6,7 @@ reload. It uses [`shop(client)`](/docs/game-client/shop).
 
 ## 1. Set up the shop in the App Builder
 
-1. Open the project, choose **Backend** in the ⋯ project menu and set up the Game Backend if it is not set up yet.
+1. Open the project, choose **Game Services** in the ⋯ project menu and set up the Game Backend if it is not set up yet.
 2. In **Shop**, follow the Xsolla checklist: your own Xsolla account, a project, an API key, and the payment address
    the panel shows. The shop starts in test mode.
 3. In **Products**, add what the game sells — for example an item `gold-kart` for 1.99 USD and a bundle

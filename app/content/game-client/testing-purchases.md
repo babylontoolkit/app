@@ -15,7 +15,7 @@ product with Xsolla's test cards, watch it arrive in the game and refund it, wit
 
 ## Before the first test
 
-1. Open the project, choose **Backend** in the ⋯ project menu, open **Shop**, and follow its Xsolla checklist: open an Xsolla account, create
+1. Open the project, choose **Game Services** in the ⋯ project menu, open **Shop**, and follow its Xsolla checklist: open an Xsolla account, create
    a project, create an API key and paste it with the project ID, put the payment address the panel shows into
    Xsolla, and paste Xsolla's secret for it back into the panel. Each step ticks itself once it works.
 2. Add a product in **Products** — for example an item `gold-kart` for 1.99 USD. The panel creates it in Xsolla too.

@@ -17,7 +17,7 @@ A slot is:
 | `revision` | Goes up by one with every write. Keep it: the next write passes it back. |
 | `updatedAt` | When the slot was last written (ISO 8601). |
 
-Each game has two limits, set in the App Builder's **Backend** panel: at most `max_save_slots` slots per player
+Each game has two limits, set in the App Builder's **Game Services** panel: at most `max_save_slots` slots per player
 (10 by default) and at most `max_save_bytes` per slot as JSON (256 KB by default).
 
 ## Revisions and conflicts

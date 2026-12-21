@@ -24,14 +24,19 @@ export const BRIDGE_MAX_CAPTURE_PX = 1024;
 export const BRIDGE_TOOLKIT_MIN_VERSION = '9.25.1';
 
 /**
+ * 6 = Unity Pipeline 1.1.0: Unity commands travel under their 1.x grouped names (`gameobject delete`), and the helper
+ * normalises a 0.x flat name (`delete_gameobject`) to one before it classifies or runs it.
  * 5 = companion-project-locations: every job that works inside a project names it (`target`), so no job depends on
  * what was opened before it, and the hello reports the dev server, the editor and the export server on the project
  * each belongs to. The helper and the App Builder move to a new version together.
  */
-export const BRIDGE_PROTOCOL_VERSION = 5;
+export const BRIDGE_PROTOCOL_VERSION = 6;
 
-/** The oldest helper protocol the server still accepts: an older helper runs jobs in a project the job never named. */
-export const BRIDGE_MIN_PROTOCOL_VERSION = 5;
+/**
+ * The oldest helper protocol the server still accepts: an older helper speaks only the 0.x Unity command names, which
+ * Unity Pipeline 1.1.0 no longer runs, and classifies the 1.x names it is sent by the wrong tables.
+ */
+export const BRIDGE_MIN_PROTOCOL_VERSION = 6;
 
 /**
  * What a helper whose protocol the server does not accept is told, and what the AI tells its user. Not `codewrx update`:

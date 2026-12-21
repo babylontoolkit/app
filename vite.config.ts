@@ -22,6 +22,7 @@ export default defineConfig((config) => {
       target: 'esnext',
     },
     server: {
+      port: 7773, // Default Vite port, can be changed as needed
       /*
        * Let the share domain's subdomains reach the dev server (SPEC §4.8).
        *

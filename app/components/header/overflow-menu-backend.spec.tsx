@@ -9,7 +9,9 @@
  * nothing — so this pins that the row is gone and that nothing still listens for the old event.
  *
  * Since 2026-12-15 the menu has a **Backend** row again, of a different kind: it opens the OPEN project's Game
- * Backend panel (it was a toolbar button until the top bar got crowded), so it is pinned to do exactly that.
+ * Backend panel (it was a toolbar button until the top bar got crowded), so it is pinned to do exactly that. The
+ * workbench's file map is empty here, so the project's gate reads as on (game-services-gate D1); the row while the
+ * gate is off is pinned in `.agents/specs/game-services-gate/tests/panel-gate.spec.tsx`.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
@@ -22,7 +24,7 @@ vi.mock('~/components/chat/NewChatButton.client', () => ({ useStartNewChat: () =
 vi.mock('~/components/chat/RemixProjectButton.client', () => ({
   useRemixProject: () => ({ remix: vi.fn(), busy: false }),
 }));
-vi.mock('~/lib/stores/workbench', () => ({ workbenchStore: { downloadZip: vi.fn() } }));
+vi.mock('~/lib/stores/workbench', () => ({ workbenchStore: { downloadZip: vi.fn(), files: atom({}) } }));
 
 import { projectId as projectIdStore } from '~/lib/persistence';
 import { BACKEND_RETURN_FOCUS_ATTRIBUTE, backendPanelStore } from '~/lib/stores/game-backend-panel';
@@ -46,13 +48,13 @@ function openMenu(): void {
   fireEvent.keyDown(screen.getByRole('button', { name: 'Menu' }), { key: 'Enter' });
 }
 
-describe("the ⋯ menu's Backend row", () => {
-  it("opens the open project's Game Backend panel at its overview", () => {
+describe("the ⋯ menu's Game Services row", () => {
+  it("opens the open project's Game Services panel at its overview", () => {
     openMenu();
 
     expect(backendPanelStore.get()).toBeNull();
 
-    fireEvent.click(screen.getByRole('menuitem', { name: /^Backend$/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Game Services$/ }));
 
     expect(backendPanelStore.get()).toEqual({ projectId: 'proj_1', section: 'overview' });
   });
@@ -62,8 +64,8 @@ describe("the ⋯ menu's Backend row", () => {
 
     const rows = screen.getAllByRole('menuitem').map((row) => row.textContent?.trim());
 
-    expect(rows.indexOf('Backend')).toBe(rows.indexOf('New chat') + 1);
-    expect(rows.indexOf('Export as ZIP')).toBe(rows.indexOf('Backend') + 1);
+    expect(rows.indexOf('Game Services')).toBe(rows.indexOf('New chat') + 1);
+    expect(rows.indexOf('Export as ZIP')).toBe(rows.indexOf('Game Services') + 1);
   });
 
   it('the menu button is where the focus goes back to when the panel closes', () => {

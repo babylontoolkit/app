@@ -84,7 +84,39 @@ Stripe works without Xsolla. **Ask Xsolla first whether they accept a shop that 
 
 If you ever change a price, it must change in our price list and at Xsolla together. A payment with another price is not credited and waits for you in Admin.
 
-## 5. Try it
+## 5. CODEWRX Player Services: sign-in and simple leaderboards for games
+
+Player Services sign players in to every game made here, with one Discord application that belongs to us, and keep a simple leaderboard for every game. Developers set up nothing for it. Until this part is done, a project's **Backend** panel says `Not set up on this server` for both services; everything else works.
+
+1. **The Discord application.** At discord.com/developers, create a **team** for the company, so the application does not belong to one person's account. In that team, create an application named for the product, because players see this name when they sign in. Under **OAuth2**, add the redirect `https://<site>/players/sign-in/callback` (for the live site: `https://codewrx.ai/players/sign-in/callback`). Copy the **Client ID** and the **Client Secret**. The application needs no bot and no other setting: we ask Discord only who the player is (the `identify` scope), never for an email address.
+2. **The store.** At supabase.com, in the company organisation, create a new project only for Player Services. It must be separate from the project of part 2, and from the test site's store. Under **Project Settings → API keys**, create a **secret** key. The store holds what we keep about players: Discord ID, username, display name, avatar, which games they agreed to sign in to, and their simple-leaderboard scores.
+3. **Install it.** In a terminal, in the `AgentWorkspace` folder, run these two lines. The access token is a personal access token of the Supabase account that owns the store (supabase.com → **Account → Access Tokens**); the address is the store's `https://<reference>.supabase.co`.
+   ```
+   SUPABASE_ACCESS_TOKEN=… PLAYER_SERVICES_SUPABASE_URL=… node scripts/player-services-store.mjs setup
+   SUPABASE_ACCESS_TOKEN=… PLAYER_SERVICES_SUPABASE_URL=… node scripts/player-services-store.mjs check
+   ```
+   `setup` prints one `ran …` line per file and ends with `Player-services store ready`. `check` prints the installed version and `acting as a player: ok`. If `check` prints anything else in place of that last line, stop and do not go live: the store cannot post scores. Run `setup` again when a new version of the server changes the kit's SQL or the Player Services file; it is safe to repeat.
+4. **The settings.** Put the four values in the server settings (SSM, DEPLOY.md section 1.4), and in `.env.local` for your own computer:
+
+   | Name | Value |
+   |---|---|
+   | `PLAYER_SERVICES_SUPABASE_URL` | The store's address, `https://<reference>.supabase.co` |
+   | `PLAYER_SERVICES_SUPABASE_SECRET_KEY` | The secret key from step 2. It opens the whole store: server only |
+   | `PLAYER_SERVICES_DISCORD_CLIENT_ID` | The Client ID from step 1 |
+   | `PLAYER_SERVICES_DISCORD_CLIENT_SECRET` | The Client Secret from step 1 |
+
+   All four or none: with any one missing, Player Services show as not set up. A fifth name, `PLAYER_SERVICES_DISCORD_URL`, is only for tests. Leave it unset.
+5. **Check.** Restart the server, create a new project and open its **Backend** panel. Under **CODEWRX Player Services**, the Overview shows both rows, `Sign-in with Discord` and `Simple leaderboard`, as `Ready`. To try a sign-in, open a game that has a sign-in button in the preview and sign in with a Discord account: the first time, a CODEWRX page asks whether to share your Discord name with that game.
+6. **Removing a player on request.** When a player writes to ask that we remove what we hold about them, run this with their Discord ID (digits only). It needs `PLAYER_SERVICES_SUPABASE_URL` and `PLAYER_SERVICES_SUPABASE_SECRET_KEY`:
+   ```
+   node --env-file=.env.local scripts/player-services-store.mjs delete-player <Discord id>
+   ```
+   It removes their agreements, sign-ins, scores and hidden marks for every game, then their account in the store, and prints what it removed. It does not touch a developer's own Game Backend: for a game that has one, the player asks in that game or its developer.
+7. **Before going live, read Discord's developer terms.** Confirm that one application may sign players in to games made by other developers, as ours does. If Discord says no, do not set the four values on the live site: games then keep working without sign-in, and a developer with a Game Backend can use their own Discord application, under the advanced heading of the Backend panel's **Sign-in** section.
+
+A developer's plan decides whether Player Services stay on for their games, exactly as for a Game Backend: after a plan ends there are 14 days of notice, then sign-in and simple leaderboards stop for that developer's games until they renew. A developer who never had a plan gets the same 14 days from the first time a player signs in to one of their games.
+
+## 6. Try it
 
 Do this on the test site, because the companies must be able to reach it. Use a test card from the company's own testing page (Stripe: `4242 4242 4242 4242`, any future date, any three digits).
 
@@ -105,13 +137,13 @@ Do this on the test site, because the companies must be able to reach it. Use a 
 
 **Look at this page after every change of keys.** When some keys of a company are missing, its messages raise an alert. When *all* of them are missing on a live server, its messages are only logged and refused; the company sends them again later, but nobody is alerted.
 
-## 6. Prices and how long credits last
+## 7. Prices and how long credits last
 
 - Packs cost 20% more per credit than a plan, so for someone who needs more each month the next plan is the better deal.
 - Credits expire, so unused ones do not pile up: plan credits after 90 days, packs after 365. If the billing country is Canada or Taiwan, paid credits do not expire; in Japan they last at most 180 days. If we do not learn the country, they do not expire.
 - The settings are `MAX_CREDIT_AGE_DAYS`, `MAX_PACK_CREDIT_AGE_DAYS`, `CREDIT_AGE_COUNTRY_LIMITS` and `CREDIT_EXPIRY_WARNING_DAYS`; `.env.example` explains each. A longer age, or `0` for never, also helps the credits people already hold. A shorter one counts only for credits added afterwards. A value the server cannot read stops the whole site, with the reason in its log.
 
-## 7. Decide before going live
+## 8. Decide before going live
 
 1. **Tax, with an accountant.** Xsolla sells in its own name and says it handles sales tax and VAT. With Stripe that is our job unless we arrange something.
 2. **Refunds and expiry, with a lawyer.** Our Terms promise a refund within 14 days for credits that were not used. The Terms page says "Draft" until it is approved.

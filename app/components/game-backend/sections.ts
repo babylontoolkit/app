@@ -24,7 +24,7 @@ export const BACKEND_SECTIONS: readonly BackendSection[] = [
   { id: 'players', label: 'Players', icon: 'i-ph:user-list' },
   { id: 'leaderboards', label: 'Leaderboards', icon: 'i-ph:ranking' },
   { id: 'shop', label: 'Shop', icon: 'i-ph:storefront' },
-  { id: 'game-server', label: 'Game server', icon: 'i-ph:hard-drives' },
+  { id: 'game-server', label: 'Multiplayer', icon: 'i-ph:hard-drives' },
   { id: 'use-in-game', label: 'Use it in your game', icon: 'i-ph:code' },
 ];
 

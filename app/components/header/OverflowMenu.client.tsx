@@ -19,7 +19,7 @@
  * scanning the menu can skip two-thirds of it:
  *
  *   1. **Session** — what am I doing with this conversation? (`New chat`)
- *   2. **This game's services** — what runs for this game online? (`Backend`, the project's Game Backend panel)
+ *   2. **This game's services** — what runs for this game online? (`Game Services`, the project's Game Services panel)
  *   3. **Take it with you** — how do I get a copy of my game out of this session? (`Export as ZIP`,
  *      `Remix project` — a ZIP on disk, or a new owned clone).
  *   4. **Help & diagnostics** — something is wrong, or I want to tell you about it.
@@ -41,7 +41,7 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { toast } from 'react-toastify';
 import { useStore } from '@nanostores/react';
-import { useRef } from 'react';
+import { useId, useRef } from 'react';
 import { workbenchStore } from '~/lib/stores/workbench';
 import { projectId as projectIdStore } from '~/lib/persistence';
 import { useStartNewChat } from '~/components/chat/NewChatButton.client';
@@ -51,9 +51,13 @@ import { brand } from '~/config/brand';
 import { TOOLBAR_ICON_BUTTON_FILLED, TOOLBAR_MENU_CONTENT, TOOLBAR_MENU_ITEM } from './toolbar-button';
 import { localProjectState, reloadFromDisk } from '~/lib/local-project';
 import { BACKEND_RETURN_FOCUS_ATTRIBUTE, openBackendPanel } from '~/lib/stores/game-backend-panel';
+import { GAME_SERVICES_OFF_HINT, gameServicesGateStore } from '~/components/game-backend/BackendPanelHost';
 
 /** One definition, so the group boundaries stay identical as groups are added. */
 const SEPARATOR = 'h-px bg-bolt-elements-borderColor my-1';
+
+/** What the Game Services row says on hover while the project's game services are on. */
+const GAME_SERVICES_ROW_TITLE = "Set up this game's online services";
 
 export function OverflowMenu() {
   const activeProjectId = useStore(projectIdStore);
@@ -61,6 +65,13 @@ export function OverflowMenu() {
   const { remix: remixProject, busy: remixing } = useRemixProject();
   const diskState = useStore(localProjectState);
   const onDisk = diskState.kind === 'connected' && diskState.project !== undefined;
+
+  /*
+   * The gate, `"enabled"` in the project's game-backend.json (game-services-gate D3): a computed store over the file
+   * map, so the menu draws itself again only when the answer changes, never for each file written.
+   */
+  const areGameServicesOff = useStore(gameServicesGateStore) === 'off';
+  const gameServicesHintId = useId();
 
   /*
    * Set when Backend is chosen, so the menu does not take the focus back to its button as it closes: the panel
@@ -135,21 +146,34 @@ export function OverflowMenu() {
           {/*
            * ── 2. This game's services ──────────────────────────────────────────────
            *
-           * Backend opens the open project's Game Backend panel (supabase-game-backend, §4.15). It was a toolbar
+           * Game Services opens the open project's Game Services panel (§4.15; named "Backend" until 2026-12-20, owner). It was a toolbar
            * button beside Media until the top bar got crowded (owner, 2026-12-15); the panel itself is hosted by
-           * `BackendPanelHost` in the header, so links into a section still open it.
+           * `BackendPanelHost` in the header, so links into a section still open it. While the project's gate is off
+           * (`"enabled": false` in src/config/game-backend.json, game-services-gate D3) the row is disabled and says
+           * where the gate is set: an honest pointer, not a dead end.
            */}
           <DropdownMenu.Group>
             <DropdownMenu.Item
-              className={TOOLBAR_MENU_ITEM}
-              title="Set up this game's online services"
+              className={classNames(TOOLBAR_MENU_ITEM, areGameServicesOff && 'cursor-not-allowed opacity-60')}
+              title={areGameServicesOff ? GAME_SERVICES_OFF_HINT : GAME_SERVICES_ROW_TITLE}
+              disabled={areGameServicesOff}
+              aria-describedby={areGameServicesOff ? gameServicesHintId : undefined}
               onSelect={() => {
                 openingBackend.current = true;
                 openBackendPanel(activeProjectId);
               }}
             >
               <div className="i-ph:cloud" />
-              <span>Backend</span>
+              {areGameServicesOff ? (
+                <span className="flex flex-col">
+                  <span>Game Services</span>
+                  <span id={gameServicesHintId} className="text-xs text-bolt-elements-textTertiary">
+                    {GAME_SERVICES_OFF_HINT}
+                  </span>
+                </span>
+              ) : (
+                <span>Game Services</span>
+              )}
             </DropdownMenu.Item>
           </DropdownMenu.Group>
 

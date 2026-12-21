@@ -1,8 +1,9 @@
 # Profile
 
 The profile part reads the signed-in player's profile in this game, keeps a little of the game's own data for the
-player, and lets the player delete their account. It needs the Game Backend's **Profiles** service and a signed-in
-player; a guest is refused `signInRequired`.
+player, and lets the player delete their account. Reading and writing a profile need the Game Backend's **Profiles**
+service and a signed-in player; a guest is refused `signInRequired`. Deleting the account works without a Game Backend
+too.
 
 ```ts
 import { profile } from '@codewrx/discord-game-client/profile';
@@ -50,12 +51,23 @@ Deletes the player's account and everything the game keeps about them, then sign
 (`signedOut` fires). It works even while the developer has paused the game's online services, so a player can always
 leave. Ask the player to confirm first: nothing can be restored.
 
+It works with or without a Game Backend, and removes the player from every layer the game uses:
+
+| Layer | What is removed |
+|---|---|
+| CODEWRX Player Services | The player's agreement to share their Discord name with this game, their sign-ins to it, and their scores on its simple leaderboards. Their next sign-in to the game asks the question again. Other games are not touched. |
+| The Game Backend | The player's account in this game's backend and everything the game keeps there about them. |
+| The game server | Nothing is kept there about a player. |
+
+With a Game Backend, its answer is the call's answer: once the backend's account is gone the call answers `ok`, and
+CODEWRX is asked next. Without one, CODEWRX's answer is the call's answer.
+
 | Answer | When |
 |---|---|
 | `ok` | The account is deleted and the player is signed out. |
 | `refused` `signInRequired` | Nobody is signed in. |
-| `refused` `notConfigured` | The client has no Game Backend settings. |
-| `notSent` | The backend could not be reached in time; the account was not deleted. |
+| `refused` `notConfigured` | The client has neither CODEWRX Player Services nor Game Backend settings. |
+| `notSent` | The backend (or, without one, CODEWRX) could not be reached in time; the account was not deleted. |
 
 ## Reasons
 

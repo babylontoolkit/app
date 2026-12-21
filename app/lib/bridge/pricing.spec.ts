@@ -11,6 +11,39 @@ const blender = (timeoutSeconds: number): BridgeOperation => ({
   timeoutSeconds,
 });
 
+const command = (name: string, params: Record<string, unknown> = {}): BridgeOperation => ({
+  kind: 'unity.command',
+  name,
+  params,
+});
+
+/** Named cases 51–59 (unity-pipeline-1-1-bridge-migration): a title, the operation and whether it is long. */
+const LONG_COMMAND_CASES: Array<[string, BridgeOperation, boolean]> = [
+  ['bt export_level → long', command('bt export_level'), true],
+  ['legacy bt_export_level → long', command('bt_export_level'), true],
+  ['lighting bake → long', command('lighting bake'), true],
+  ['legacy bake_lighting → long', command('bake_lighting'), true],
+  ['script run → long', command('script run'), true],
+  ['test run → long', command('test run'), true],
+  ['editor status → ordinary', command('editor status'), false],
+  [
+    'job batch with an inner bt export_level → long',
+    command('job batch', { operations: [{ command: 'gameobject create' }, { command: 'bt export_level' }] }),
+    true,
+  ],
+  [
+    'job batch of ordinary commands → ordinary',
+    command('job batch', { operations: [{ command: 'gameobject create' }, { command: 'gameobject set_transform' }] }),
+    false,
+  ],
+];
+
+describe('isLongOperation — unity.command (Unity Pipeline 1.1.0 names)', () => {
+  it.each(LONG_COMMAND_CASES)('%s', (_title, op, isLong) => {
+    expect(isLongOperation(op)).toBe(isLong);
+  });
+});
+
 describe('bridge long-operation classification', () => {
   it('list / devserver.status / editor status are not long', () => {
     expect(isLongOperation({ kind: 'unity.list' })).toBe(false);

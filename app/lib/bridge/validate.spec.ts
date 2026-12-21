@@ -34,6 +34,43 @@ function targeted(op: BridgeOperation): BridgeOperation {
 /** Validates an operation that names its project. */
 const validateTargeted = (op: BridgeOperation) => validateOperation(targeted(op));
 
+/** The sentence an invalid command name gets (the shared `messages.invalidName`). */
+const INVALID_NAME =
+  'The command name must be a lower-case Unity command name such as "gameobject set_transform" — call unity_list_commands to see them.';
+
+/** A grouped command name of 65 characters: one over the limit. */
+const NAME_OF_65_CHARACTERS = `editor ${'a'.repeat(58)}`;
+
+/** Named cases 40–50 (unity-pipeline-1-1-bridge-migration): a title, the command name, its params, the result. */
+const COMMAND_NAME_CASES: Array<[string, string, Record<string, unknown>, string | null]> = [
+  ['grouped name editor status → valid', 'editor status', {}, null],
+  ['dotted subgroup editor.playmode start → valid', 'editor.playmode start', {}, null],
+  ['dotted subgroup animation.animator add_state → valid', 'animation.animator add_state', {}, null],
+  ['legacy flat name delete_gameobject → valid', 'delete_gameobject', {}, null],
+  ['two spaces editor  status → invalid name', 'editor  status', {}, INVALID_NAME],
+  ['tab editor\\tstatus → invalid name', 'editor\tstatus', {}, INVALID_NAME],
+  ['upper case Editor status → invalid name', 'Editor status', {}, INVALID_NAME],
+  ['option smuggled editor status --yes → invalid name', 'editor status --yes', {}, INVALID_NAME],
+  ['three words editor save all → invalid name', 'editor save all', {}, INVALID_NAME],
+  ['65 characters → invalid name', NAME_OF_65_CHARACTERS, {}, INVALID_NAME],
+  [
+    'legacy param keys still valid: package_add {identifier} → valid',
+    'package_add',
+    { identifier: 'com.unity.cinemachine' },
+    null,
+  ],
+];
+
+describe('validateOperation — unity.command names (Unity Pipeline 1.1.0)', () => {
+  it.each(COMMAND_NAME_CASES)('%s', (_title, name, params, result) => {
+    expect(validateTargeted({ kind: 'unity.command', name, params })).toBe(result);
+  });
+
+  it('a 64-character grouped name is valid', () => {
+    expect(validateTargeted({ kind: 'unity.command', name: `editor ${'a'.repeat(57)}`, params: {} })).toBeNull();
+  });
+});
+
 describe('validateOperation', () => {
   it("unity.command screenshot {output:'/tmp/a.png'} → a sentence", () => {
     const result = validateTargeted({ kind: 'unity.command', name: 'screenshot', params: { output: '/tmp/a.png' } });

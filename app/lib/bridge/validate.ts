@@ -27,7 +27,9 @@ import {
   type UnrealOperation,
   type UnrealRunScriptOperation,
 } from './protocol';
+import { isUnityCommandName, UNITY_COMMAND_MESSAGES } from './unity-command-names';
 
+/** Parameters that name a file or folder: 1.x `output-path`, and the legacy keys a 0.x command still sends. */
 export const PATH_PARAMS = new Set(['output', 'folder', 'save_path', 'file', 'outputPath', 'output-path']);
 
 /**
@@ -49,7 +51,6 @@ export const RESERVED_PARAM_KEYS = new Set([
 const MAX_SOURCE_CHARS = 200_000;
 const MAX_CLI_ARG_CHARS = 512;
 const MAX_BLENDER_PATHS = 32;
-const COMMAND_NAME = /^[a-z][a-z0-9_]{1,63}$/;
 const PARAM_KEY = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const SCRIPT_ENTRY = /^[A-Za-z_][\w.]*\.[A-Za-z_]\w*$/;
 
@@ -765,8 +766,9 @@ function validateFields(op: BridgeOperation): string | null {
       return validateBlenderOperation(op);
 
     case 'unity.command': {
-      if (typeof op.name !== 'string' || !COMMAND_NAME.test(op.name)) {
-        return 'The command name must be a lower-case Unity command name such as "set_transform" — call unity_list_commands to see them.';
+      // A 1.x grouped name or a 0.x flat name; the tiers and the helper normalise a flat name before it runs.
+      if (!isUnityCommandName(op.name)) {
+        return UNITY_COMMAND_MESSAGES.invalidName;
       }
 
       if (!isPlainObject(op.params)) {

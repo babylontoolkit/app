@@ -14,8 +14,9 @@ What the App Builder installs into a developer's own Supabase project when they 
 | `sql/030_saves.sql` | Cloud saves (`saves`, the four `codewrx.save_*` calls) and the Players section's service functions |
 | `sql/040_leaderboards.sql` | Leaderboards: boards, seasons, scores, hidden players, score keys; the player reads and posts, the score relay's service functions and the Leaderboards section's |
 | `sql/055_shop_admin.sql` | The shop's admin service functions (T24): products as the panel edits them (`admin_save_product` / `admin_delete_product` with `check_only`, `admin_mark_out_of_step`, `admin_set_in_step`), `admin_orders`, `grant_manually` / `revoke_manually` / `resolve_unmatched`, `live_payment_checks`, `set_live_payments` |
+| `sql/070_codewrx_sign_in.sql` | CODEWRX sign-in statements (codewrx-player-services D21): `sign_in_statements` keeps each used nonce for a day, and `use_sign_in_statement(nonce)` answers `true` only the first time |
 | `sql/090_schedule.sql` | The `codewrx-pass` cron job (Supabase only, always the last file) |
-| `functions/codewrx/` | The `codewrx` Edge Function: `index.ts` (the only file that touches `Deno`), `router.ts`, `answers.ts`, `environment.ts`, `postgrest.ts`, `auth-admin.ts`, `pass.ts`, `activity-sign-in.ts`, `account.ts`, `scores.ts`, the shop's `xsolla-*.ts` and `shop.ts`, and its admin routes `admin-products.ts` (products in Xsolla and the database together, D49) and `admin-orders.ts` (keys, orders, grants, real payments) |
+| `functions/codewrx/` | The `codewrx` Edge Function: `index.ts` (the only file that touches `Deno`), `router.ts`, `answers.ts`, `environment.ts`, `postgrest.ts`, `auth-admin.ts`, `pass.ts`, `discord-accounts.ts` (the account of a Discord id, shared by the two sign-ins below), `activity-sign-in.ts`, `codewrx-sign-in.ts`, `account.ts`, `scores.ts`, the shop's `xsolla-*.ts` and `shop.ts`, and its admin routes `admin-products.ts` (products in Xsolla and the database together, D49) and `admin-orders.ts` (keys, orders, grants, real payments) |
 
 ## Rules every kit file keeps
 
@@ -28,7 +29,7 @@ What the App Builder installs into a developer's own Supabase project when they 
 - **Player calls start with `codewrx_private.require_online()`** (or `require_play`), except `delete_my_account`,
   Xsolla messages, admin read/export routes and the pass route (D58).
 - **The player id** (`codewrx_player = 'discord:<id>'`) comes only from `auth.identities` or the `app_metadata` the
-  Activity sign-in writes — never from `user_metadata`.
+  Activity sign-in and the CODEWRX sign-in write — never from `user_metadata`.
 
 ## Who can play (`020_access.sql`)
 
@@ -143,7 +144,8 @@ by `save_xsolla_keys(game_id, keys)` → `{ stored: [names] }`, read only by `xs
 | Route | Caller check | Body | Answer |
 |---|---|---|---|
 | `POST /pass/refresh` | `x-codewrx-admin-key` | none | `{ ok, skipped }`, `{ ok, state, validForSeconds }` or `{ ok: false, reason }` |
-| `POST /activity/sign-in` | the Discord code | `{ code }` | `{ ok: true, tokenHash }` or `code_invalid` / `discord_busy` / `not_set_up` / `backend_offline` |
+| `POST /activity/sign-in` | the Discord code | `{ code }` | `{ ok: true, tokenHash, discordAccessToken }` (the token Discord gave the same code exchange, for the game's Discord SDK `authenticate`) or `code_invalid` / `discord_busy` / `not_set_up` / `backend_offline` |
+| `POST /sign-in/codewrx` (kit 9; an older kit answers 404 `not_found`) | a statement CODEWRX signed with the pass key: `service: 'player_sign_in'`, unexpired (`issuedAt` + `validForSeconds`, at most 300), this project's ref in `projectRef`, the body's game in `gameId`, a `nonce` never used before | `{ statement, gameId }` | `{ ok: true, tokenHash }` (redeemed like the Activity's; the account is the one that Discord id already has here, else a new one; either way its `discord_id` / `username` / `display_name` / `avatar_url` are refreshed in `app_metadata`, and `provider` is never rewritten) or `invalid_request` / `statement_invalid` (400) / `not_found` (404: a game this backend does not have) / `backend_offline` |
 | `POST /account/delete` | player token | none | `{ ok: true }` or `sign_in_required` |
 | `POST /scores/relay` | `x-codewrx-server-pass` (a 3.0 game server's codewrx pass: signed by codewrx, `game_server`, active or notice, unexpired, this project's ref in `projectRefs`; else `invalidServerPass` 401, checked first) or, from an older server, `x-codewrx-score-key` (the game's key, checked by its SHA-256) | `{ gameId, boardId, discordId, score, metadata?, dedupeId, achievedAt }` | `{ ok: true, counted, rank }` or `not_allowed` (401) / `invalid_request` / `not_found` / `score_out_of_range` / `limit_reached` (400s: the server drops them) / `backend_offline` (503: it sends again) |
 | `POST /admin/discord-secret` | `x-codewrx-admin-key` | `{ clientId, clientSecret }` | `{ ok: true }` (the secret is kept in Vault as `codewrx:discord_client_secret`, never returned) |

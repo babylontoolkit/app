@@ -69,6 +69,12 @@ const PUBLIC_BY_DESIGN: Record<string, string> = {
     "A developer's game server or Unity Pro Tools call it. Authenticated by the developer API key (only its SHA-256 is stored), which a session cannot replace; rate limited per key and per address before anything is read.",
   'api.codewrx.pass-key.ts':
     'The PUBLIC half of the pass signing key, so a game server or the Unity Pro Tools can check a pass. Nothing in it can make a pass.',
+  'api.players.services.ts':
+    "A game's page calls it from its own address to learn whether CODEWRX Player Services answer for its game key. No session exists yet; it reads no cookie, answers no player data, and is rate limited per address before anything is read.",
+  'api.players.session.ts':
+    "A game's page calls it for a player: a single-use sign-in code with its proof key, or the player's own per-game token (only its SHA-256 is stored), which a session cannot replace. Rate limited per address before anything is read.",
+  'api.players.leaderboards.ts':
+    "A published game's page calls it for its simple leaderboards. A read needs the game's key; a post needs the player's own per-game token (only its SHA-256 is stored). Rate limited per address before anything is read.",
   'api.monitoring.client-error.ts':
     'Client error capture (§5A) — errors from signed-out pages are the ones worth having.',
   'api.play.$shareId.report.ts': 'Anonymous abuse reporting on a public /play build is the point (§4.8).',

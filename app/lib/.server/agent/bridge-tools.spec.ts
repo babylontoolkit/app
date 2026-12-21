@@ -81,13 +81,53 @@ describe('createBridgeTools', () => {
   });
 
   it('unity_command with a name → the operation with empty params and its label', async () => {
-    expect(await call('unity_command', { name: 'save_all' })).toBe('ran');
+    expect(await call('unity_command', { name: 'editor save_all' })).toBe('ran');
     expect(runBridgeOperation).toHaveBeenCalledTimes(1);
 
     const [op, label, runCtx] = runBridgeOperation.mock.calls[0] as [unknown, string, { toolCallId: string }];
-    expect(op).toEqual({ kind: 'unity.command', name: 'save_all', params: {} });
-    expect(label).toBe('unity_command save_all');
+    expect(op).toEqual({ kind: 'unity.command', name: 'editor save_all', params: {} });
+    expect(label).toBe('unity_command editor save_all');
     expect(runCtx.toolCallId).toBe('call_1');
+  });
+
+  it('a 0.x name the model still sends is passed on as sent: the helper normalises it', async () => {
+    await call('unity_command', { name: 'save_all' });
+
+    expect(runBridgeOperation.mock.calls[0][0]).toEqual({ kind: 'unity.command', name: 'save_all', params: {} });
+  });
+
+  it('the unity_command description shows 1.x names only: editor save_all, never a bare save_all', () => {
+    const description = (tools.unity_command as unknown as { description: string }).description;
+
+    expect(description).toContain('editor save_all');
+    expect(description).toContain('gameobject create');
+    expect(description).toContain('bt export_level');
+    expect(description).not.toMatch(/(?<!editor )\bsave_all\b/);
+    expect(description).not.toMatch(/\bbt_|create_gameobject|set_component_properties/);
+    expect((tools.unity_run_script as unknown as { description: string }).description).toContain('(script run)');
+  });
+
+  it('the descriptions in bridge-tools.ts and agent-managed/tools.ts are identical', async () => {
+    const { MANAGED_BRIDGE_TOOLS } = await import('~/lib/.server/agent-managed/tools');
+    const managed = (name: string) => MANAGED_BRIDGE_TOOLS.find((definition) => definition.name === name)!;
+
+    for (const name of ['unity_command', 'unity_run_script', 'unity_list_commands', 'unity_cli']) {
+      const legacy = (tools[name] as unknown as { description: string }).description;
+
+      expect(managed(name).description.startsWith(legacy)).toBe(true);
+    }
+
+    const managedProperties = managed('unity_command').input_schema.properties as Record<
+      string,
+      { description: string }
+    >;
+    const legacyParameters = (
+      tools.unity_command as unknown as { parameters: { shape: Record<string, { description?: string }> } }
+    ).parameters;
+    const legacyNameArgument = legacyParameters.shape.name.description;
+
+    expect(managedProperties.name.description).toBe(legacyNameArgument);
+    expect(legacyNameArgument).toContain('"gameobject set_transform"');
   });
 
   it('tool descriptions steer the model: create does the full Toolkit setup, narrow lists carry parameters, scripts are the last resort (T24-1..3)', () => {
@@ -169,14 +209,14 @@ describe('createBridgeTools', () => {
   });
 
   it('unity_command params as a JSON string is parsed; a non-object is a sentence', async () => {
-    await call('unity_command', { name: 'set_transform', params: '{"path":"Player"}' });
+    await call('unity_command', { name: 'gameobject set_transform', params: '{"path":"Player"}' });
     expect(runBridgeOperation.mock.calls[0][0]).toEqual({
       kind: 'unity.command',
-      name: 'set_transform',
+      name: 'gameobject set_transform',
       params: { path: 'Player' },
     });
 
-    expect(await call('unity_command', { name: 'set_transform', params: '[1,2]' })).toMatch(
+    expect(await call('unity_command', { name: 'gameobject set_transform', params: '[1,2]' })).toMatch(
       /params must be a JSON object/,
     );
     expect(runBridgeOperation).toHaveBeenCalledTimes(1);

@@ -6,7 +6,7 @@ group of friends. This recipe sets the game up in the App Builder, then gates th
 
 ## 1. Set it up in the App Builder
 
-1. Open the project, choose **Backend** in the ⋯ project menu and set up Discord sign-in in **Sign-in**. Until it is Ready, **Discord
+1. Open the project, choose **Game Services** in the ⋯ project menu and set up Discord sign-in in **Sign-in**. Until it is Ready, **Discord
    Player** and **Discord Invite Only** cannot be picked.
 2. In **Who can play**, add the Discord usernames of the people who may play, each with a note (*Playtester*,
    *Artist*). There are no exceptions: you need an entry too — type your own Discord username and press **Add me**.

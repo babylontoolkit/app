@@ -2,7 +2,7 @@
 
 The shop part lists the game's products, opens Xsolla's Pay Station so the player can buy one, and reads what the
 player owns. It needs the Game Backend's **Shop** service, set up with your own Xsolla account in the App Builder's
-**Backend** panel.
+**Game Services** panel.
 
 ```ts
 import { shop } from '@codewrx/discord-game-client/shop';

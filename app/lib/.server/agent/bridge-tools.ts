@@ -188,6 +188,12 @@ const BLENDER_SERVE_ACTIONS = ['status', 'start', 'stop'] as const;
 /** Where a Blender script's declared paths are resolved — said once, in every place that names them. */
 export const BLENDER_PATHS_RELATIVE_TO = 'relative to the project the script runs in';
 
+/**
+ * The `name` argument of `unity_command`, shared with the managed engine's declaration so the two never differ: a
+ * Unity Pipeline 1.1.0 name, group then verb.
+ */
+export const UNITY_COMMAND_NAME_DESCRIPTION = 'The command name, group then verb, e.g. "gameobject set_transform".';
+
 /** How every project-scoped tool says which project it works in — one sentence, in every such description. */
 const WORKS_IN_PROJECT =
   "Works in the project you name with project, wherever it is on the computer; without project, in this game's companion project.";
@@ -202,9 +208,9 @@ export const BRIDGE_TOOL_DESCRIPTIONS = Object.freeze({
   unity_project:
     "List, open or create a Unity project on the user's computer. Projects can live anywhere: list shows the ones the bridge knows, by name. open takes a name, or the absolute path of a project folder the user gives you — opening by path asks the user first once, then the project is remembered, so open it by name afterwards (no prompt). create takes a name and makes the project in Unity's own default projects folder (no prompt), or in the folder an absolute path names (asks the user first). The answer gives the name to pass as project to the other Unity tools. Create runs the full Babylon Toolkit setup (Unity Pipeline, UnityGLTF and Babylon Toolkit packages, the exporter, npm install and a starter scene Assets/Scenes/Level01.unity) and takes a few minutes — wait on the job. For a Unity Engine game, create makes a plain Unity project without the Babylon Toolkit. Open does not add the Toolkit packages. open accepts <folder>/<name> when two projects share a name.",
   unity_list_commands: `List the Unity Editor commands available in a Unity project (filter with query). ${WORKS_IN_PROJECT} Use before unity_command — never guess a command name. A narrow query (5 matches or fewer) also returns each command's parameters: name, type, required or optional, and description.`,
-  unity_command: `Run one Unity Editor command (unity command <name>) in a Unity project, e.g. create_gameobject, set_component_properties, save_all, bt_export_level. ${WORKS_IN_PROJECT} params are the command's parameters. Paths are relative to the Unity project. Destructive commands ask the user first.`,
+  unity_command: `Run one Unity Editor command (unity command "<group> <verb>") in a Unity project, e.g. gameobject create, component set_properties, editor save_all, bt export_level. ${WORKS_IN_PROJECT} params are the command's parameters. Paths are relative to the Unity project. Destructive commands ask the user first.`,
   unity_cli: `Run a top-level unity CLI operation (args after "unity", e.g. ["status"] or ["projects","info"]). ${WORKS_IN_PROJECT} Install and project-history operations ask the user first. Unity licences and sign-in are never available.`,
-  unity_run_script: `Run a C# script in the Unity Editor of a project (run_script). ${WORKS_IN_PROJECT} entry is "Class.Method". Prefer unity_command when a typed Editor command covers the change; use a script only when none does. Refused when scripts are off for this computer — then tell the user to turn on Allow scripts in the Desktop Client Bridge dialog (the cube icon in the chat box); never ask them to type a command.`,
+  unity_run_script: `Run a C# script in the Unity Editor of a project (script run). ${WORKS_IN_PROJECT} entry is "Class.Method". Prefer unity_command when a typed Editor command covers the change; use a script only when none does. Refused when scripts are off for this computer — then tell the user to turn on Allow scripts in the Desktop Client Bridge dialog (the cube icon in the chat box); never ask them to type a command.`,
   blender_run_script: `Run a Python (bpy) script in headless Blender on the user's machine, inside a Blender, Unity or Unreal project. ${WORKS_IN_PROJECT} Pass engine too when projects of two editors share the name. BRIDGE_INPUTS/BRIDGE_OUTPUTS hold absolute paths for the declared inputs/outputs, which are relative to that project (in a Blender project, write the GLBs the game loads to export/). Every declared output must be written or the run fails. An existing output inside a Unity project's Assets/ is backed up to <file>~ by the bridge itself — never declare or write the ~ file. Refused when scripts are off for this computer — then tell the user to turn on Allow scripts in the Desktop Client Bridge dialog (the cube icon in the chat box); never ask them to type a command.`,
   blender_setup:
     "Check, install, update or remove Blender on the user's computer. status reports the Blender the bridge uses and whether it is usable (5.3 or newer). install adds the newest official Blender release (checksum-verified) when none is usable; update moves the bridge's own install to the newest release. Replacing a Blender the user installed (replaceUserInstall true) and removing the bridge's install ask the user first; a Blender the user installed is never removed. install and update take minutes — wait on the job.",
@@ -536,7 +542,7 @@ export function createBridgeTools(ctx: Omit<BridgeRunContext, 'toolCallId'>): Re
     unity_command: tool({
       description: BRIDGE_TOOL_DESCRIPTIONS.unity_command,
       parameters: z.object({
-        name: z.string().optional().describe('The command name, e.g. "set_transform".'),
+        name: z.string().optional().describe(UNITY_COMMAND_NAME_DESCRIPTION),
         params: z
           .union([z.record(z.unknown()), z.string()])
           .optional()

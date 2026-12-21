@@ -16,6 +16,43 @@ they use `mode: 'redirect'` (see [Sign-in](/docs/game-client/sign-in)).
 `signedIn` event fires. When the browser blocks the window, see [A popup is blocked](#a-popup-is-blocked). To test the
 redirect, open the published game, or the preview in its own tab.
 
+## Sign-in answers `signInDeclined`
+
+**What you see.** `signIn(client).withDiscord()` answers `refused` `signInDeclined`, with the message *You chose not
+to share your Discord name with this game.*
+
+**Why.** The first time a player signs in to a game through CODEWRX sign-in, CODEWRX asks them whether to share their
+Discord name with it. The player chose *Not now*. Nobody was signed in, and the game learned nothing about them.
+
+**What to do.** Show the message and keep the game playable as a guest where it can be. The player can press the
+sign-in button again whenever they like; they are asked again. The reason comes from a popup sign-in (the default in
+the preview); after a redirect the player simply comes back signed out.
+
+## The sign-in page says the address is not on the list
+
+**What you see.** Pressing the sign-in button opens a CODEWRX page saying that this address is not on the game's list,
+instead of Discord. The player is not sent back to the game.
+
+**Why.** CODEWRX returns a player only to an address the game's developer allowed. The App Builder's preview, a local
+server on `http://localhost:5173` or `http://localhost:4173`, and the game's published address on `codewrx.games` are
+allowed by themselves. Any other address — your own domain, another port — is not, until you add it.
+
+**What to do.** In the App Builder, open the project's **Game Services ▸ Sign-in** section and add the address
+(`https://play.example.com`). Only its origin counts, so one entry covers every page of the site. Then press the
+sign-in button again.
+
+## Sign-in answers `updateRequired` after switching to CODEWRX sign-in
+
+**What you see.** After choosing CODEWRX sign-in for a game with a Game Backend, `signIn(client).withDiscord()` answers
+`refused` `updateRequired` and nothing opens.
+
+**Why.** With a Game Backend, a CODEWRX sign-in ends by signing the player in to the backend, which needs the backend's
+kit at version 9. The backend in your Supabase project is older.
+
+**What to do.** Open the Game Services panel's **Overview** and update the backend, as in
+[Calls answer `updateRequired`](#calls-answer-updaterequired). Players who are already signed in stay signed in
+meanwhile, and nothing in the game has to change.
+
 ## Sign-in fails inside a Discord Activity
 
 **What you see.** Inside a Discord Activity, `signIn(client).withDiscordActivity(code)` answers `notSent` `offline`,
@@ -33,7 +70,7 @@ does not include the Embedded App SDK; the game brings its own.
 ## The game server refuses signed-in players (legacy JWT keys)
 
 **What you see.** Players sign in, but joining a room answers `refused` `signInRequired`, and the game server's log
-says `supabaseLegacyKeys` with *Move this Supabase project to signing keys*. The Game Backend panel shows the
+says `supabaseLegacyKeys` with *Move this Supabase project to signing keys*. The Game Services panel shows the
 **Multiplayer** service as *Needs attention* with the action *Move to signing keys*.
 
 **Why.** The Supabase project still signs its sign-ins with the old shared secret (legacy JWT keys). The game server
@@ -52,7 +89,7 @@ now.*
 
 **Why.** The Game Backend's services are offline. They need an active codewrx monthly plan: when a plan ends, the
 services keep working for a 14-day notice period, then go offline for every game of that developer. The App Builder and
-the Game Backend panel warn before that happens, with the date and how to renew.
+the Game Services panel warn before that happens, with the date and how to renew.
 
 **What to do.** As the developer, renew the codewrx plan; the services come back without anything to set up again. In
 the game, treat `backendOffline` as "play offline": keep the game playable, show the message, and do not retry in a
@@ -66,9 +103,35 @@ update. Try again later.*
 **Why.** The game uses a newer Discord Game Client than the Game Backend set up in the developer's Supabase project. The parts
 that still fit keep working; the call that needs the newer backend is refused.
 
-**What to do.** Open the project's Game Backend panel. The **Overview** shows the service as *Update available*, with
+**What to do.** Open the project's Game Services panel. The **Overview** shows the service as *Update available*, with
 the installed and the latest version, and its **Next step** button opens the section that updates it. Nothing in the
 game has to change.
+
+## Posting to a listed board answers `notFound`
+
+**What you see.** `leaderboards(client).post('rush-high', score)` answers `refused` `notFound`, though
+`defaultLeaderboards` in `src/config/game-backend.json` lists `rush-high`.
+
+**Why.** The App Builder makes the listed boards on CODEWRX when the project opens, when the list changes, and before
+publishing. A board is missing when that has not happened yet on this App Builder (a project made on a local App
+Builder and opened on codewrx.ai for the first time), or when the entry was refused: a bad ID or name, a
+`"kind": "competitive"` or `reset`, more than five boards, or a sixth board that would not fit beside boards that
+are not archived.
+
+**What to do.** Open **Game Services ▸ Leaderboards**: a refused entry is reported there by its ID, with why. Fix the entry
+and save the file; the board is made within a second. In the game, keep the player's best on the device after a
+`notFound`, as after any refusal.
+
+## A listed board keeps its old rules
+
+**What you see.** You changed `sortOrder`, `scoreFormat`, `keep` or a limit of a board in `defaultLeaderboards`, and
+**Game Services ▸ Leaderboards** says the board already has scores, so its rules were not changed.
+
+**Why.** Changing a board's rules after players posted to it would rank every score already on it differently. The
+rules of a board change only while it has no scores.
+
+**What to do.** Give the board a new `boardId` (and post to the new ID), or change the rules in **Game Services ▸
+Leaderboards** knowing what it does to the scores there.
 
 ## A popup is blocked
 
@@ -95,7 +158,7 @@ list. Each game has its own list; another project's list never lets anyone in. A
 entry to their Discord account, so a different account with the same username is refused too. The developer needs an
 entry as well — there are no exceptions.
 
-**What to do.** In the Game Backend panel's **Who can play** section, add the player's Discord username (and your own
+**What to do.** In the Game Services panel's **Who can play** section, add the player's Discord username (and your own
 with **Add me**). When a player has moved to a new Discord account, press **Free** on their entry so their next sign-in
 locks it again. In the game, show the message and offer to sign in with another Discord account, as the
 [Invite Only recipe](/docs/game-client/recipe-invite-only-game) does.

@@ -6,9 +6,20 @@
  * so the panel, the address and the links into it work whatever opened it. When the project opens, a section
  * asked for by the address (`?backend=<section>`, removed straight away) or left by `openProjectFromLink` opens
  * the panel there.
+ *
+ * Because it is mounted for every open project, it is also where the project's settings file is stamped with the
+ * project's own CODEWRX game key (codewrx-player-services T8), whether or not the panel is ever opened.
+ *
+ * The panel follows the project's gate, `"enabled"` in `src/config/game-backend.json` (game-services-gate D3): while
+ * it is off the panel never shows, whatever opened it, and a link into a section shows one toast instead. A panel
+ * open when the gate turns off is closed.
  */
 import { useStore } from '@nanostores/react';
+import { computed } from 'nanostores';
 import { useEffect, useRef } from 'react';
+import { toast } from 'react-toastify';
+import { workbenchStore } from '~/lib/stores/workbench';
+import type { FileMap } from '~/lib/stores/files';
 import { projectId as projectIdStore } from '~/lib/persistence';
 import {
   BACKEND_RETURN_FOCUS_ATTRIBUTE,
@@ -16,6 +27,7 @@ import {
   openBackendPanel,
   pendingBackendSectionStore,
 } from '~/lib/stores/game-backend-panel';
+import { gameServicesEnabledInFiles, usePlayerServicesStamp } from '~/lib/game-backend/player-services-stamp';
 import type { BackendSectionId } from '~/lib/game-backend/project-settings';
 import { GameBackendPanel } from './GameBackendPanel';
 import { isBackendSectionId } from './sections';
@@ -25,6 +37,48 @@ export const BACKEND_ADDRESS_PARAMETER = 'backend';
 
 /** The address parameter `GameBackendLinkOpener` handles; while it is there, that opener owns the address. */
 export const OPEN_PROJECT_ADDRESS_PARAMETER = 'openProject';
+
+/** Where the gate is set, as the ⋯ menu's disabled Game Services row says it. */
+export const GAME_SERVICES_OFF_HINT = 'Off in src/config/game-backend.json';
+
+/** The one toast a link into the panel shows while the gate is off. */
+export const GAME_SERVICES_OFF_TOAST =
+  'Game services are off for this project ("enabled" in src/config/game-backend.json).';
+
+/** The toast's id, so a link answered twice (React's development double effects) still shows one toast. */
+const GAME_SERVICES_OFF_TOAST_ID = 'game-services-off';
+
+/**
+ * The open project's gate: `unknown` until its files have arrived (a link waits for the answer), then `on` or `off`.
+ */
+export type GameServicesGate = 'unknown' | 'on' | 'off';
+
+/**
+ * Whether the file map holds anything yet; it stops at the first entry, so a large project costs nothing.
+ * @param files - The open project's file map.
+ * @returns True once any file or folder has arrived.
+ */
+function hasAnyEntry(files: FileMap): boolean {
+  for (const path in files) {
+    if (files[path] !== undefined) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * The open project's gate, followed from the workbench's file map. A computed store tells its listeners only when
+ * the answer changes, so the menu and the host never draw themselves again for the files an agent writes.
+ */
+export const gameServicesGateStore = computed(workbenchStore.files, (files: FileMap): GameServicesGate => {
+  if (!hasAnyEntry(files)) {
+    return 'unknown';
+  }
+
+  return gameServicesEnabledInFiles(files) ? 'on' : 'off';
+});
 
 /**
  * Takes the section the address asks for and removes it from the address.
@@ -69,30 +123,52 @@ function takePendingSection(): BackendSectionId | null {
  */
 export function BackendPanelHost() {
   const activeProjectId = useStore(projectIdStore);
+  usePlayerServicesStamp(activeProjectId);
+
+  const gate = useStore(gameServicesGateStore);
   const panel = useStore(backendPanelStore);
   const wasOpen = useRef(false);
-  const isOpen = panel !== null && panel.projectId === activeProjectId;
+
+  /* The section a link asked for, held until the project's files say whether the gate is on. */
+  const linkedSection = useRef<BackendSectionId | null>(null);
+  const isOpen = panel !== null && panel.projectId === activeProjectId && gate !== 'off';
 
   useEffect(() => {
     if (!activeProjectId) {
       return;
     }
 
-    const fromAddress = takeSectionFromAddress();
-    const pending = takePendingSection();
-    const section = fromAddress ?? pending;
+    const section = takeSectionFromAddress() ?? takePendingSection();
 
+    // Kept when nothing new is asked: React's development double effect finds the address already emptied.
     if (section !== null) {
-      openBackendPanel(activeProjectId, section);
+      linkedSection.current = section;
     }
   }, [activeProjectId]);
 
-  // A panel left open for another project (the project changed under it) is closed, never shown here.
   useEffect(() => {
-    if (panel !== null && panel.projectId !== activeProjectId) {
+    const section = linkedSection.current;
+
+    if (!activeProjectId || section === null || gate === 'unknown') {
+      return;
+    }
+
+    linkedSection.current = null;
+
+    if (gate === 'on') {
+      openBackendPanel(activeProjectId, section);
+      return;
+    }
+
+    toast.info(GAME_SERVICES_OFF_TOAST, { toastId: GAME_SERVICES_OFF_TOAST_ID });
+  }, [activeProjectId, gate]);
+
+  // A panel left open for another project (the project changed under it), or after the gate turned off, is closed.
+  useEffect(() => {
+    if (panel !== null && (panel.projectId !== activeProjectId || gate === 'off')) {
       backendPanelStore.set(null);
     }
-  }, [panel, activeProjectId]);
+  }, [panel, activeProjectId, gate]);
 
   // Closing gives the focus back to the ⋯ project menu, where the panel is opened from.
   useEffect(() => {

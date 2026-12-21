@@ -6,7 +6,7 @@ the same slot was saved on two devices, with [`saves(client)`](/docs/game-client
 
 ## 1. Turn saves on in the App Builder
 
-1. Open the project, choose **Backend** in the ⋯ project menu and set up the Game Backend if it is not set up yet. **Saves** is one of its
+1. Open the project, choose **Game Services** in the ⋯ project menu and set up the Game Backend if it is not set up yet. **Saves** is one of its
    services; it is Ready once setup finishes.
 2. In **Saves**, set how many slots each player may have (10 by default) and how large one slot may be (256 KB by
    default). A write past either limit is refused `limitReached`.

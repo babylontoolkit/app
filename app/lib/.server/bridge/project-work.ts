@@ -11,17 +11,30 @@
  */
 import type { BridgeOperation, UnrealCallOperation } from '~/lib/bridge/protocol';
 import {
+  BATCH_OPERATIONS_PARAMETER,
+  isPlainRecord,
+  JOB_BATCH_COMMAND,
+  normalizeUnityCommand,
+  splitCommandName,
+} from '~/lib/bridge/unity-command-names';
+import {
   innerToolName,
   UNREAL_CALL_TOOL,
   UNREAL_DISCOVERY_META_TOOLS,
   type UnrealAccessModeLookup,
 } from '~/lib/bridge/unreal-tiers';
 
-/** Unity Editor commands that only report: by their first word, or by what they end in (`bt_devserver_status`). */
-const LOOK_COMMANDS: readonly RegExp[] = [
-  /^(get|find|list|search|describe|inspect|capture|screenshot|console|wait)(_|$)/,
-  /_(status|list|search|targets)$/,
+/**
+ * The verbs of Unity Editor commands that only report, matched against a command's 1.x verb (`editor status`,
+ * `scene get_hierarchy`, `job wait`, `bt devserver_status`): by their first word, or by what they end in.
+ */
+const LOOK_VERBS: readonly RegExp[] = [
+  /^(get|find|list|search|describe|inspect|wait)(_|$)/,
+  /(^|_)(status|list|search|targets)$/,
 ];
+
+/** Unity Editor command groups whose every command only reports: a capture only takes a picture of a view. */
+const LOOK_GROUPS: ReadonlySet<string> = new Set(['capture']);
 
 /** Unity CLI commands that only report. A list holds the subcommands that do; the others of that command are work. */
 const LOOK_CLI: Readonly<Record<string, '*' | readonly string[]>> = {
@@ -67,17 +80,53 @@ export function isProjectWork(op: BridgeOperation, lookupAccessMode?: UnrealAcce
 }
 
 /**
- * Whether a Unity Editor command does work. A batch does when any command in it does.
- * @param name - The command.
- * @param params - Its parameters; a batch carries its commands there.
- * @returns False for a command that only reports.
+ * Whether a Unity Editor command does work. Its name and parameters are normalised to 1.x first, so a 0.x name
+ * (`editor_status`, `batch`) is judged exactly as its 1.x name is.
+ * @param name - The command the model sent (1.x or a 0.x legacy name).
+ * @param params - Its parameters; a `job batch` carries its commands there.
+ * @returns False for a command that only reports, and for a batch whose every command only reports.
  */
-function isWorkCommand(name: string, params: Record<string, unknown> | undefined): boolean {
-  if (name === 'batch' && Array.isArray(params?.commands)) {
-    return params.commands.some((entry: { name?: unknown } | null) => isWorkCommand(String(entry?.name), undefined));
+function isWorkCommand(name: string, params: unknown): boolean {
+  const command = normalizeUnityCommand(name, params);
+
+  if (command.name === JOB_BATCH_COMMAND) {
+    return isWorkBatch(command.params);
   }
 
-  return !LOOK_COMMANDS.some((pattern) => pattern.test(name));
+  return !isLookCommandName(command.name);
+}
+
+/**
+ * Whether a normalised `job batch` does work: when any command in it does. A batch without a list, or with an entry
+ * that names no command, counts as work, as an operation this file does not know does.
+ * @param params - The batch's normalised parameters; normalising moved every inner name to `command`.
+ * @returns False only when every inner command only reports.
+ */
+function isWorkBatch(params: Record<string, unknown>): boolean {
+  const operations = params[BATCH_OPERATIONS_PARAMETER];
+
+  if (!Array.isArray(operations)) {
+    return true;
+  }
+
+  return operations.some((entry: unknown) => {
+    if (!isPlainRecord(entry) || typeof entry.command !== 'string') {
+      return true;
+    }
+
+    return isWorkCommand(entry.command, entry.params);
+  });
+}
+
+/**
+ * Whether a 1.x command name only reports: its group is a look group, or its verb is a look verb.
+ * @param name - A normalised (1.x) command name.
+ * @returns True for `editor status`, `capture game_view`, `job wait`; false for `gameobject create`.
+ */
+function isLookCommandName(name: string): boolean {
+  const { group, verb } = splitCommandName(name);
+
+  return LOOK_GROUPS.has(group) || LOOK_VERBS.some((pattern) => pattern.test(verb));
 }
 
 /**

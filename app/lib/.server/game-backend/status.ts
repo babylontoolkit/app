@@ -5,6 +5,11 @@
  * its secrets (names only) and the signing keys. Each service gets one of five states — `not_set_up`, `ready`,
  * `needs_attention` (with a reason, an action and the panel section that fixes it), `update_available`,
  * `unreachable` — and Overview's next step is the first service that is not Ready.
+ *
+ * Every status also carries the project's CODEWRX Player Services (codewrx-player-services D14, D20): the game
+ * key and whether the services run. They need no Supabase access, so a project with no Game Backend still reports
+ * sign-in and leaderboards Ready, and the settings every answer hands the browser keep the game key in the
+ * project's settings file. Browser sign-in is always CODEWRX (game-services-gate D5).
  */
 import { getGameBackendStore } from './backends';
 import { ManagementApiError } from './errors';
@@ -12,21 +17,30 @@ import { KIT_VERSION } from './kit-manifest';
 import { readBackendPlanState } from './notices';
 import { sqlLiteral, supabaseUrlOf, type BackendRequest } from './backend-request';
 import type { AuthConfigSubset, ManagementApi, SupabaseProjectSummary } from './management-api';
+import { readPlayerServicesConfig } from '~/lib/.server/player-services/config';
+import { ensureGameOfProject } from '~/lib/.server/player-services/games';
+import { readGameAccess } from '~/lib/.server/player-services/owner-gate';
 import { getProjectStore } from '~/lib/.server/projects/store';
+import type { Project } from '~/lib/.server/projects/types';
+import type { AuthUser } from '~/lib/.server/supabase/auth';
 import { isValidGameId } from '~/lib/game-backend/game-id';
 import {
   BACKEND_SERVICE_NAMES,
   EMPTY_BACKEND_SETTINGS,
+  KIT_VERSION_WITH_CODEWRX_SIGN_IN,
+  playerServicesFieldsOf,
   type BackendPlanSummary,
   type BackendSectionId,
   type BackendServiceName,
   type BackendStatus,
+  type PlayerServicesStatus,
   type ServiceState,
   type SignInSettings,
 } from '~/lib/game-backend/project-settings';
 import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('game-backend.status');
+const playerServicesLogger = createScopedLogger('player-services');
 
 /** The access-token hook the kit installs (D35). */
 export const KIT_ACCESS_TOKEN_HOOK_URI = 'pg-functions://postgres/codewrx_private/custom_access_token_hook';
@@ -45,6 +59,12 @@ export const KIT_SECRET_NAMES = [
 
 /** Addresses the App Builder always allows in Supabase Auth: its own dev server and its preview server. */
 export const FIXED_ALLOWED_ADDRESSES = ['http://localhost:5173', 'http://localhost:4173'] as const;
+
+/** The next step of a project whose sign-in and leaderboards already run on CODEWRX Player Services. */
+const NEXT_STEP_WITH_PLAYER_SERVICES: { text: string; section: BackendSectionId } = {
+  text: 'Add a Game Backend for saves, custom leaderboards and a shop',
+  section: 'supabase',
+};
 
 /** What the next step says for each service and which section it opens, when the service has no own section. */
 const NEXT_STEP_BY_SERVICE: Readonly<Record<BackendServiceName, { text: string; section: BackendSectionId }>> = {
@@ -231,7 +251,9 @@ function kitProblem(readings: LiveReadings): ServiceState | null {
 }
 
 /**
- * The sign-in service: Discord on and the kit's hook in place.
+ * The sign-in service, always CODEWRX sign-in (game-services-gate D5): the kit's hook in place (it still makes the
+ * `codewrx_player` claim) and a kit new enough to accept a statement signed by CODEWRX. The developer's Discord
+ * application is not looked at.
  * @param readings - The live readings.
  * @returns The state.
  */
@@ -249,7 +271,11 @@ function signInState(readings: LiveReadings): ServiceState {
     return { state: 'needs_attention', reason: 'hook_missing', action: 'Run Set up again', section: 'supabase' };
   }
 
-  return readings.authConfig.external_discord_enabled ? { state: 'ready' } : { state: 'not_set_up' };
+  const installed = readings.kit.version ?? 0;
+
+  return installed < KIT_VERSION_WITH_CODEWRX_SIGN_IN
+    ? { state: 'update_available', installed, latest: KIT_VERSION }
+    : { state: 'ready' };
 }
 
 /**
@@ -335,21 +361,73 @@ function allServices(state: ServiceState): Record<BackendServiceName, ServiceSta
 }
 
 /**
- * The status of a project without a backend; reading it needs no Supabase access.
+ * Reads a project's CODEWRX Player Services: its game (made on the first read) and whether the services run under the owner's plan. Needs no Supabase access.
+ * @param project - The project, as the owner guard read it.
+ * @param owner - The project's owner, signed in.
+ * @param appUrl - The App Builder's own address for this request; games call its origin.
+ * @param context - The Remix load context.
+ * @param now - The current time, in milliseconds since the epoch.
+ * @returns The status, or `null` when it could not be read. Never throws: a failure is logged.
+ */
+export async function readPlayerServicesStatus(
+  project: Pick<Project, 'id' | 'userId' | 'gameBackendRef'>,
+  owner: Pick<AuthUser, 'displayName'>,
+  appUrl: string,
+  context: unknown,
+  now: number,
+): Promise<PlayerServicesStatus | null> {
+  try {
+    const game = await ensureGameOfProject(project, owner, context);
+    const access = await readGameAccess(project.userId, context, now);
+    const appOrigin = new URL(appUrl).origin;
+
+    return {
+      isConfigured: readPlayerServicesConfig(context) !== null,
+      gameKey: game.gameKey,
+      url: appOrigin,
+      title: game.title,
+      fixedReturnAddresses: [...new Set([appOrigin, ...FIXED_ALLOWED_ADDRESSES])],
+      returnAddresses: game.returnAddresses,
+      access,
+    };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    playerServicesLogger.error(`Could not read the Player Services of project ${project.id}: ${reason}`);
+
+    return null;
+  }
+}
+
+/**
+ * The status of a project without a backend; reading it needs no Supabase access. Its sign-in and leaderboards
+ * are Ready when CODEWRX Player Services are configured and run for the owner.
  * @param projectId - The project id.
  * @param plan - The developer's plan state.
+ * @param playerServices - The project's Player Services, or `null` when they could not be read.
  * @returns The status.
  */
-export function notSetUpStatus(projectId: string, plan: BackendPlanSummary): BackendStatus {
+export function notSetUpStatus(
+  projectId: string,
+  plan: BackendPlanSummary,
+  playerServices: PlayerServicesStatus | null = null,
+): BackendStatus {
+  const notSetUp = allServices({ state: 'not_set_up' });
+  const hasPlayerServices = playerServices?.isConfigured === true && playerServices.access === 'open';
+
   return {
     projectId,
-    settings: { ...EMPTY_BACKEND_SETTINGS, services: [] },
+    settings: { ...EMPTY_BACKEND_SETTINGS, services: [], ...playerServicesFieldsOf(playerServices) },
     supabase: null,
-    services: allServices({ state: 'not_set_up' }),
+    services: hasPlayerServices
+      ? { ...notSetUp, signIn: { state: 'ready' }, leaderboards: { state: 'ready' } }
+      : notSetUp,
     plan,
-    nextStep: { text: 'Set up a backend for this game', section: 'supabase' },
+    nextStep: hasPlayerServices
+      ? NEXT_STEP_WITH_PLAYER_SERVICES
+      : { text: 'Set up a backend for this game', section: 'supabase' },
     signIn: null,
     sharedWith: [],
+    playerServices,
   };
 }
 
@@ -447,7 +525,7 @@ async function recordBackendAddress(
  * @param backend - The guarded request.
  * @param context - The Remix load context.
  * @param options - `gameId`: the project's game ID from its committed settings (the server keeps none).
- * @returns The status.
+ * @returns The status, with the project's CODEWRX Player Services read first (they need no Supabase).
  * @throws ManagementApiError (401) when Supabase no longer accepts the access; other Supabase failures become
  *   `unreachable` states.
  */
@@ -456,17 +534,31 @@ export async function readBackendStatus(
   context: unknown,
   options: { gameId?: string | null } = {},
 ): Promise<BackendStatus> {
+  const playerServices = await readPlayerServicesStatus(
+    backend.project,
+    backend.user,
+    backend.appUrl,
+    context,
+    Date.now(),
+  );
   const plan = await readBackendPlanState(backend.user.id, context, Date.now(), backend.api);
   const projectRef = backend.project.gameBackendRef;
 
   if (!projectRef) {
-    return notSetUpStatus(backend.project.id, plan);
+    return notSetUpStatus(backend.project.id, plan, playerServices);
   }
 
   const gameId = options.gameId && isValidGameId(options.gameId) ? options.gameId : null;
   const sharedWith = await projectsSharing(backend, projectRef, context);
   const supabaseUrl = supabaseUrlOf(projectRef);
-  const settings = { ...EMPTY_BACKEND_SETTINGS, gameId, supabaseRef: projectRef, supabaseUrl, services: [] };
+  const settings = {
+    ...EMPTY_BACKEND_SETTINGS,
+    gameId,
+    supabaseRef: projectRef,
+    supabaseUrl,
+    services: [],
+    ...playerServicesFieldsOf(playerServices),
+  };
 
   let readings: LiveReadings;
 
@@ -491,6 +583,7 @@ export async function readBackendStatus(
       nextStep: nextStepOf(services),
       signIn: null,
       sharedWith,
+      playerServices,
     };
   }
 
@@ -512,5 +605,6 @@ export async function readBackendStatus(
     nextStep: nextStepOf(services),
     signIn: signInSettingsOf(readings, backend.appUrl),
     sharedWith,
+    playerServices,
   };
 }

@@ -6,7 +6,7 @@ and where the player stands — and keeps a time posted while offline until it c
 
 ## 1. Make the board in the App Builder
 
-1. Open the project, choose **Backend** in the ⋯ project menu and set up the Game Backend if it is not set up yet. **Leaderboards** is one
+1. Open the project, choose **Game Services** in the ⋯ project menu and set up the Game Backend if it is not set up yet. **Leaderboards** is one
    of its services.
 2. In **Leaderboards**, add a board: ID `lap-time`, sort **Low** (a smaller time is better), format **Time**, keep
    **Best**, reset **Weekly**, kind **Casual**, and a range that rules out impossible times (a minimum lap of 20 s,

@@ -22,6 +22,8 @@ import {
 import { isValidGameId, suggestGameId } from '~/lib/game-backend/game-id';
 import {
   EMPTY_BACKEND_SETTINGS,
+  playerServicesFieldsOf,
+  type BackendStatus,
   type SetupAnswer,
   type SetupPlan,
   type SetupQuestion,
@@ -633,14 +635,21 @@ function DangerZone({ projectId, status, reloadStatus }: BackendSectionProps) {
   const typedFieldId = useId();
 
   const disconnect = async () => {
-    const answer = await postBackendAction(projectId, { action: 'disconnect' });
+    const answer = await postBackendAction<Partial<BackendStatus> | null>(projectId, { action: 'disconnect' });
 
     if (!answer.ok) {
       setRefusal(answer);
       return;
     }
 
-    await saveProjectBackendSettings({ ...EMPTY_BACKEND_SETTINGS, services: [] });
+    // The file keeps the game's CODEWRX key and sign-in: they belong to the project, not to the backend it leaves.
+    const playerServices = answer.value?.playerServices ?? status.playerServices;
+
+    await saveProjectBackendSettings({
+      ...EMPTY_BACKEND_SETTINGS,
+      services: [],
+      ...playerServicesFieldsOf(playerServices),
+    });
     await reloadStatus();
   };
 

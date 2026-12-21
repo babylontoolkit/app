@@ -17,6 +17,7 @@ import leaderboardsSql from '../../../../game-backend-kit/sql/040_leaderboards.s
 import shopSql from '../../../../game-backend-kit/sql/050_shop.sql?raw';
 import shopAdminSql from '../../../../game-backend-kit/sql/055_shop_admin.sql?raw';
 import importSql from '../../../../game-backend-kit/sql/060_import.sql?raw';
+import codewrxSignInSql from '../../../../game-backend-kit/sql/070_codewrx_sign_in.sql?raw';
 import scheduleSql from '../../../../game-backend-kit/sql/090_schedule.sql?raw';
 import accountSource from '../../../../game-backend-kit/functions/codewrx/account.ts?raw';
 import adminImportSource from '../../../../game-backend-kit/functions/codewrx/admin-import.ts?raw';
@@ -25,6 +26,8 @@ import adminProductsSource from '../../../../game-backend-kit/functions/codewrx/
 import activitySignInSource from '../../../../game-backend-kit/functions/codewrx/activity-sign-in.ts?raw';
 import answersSource from '../../../../game-backend-kit/functions/codewrx/answers.ts?raw';
 import authAdminSource from '../../../../game-backend-kit/functions/codewrx/auth-admin.ts?raw';
+import codewrxSignInSource from '../../../../game-backend-kit/functions/codewrx/codewrx-sign-in.ts?raw';
+import discordAccountsSource from '../../../../game-backend-kit/functions/codewrx/discord-accounts.ts?raw';
 import environmentSource from '../../../../game-backend-kit/functions/codewrx/environment.ts?raw';
 import indexSource from '../../../../game-backend-kit/functions/codewrx/index.ts?raw';
 import passSource from '../../../../game-backend-kit/functions/codewrx/pass.ts?raw';
@@ -40,8 +43,9 @@ import xsollaSignatureSource from '../../../../game-backend-kit/functions/codewr
 /**
  * The kit's version. Setup records it in `codewrx_private.kit_info`; a backend behind it shows "update available".
  * Kit 8: `POST /scores/relay` also takes a 3.0 game server's codewrx pass (codewrx-api-key D14).
+ * Kit 9: `POST /sign-in/codewrx` signs a player in from a statement CODEWRX signed (codewrx-player-services D21).
  */
-export const KIT_VERSION = 8;
+export const KIT_VERSION = 9;
 
 /** One SQL file of the kit. */
 export interface KitSqlFile {
@@ -74,6 +78,7 @@ export const KIT_SQL_FILES: readonly KitSqlFile[] = [
   { name: '050_shop.sql', sql: shopSql, supabaseOnly: false },
   { name: '055_shop_admin.sql', sql: shopAdminSql, supabaseOnly: false },
   { name: '060_import.sql', sql: importSql, supabaseOnly: false },
+  { name: '070_codewrx_sign_in.sql', sql: codewrxSignInSql, supabaseOnly: false },
   { name: '090_schedule.sql', sql: scheduleSql, supabaseOnly: true },
 ];
 
@@ -108,7 +113,9 @@ export const KIT_FUNCTION_FILES: readonly KitFunctionFile[] = [
   { name: 'postgrest.ts', content: postgrestSource },
   { name: 'auth-admin.ts', content: authAdminSource },
   { name: 'pass.ts', content: passSource },
+  { name: 'discord-accounts.ts', content: discordAccountsSource },
   { name: 'activity-sign-in.ts', content: activitySignInSource },
+  { name: 'codewrx-sign-in.ts', content: codewrxSignInSource },
   { name: 'account.ts', content: accountSource },
   { name: 'scores.ts', content: scoresSource },
   { name: 'xsolla-signature.ts', content: xsollaSignatureSource },

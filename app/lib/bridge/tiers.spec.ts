@@ -1,6 +1,7 @@
 /**
  * The tier table (D14). These cases are copied VERBATIM as data into the Desktop Agent's
- * `tests/bridge-policy.test.js` (D3) — change both together.
+ * `tests/bridge-policy.test.js` (D3) — change both together. The `unity.command` rows are the
+ * unity-pipeline-1-1-bridge-migration named cases 1–39, titles word for word.
  */
 import { describe, expect, it } from 'vitest';
 import type { BridgeOperation } from './protocol';
@@ -13,50 +14,119 @@ const command = (name: string, params: Record<string, unknown> = {}): BridgeOper
 });
 const cli = (...args: string[]): BridgeOperation => ({ kind: 'unity.cli', args });
 
+/** The reason an unrecognised command asks first. */
+const UNRECOGNISED = 'unrecognised command — asking first';
+
+/** Named cases 1–39: a title, the operation, the tier and (when the case checks it) the reason. */
+const UNITY_COMMAND_TIER_CASES: Array<[string, BridgeOperation, string, string?]> = [
+  ['editor status → allowed', command('editor status'), 'allowed'],
+  ['gameobject find → allowed', command('gameobject find'), 'allowed'],
+  ['capture game_view → allowed', command('capture game_view'), 'allowed'],
+  ['bt export_level → allowed', command('bt export_level'), 'allowed'],
+  ['legacy bt_export_level → allowed', command('bt_export_level'), 'allowed'],
+  ['legacy set_transform → allowed', command('set_transform'), 'allowed'],
+  ['script run → scripts', command('script run'), 'scripts'],
+  ['script eval → scripts', command('script eval'), 'scripts'],
+  ['legacy eval → scripts', command('eval'), 'scripts'],
+  ['legacy run_script → scripts', command('run_script'), 'scripts'],
+  ['legacy run → scripts', command('run'), 'scripts'],
+  ['gameobject delete → consent', command('gameobject delete'), 'consent'],
+  ['asset move → consent', command('asset move'), 'consent'],
+  ['lighting clear_bake → consent', command('lighting clear_bake'), 'consent'],
+  ['package remove → consent', command('package remove'), 'consent'],
+  ['editor invoke_menu → consent', command('editor invoke_menu'), 'consent'],
+  ['editor quit → consent', command('editor quit'), 'consent'],
+  ['build run → consent', command('build run'), 'consent'],
+  ['asset set_import_settings → consent', command('asset set_import_settings'), 'consent'],
+  ['settings.player set → consent', command('settings.player set'), 'consent'],
+  ['lighting set_settings → consent', command('lighting set_settings'), 'consent'],
+  ['bt deploy → consent', command('bt deploy'), 'consent'],
+  ['bt automation → consent', command('bt automation'), 'consent'],
+  ['legacy delete_gameobject → consent', command('delete_gameobject'), 'consent'],
+  ['legacy menu → consent', command('menu'), 'consent'],
+  ['legacy set_import_settings → consent', command('set_import_settings'), 'consent'],
+  ['legacy bt_deploy → consent', command('bt_deploy'), 'consent'],
+  ['unknown foo bar → consent with reason', command('foo bar'), 'consent', UNRECOGNISED],
+  ['unknown legacy unknown_thing → consent with reason', command('unknown_thing'), 'consent', UNRECOGNISED],
+  ['destructive verb in any group: widget delete_all → consent', command('widget delete_all'), 'consent'],
+  [
+    'job batch of [gameobject create, gameobject delete] → consent',
+    command('job batch', { operations: [{ command: 'gameobject create' }, { command: 'gameobject delete' }] }),
+    'consent',
+  ],
+  [
+    'job batch of allowed commands → allowed (control)',
+    command('job batch', { operations: [{ command: 'gameobject create' }, { command: 'gameobject set_transform' }] }),
+    'allowed',
+  ],
+  [
+    'job batch with legacy inner delete_gameobject → consent',
+    command('job batch', { operations: [{ command: 'create_gameobject' }, { command: 'delete_gameobject' }] }),
+    'consent',
+  ],
+  [
+    'legacy batch with commands list → allowed',
+    command('batch', { commands: [{ name: 'create_gameobject' }, { name: 'set_transform' }] }),
+    'allowed',
+  ],
+  [
+    'job batch with an inner script run → scripts',
+    command('job batch', { operations: [{ command: 'gameobject create' }, { command: 'script run' }] }),
+    'scripts',
+  ],
+  [
+    'nested job batch → consent',
+    command('job batch', {
+      operations: [{ command: 'job batch', params: { operations: [{ command: 'editor status' }] } }],
+    }),
+    'consent',
+  ],
+  ['nested legacy batch → consent', command('job batch', { operations: [{ command: 'batch' }] }), 'consent'],
+  [
+    'job batch without operations → consent',
+    command('job batch'),
+    'consent',
+    'a batch without an operations list — asking first',
+  ],
+  [
+    'job batch entry without a command name → consent',
+    command('job batch', { operations: [{ nope: 1 }] }),
+    'consent',
+    'a batch entry without a command name — asking first',
+  ],
+];
+
+describe('classifyOperation — unity.command (Unity Pipeline 1.1.0 names)', () => {
+  it.each(UNITY_COMMAND_TIER_CASES)('%s', (_name, op, tier, reason) => {
+    const decision = classifyOperation(op);
+    expect(decision.tier).toBe(tier);
+
+    if (reason) {
+      expect(decision.reason).toBe(reason);
+    }
+  });
+});
+
 describe('classifyOperation', () => {
-  it('unity.command bt_export_level → allowed', () => {
-    expect(classifyOperation(command('bt_export_level')).tier).toBe('allowed');
-  });
-
-  it('set_transform → allowed', () => {
-    expect(classifyOperation(command('set_transform')).tier).toBe('allowed');
-  });
-
-  it('run_script → scripts', () => {
-    expect(classifyOperation(command('run_script')).tier).toBe('scripts');
-  });
-
-  it('run (the Unity CLI 1.0.1 short name for script run) → scripts', () => {
-    expect(classifyOperation(command('run')).tier).toBe('scripts');
-  });
-
-  it('set_import_settings → consent', () => {
-    expect(classifyOperation(command('set_import_settings')).tier).toBe('consent');
-  });
-
   it('delete_foo → consent', () => {
     expect(classifyOperation(command('delete_foo')).tier).toBe('consent');
   });
 
-  it('unknown_thing → consent with reason', () => {
-    const decision = classifyOperation(command('unknown_thing'));
-    expect(decision.tier).toBe('consent');
-    expect(decision.reason).toBe('unrecognised command — asking first');
+  it('a nested job batch before a nameless entry asks first for the nested batch', () => {
+    const op = command('job batch', { operations: [{ command: 'job batch' }, { nope: 1 }] });
+    expect(classifyOperation(op).reason).toBe('a nested job batch — asking first');
   });
 
-  it('batch of [create_gameobject, delete_gameobject] → consent', () => {
-    const op = command('batch', { commands: [{ name: 'create_gameobject' }, { name: 'delete_gameobject' }] });
-    expect(classifyOperation(op).tier).toBe('consent');
+  it("unity.cli ['pipeline','editors'] → allowed", () => {
+    expect(classifyOperation(cli('pipeline', 'editors')).tier).toBe('allowed');
   });
 
-  it('batch of allowed commands → allowed (control)', () => {
-    const op = command('batch', { commands: [{ name: 'create_gameobject' }, { name: 'set_transform' }] });
-    expect(classifyOperation(op).tier).toBe('allowed');
+  it("unity.cli ['templates'] → allowed", () => {
+    expect(classifyOperation(cli('templates')).tier).toBe('allowed');
   });
 
-  it('batch without commands → consent', () => {
-    expect(classifyOperation(command('batch')).tier).toBe('consent');
-    expect(classifyOperation(command('batch', { commands: [{ nope: 1 }] })).tier).toBe('consent');
+  it("unity.cli ['list'] → consent", () => {
+    expect(classifyOperation(cli('list')).tier).toBe('consent');
   });
 
   it("unity.cli ['license','return'] → refused", () => {
@@ -85,6 +155,30 @@ describe('classifyOperation', () => {
 
   it("unity.cli ['shell','--help'] → refused", () => {
     expect(classifyOperation(cli('shell', '--help')).tier).toBe('refused');
+  });
+
+  it("unity.cli ['version'] → allowed", () => {
+    expect(classifyOperation(cli('version')).tier).toBe('allowed');
+  });
+
+  it("unity.cli ['changelog','--target','1.3.0'] → allowed", () => {
+    expect(classifyOperation(cli('changelog', '--target', '1.3.0')).tier).toBe('allowed');
+  });
+
+  it("unity.cli ['commands','--compact'] → allowed", () => {
+    expect(classifyOperation(cli('commands', '--compact')).tier).toBe('allowed');
+  });
+
+  it("unity.cli ['wait','ready'] → allowed", () => {
+    expect(classifyOperation(cli('wait', 'ready')).tier).toBe('allowed');
+  });
+
+  it("unity.cli ['wait','operation'] → consent", () => {
+    expect(classifyOperation(cli('wait', 'operation')).tier).toBe('consent');
+  });
+
+  it("unity.cli ['preflight'] → consent", () => {
+    expect(classifyOperation(cli('preflight')).tier).toBe('consent');
   });
 
   it("['status'] → allowed", () => {

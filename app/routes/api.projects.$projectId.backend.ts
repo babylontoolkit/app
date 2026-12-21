@@ -13,6 +13,9 @@
  * else) and, once the project has a backend, Supabase access; every change but `plan` also needs an active plan
  * (403 `plan_required`). The server keeps no game ID: the browser sends the one in its committed settings.
  * `link-copy` (T10) gives a duplicate the original's backend: it needs only the signed-in owner of both projects.
+ *
+ * Every `BackendStatus` also carries the project's CODEWRX Player Services (codewrx-player-services D14): reading
+ * the status is what makes a project's game key the first time.
  */
 import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from '@remix-run/cloudflare';
 import {
@@ -29,7 +32,8 @@ import {
 import { getGameBackendStore } from '~/lib/.server/game-backend/backends';
 import { payingPlayerReaderOf, readBackendPlanState } from '~/lib/.server/game-backend/notices';
 import { applySetup, planSetup } from '~/lib/.server/game-backend/setup';
-import { notSetUpStatus, readBackendStatus } from '~/lib/.server/game-backend/status';
+import { notSetUpStatus, readBackendStatus, readPlayerServicesStatus } from '~/lib/.server/game-backend/status';
+import { appUrlForRequest } from '~/lib/.server/platform-urls';
 import { requireOwnedProject } from '~/lib/.server/projects/ownership';
 import { getProjectStore } from '~/lib/.server/projects/store';
 import { requireVerifiedUser } from '~/lib/.server/supabase/auth';
@@ -75,8 +79,12 @@ export async function loader(args: LoaderFunctionArgs) {
     if (!project.gameBackendRef) {
       const reader = payingPlayerReaderOf(args.request, args.context);
       const plan = await readBackendPlanState(user.id, args.context, Date.now(), reader);
+      const appUrl = appUrlForRequest(args.request, args.context);
+      const playerServices = await readPlayerServicesStatus(project, user, appUrl, args.context, Date.now());
 
-      return withAccessCookie(json(notSetUpStatus(project.id, plan)), { setCookie: reader.setCookie() });
+      return withAccessCookie(json(notSetUpStatus(project.id, plan, playerServices)), {
+        setCookie: reader.setCookie(),
+      });
     }
 
     const backend = await requireBackendRequest(owned, 'view');
@@ -198,7 +206,17 @@ async function disconnect(backend: BackendRequest, context: unknown): Promise<Re
 
   const plan = await readBackendPlanState(backend.user.id, context, Date.now(), backend.api);
 
-  return withAccessCookie(json(notSetUpStatus(backend.project.id, plan)), backend);
+  // The project as it is now, so its game stops naming the backend it just left.
+  const disconnectedProject = { ...backend.project, gameBackendRef: undefined };
+  const playerServices = await readPlayerServicesStatus(
+    disconnectedProject,
+    backend.user,
+    backend.appUrl,
+    context,
+    Date.now(),
+  );
+
+  return withAccessCookie(json(notSetUpStatus(backend.project.id, plan, playerServices)), backend);
 }
 
 /**

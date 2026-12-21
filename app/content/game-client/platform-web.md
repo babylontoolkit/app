@@ -23,6 +23,15 @@ It puts the client and every part on `window.CodewrxGameClient`: `createGameClie
 - **Drawn on events, not in a loop.** The page draws when it opens, when a button is pressed and when the `signedIn` /
   `signedOut` events fire. No `requestAnimationFrame`, no timer.
 
+## In a codewrx template
+
+The pages of every codewrx template (BabylonJS, ThreeJS, Phaser, Unity, Unreal and Generic Engine) already have a
+sign-in button: `src/components/PlayerSignIn.tsx`, bottom right on every page but the game. Signed in, it shows the
+player's avatar and name; its menu has High scores (the top 5 of the game's first board) and Sign out. It shows while the game signs in
+with CODEWRX: from the first time the project opens, when the App Builder writes the game's key into
+`src/config/game-backend.json`. `"enabled": false`, the first field of that file, turns CODEWRX game services off; then the template's client is
+`null`, the button is not shown and nothing is sent. A missing `enabled` reads as on.
+
 ## The sample page
 
 A page that signs in, shows a leaderboard, saves, posts a score and buys a test item:

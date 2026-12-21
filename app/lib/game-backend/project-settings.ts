@@ -7,6 +7,8 @@
  * reaches a git save. Isomorphic: no server import, so the routes, the panel and the agent note share it.
  */
 
+import { readSimpleBoardsField } from './simple-boards';
+
 /** The services a Game Backend offers, in the order Overview names the next step. */
 export type BackendServiceName = 'signIn' | 'access' | 'profiles' | 'saves' | 'leaderboards' | 'shop' | 'multiplayer';
 
@@ -33,8 +35,36 @@ export type BackendSectionId =
   | 'game-server'
   | 'use-in-game';
 
-/** The project's committed public backend settings, `src/config/game-backend.json` (D38). Never a secret. */
+/** What the Discord Game Client needs to reach CODEWRX Player Services. Public. */
+export interface PlayerServicesSettings {
+  /** The game's platform-wide key, e.g. `cwx-0a1b2c3d4e5f6g7h8i9j`. */
+  gameKey: string;
+
+  /** The App Builder origin that serves Player Services, e.g. `https://codewrx.ai`. */
+  url: string;
+}
+
+/** The first kit version whose Game Backend accepts a sign-in statement signed by CODEWRX (`POST /sign-in/codewrx`). */
+export const KIT_VERSION_WITH_CODEWRX_SIGN_IN = 9;
+
+/** A game key as the settings file may carry it: `cwx-` and 20 lowercase letters or digits. */
+const SETTINGS_GAME_KEY_PATTERN = /^cwx-[a-z0-9]{20}$/;
+
+/**
+ * The project's committed public settings, `src/config/game-backend.json` (D38). Never a secret.
+ *
+ * `enabled` comes first: the one switch for every CODEWRX game service (game-services-gate D1). Then two parts. The
+ * developer's own Game Backend (`gameId` to `kitVersion`), `null` until one is set up. And what every game has
+ * without a backend: CODEWRX sign-in (`playerServices`, stamped by the App Builder) and up to five simple
+ * leaderboards (`defaultLeaderboards`, written by the developer or the agent).
+ */
 export interface ProjectBackendSettings {
+  /**
+   * Whether CODEWRX game services serve this project. Only `false` turns them off: the App Builder then stamps no
+   * key, syncs no boards and opens no Game Services panel, and the developer builds their own services. A missing
+   * or malformed value reads as `true`.
+   */
+  enabled: boolean;
   version: 1;
   gameId: string | null;
   supabaseRef: string | null;
@@ -45,6 +75,16 @@ export interface ProjectBackendSettings {
   /** Services that were Ready when the file was written. */
   services: BackendServiceName[];
   kitVersion: number | null;
+
+  /** Where the game reaches CODEWRX Player Services, or `null` until the App Builder stamps the file. */
+  playerServices: PlayerServicesSettings | null;
+
+  /**
+   * The game's simple leaderboards (at most five), kept exactly as written so a typo is reported rather than
+   * erased; `checkSimpleBoards` reads them. `null` when the file has no such field: the game then has whatever
+   * boards Player Services hold, at first only `high-scores`.
+   */
+  defaultLeaderboards: unknown[] | null;
 }
 
 /** Where the panel writes the settings, relative to the project root. */
@@ -52,6 +92,7 @@ export const PROJECT_BACKEND_SETTINGS_PATH = 'src/config/game-backend.json';
 
 /** The settings of a project with no backend. */
 export const EMPTY_BACKEND_SETTINGS: ProjectBackendSettings = Object.freeze({
+  enabled: true,
   version: 1,
   gameId: null,
   supabaseRef: null,
@@ -60,6 +101,8 @@ export const EMPTY_BACKEND_SETTINGS: ProjectBackendSettings = Object.freeze({
   gameServerUrl: null,
   services: [],
   kitVersion: null,
+  playerServices: null,
+  defaultLeaderboards: null,
 }) as ProjectBackendSettings;
 
 /** Indentation of the written file, in spaces. */
@@ -88,9 +131,103 @@ function readServices(value: unknown): BackendServiceName[] {
 }
 
 /**
+ * Whether an address is one Player Services may be served from: any `https:` address, or `http://localhost` with
+ * or without a port.
+ * @param address - The address as the file carries it.
+ * @returns True when it parses as one of the two.
+ */
+function isPlayerServicesAddress(address: string): boolean {
+  let parsedAddress: URL;
+
+  try {
+    parsedAddress = new URL(address);
+  } catch {
+    return false;
+  }
+
+  const isLocalServer = parsedAddress.protocol === 'http:' && parsedAddress.hostname === 'localhost';
+
+  return parsedAddress.protocol === 'https:' || isLocalServer;
+}
+
+/**
+ * Reads the `playerServices` field, keeping it only when both of its parts are well formed.
+ * @param value - The field's value.
+ * @returns The game key and address, or `null` when either is missing or malformed.
+ */
+function readPlayerServices(value: unknown): PlayerServicesSettings | null {
+  if (typeof value !== 'object' || value === null) {
+    return null;
+  }
+
+  const fields = value as Record<string, unknown>;
+  const gameKey = readText(fields.gameKey);
+  const url = readText(fields.url);
+
+  if (gameKey === null || url === null) {
+    return null;
+  }
+
+  if (!SETTINGS_GAME_KEY_PATTERN.test(gameKey) || !isPlayerServicesAddress(url)) {
+    return null;
+  }
+
+  return { gameKey, url };
+}
+
+/**
+ * Reads the `enabled` field, the gate of every CODEWRX game service (D1).
+ * @param value - The field's value.
+ * @returns `false` only for the boolean `false`; anything else, a missing field included, reads as on.
+ */
+function readGameServicesEnabled(value: unknown): boolean {
+  return value !== false;
+}
+
+/**
+ * Whether CODEWRX game services serve a project, as its settings say (D1, D3).
+ * @param settings - The project's parsed settings.
+ * @returns False only when the file says `"enabled": false`.
+ */
+export function isGameServicesEnabled(settings: Pick<ProjectBackendSettings, 'enabled'>): boolean {
+  return settings.enabled !== false;
+}
+
+/**
+ * Whether a settings file's text already carries the gate the way the App Builder writes it: a boolean `enabled`
+ * and no `signInProvider` left from an older file (D2). A file that does not is rewritten by the stamp the first
+ * time its project opens with the gate on.
+ * @param text - The file's text, or nothing when the file is missing.
+ * @returns True when the text parses and needs no gate rewrite; false for a missing, malformed or older file.
+ */
+export function hasCurrentGateField(text: string | null | undefined): boolean {
+  if (!text) {
+    return false;
+  }
+
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return false;
+  }
+
+  if (typeof parsed !== 'object' || parsed === null) {
+    return false;
+  }
+
+  const fields = parsed as Record<string, unknown>;
+
+  return typeof fields.enabled === 'boolean' && !('signInProvider' in fields);
+}
+
+/**
  * Parses the file text; anything malformed gives `EMPTY_BACKEND_SETTINGS`.
  * @param text - The file's text, or nothing when the file is missing.
- * @returns The settings; unknown fields are dropped and a wrong-typed field reads as empty.
+ * @returns The settings; unknown fields are dropped (an old `signInProvider` among them, D2) and a wrong-typed field
+ *   reads as empty. `enabled` reads as on unless it is `false`. `defaultLeaderboards` is kept as written, invalid
+ *   entries included.
  */
 export function parseProjectBackendSettings(text: string | null | undefined): ProjectBackendSettings {
   if (!text) {
@@ -105,14 +242,22 @@ export function parseProjectBackendSettings(text: string | null | undefined): Pr
     return { ...EMPTY_BACKEND_SETTINGS, services: [] };
   }
 
-  if (typeof parsed !== 'object' || parsed === null || (parsed as { version?: unknown }).version !== 1) {
+  if (typeof parsed !== 'object' || parsed === null) {
     return { ...EMPTY_BACKEND_SETTINGS, services: [] };
   }
 
   const fields = parsed as Record<string, unknown>;
+  const enabled = readGameServicesEnabled(fields.enabled);
+
+  // A file of another version keeps only its gate: an explicit "off" is the developer's choice whatever else it holds.
+  if (fields.version !== 1) {
+    return { ...EMPTY_BACKEND_SETTINGS, services: [], enabled };
+  }
+
   const kitVersion = fields.kitVersion;
 
   return {
+    enabled,
     version: 1,
     gameId: readText(fields.gameId),
     supabaseRef: readText(fields.supabaseRef),
@@ -121,16 +266,53 @@ export function parseProjectBackendSettings(text: string | null | undefined): Pr
     gameServerUrl: readText(fields.gameServerUrl),
     services: readServices(fields.services),
     kitVersion: typeof kitVersion === 'number' && Number.isInteger(kitVersion) ? kitVersion : null,
+    playerServices: readPlayerServices(fields.playerServices),
+    defaultLeaderboards: readSimpleBoardsField(fields.defaultLeaderboards),
   };
 }
 
 /**
- * Pretty JSON with a trailing newline, the way the file is committed.
+ * The settings-file field a project's Player Services status decides.
+ * @param playerServices - The status, or nothing when it could not be read.
+ * @returns `playerServices` as the file holds it; `null` without a status.
+ */
+export function playerServicesFieldsOf(
+  playerServices: PlayerServicesStatus | null | undefined,
+): Pick<ProjectBackendSettings, 'playerServices'> {
+  if (!playerServices) {
+    return { playerServices: null };
+  }
+
+  return { playerServices: { gameKey: playerServices.gameKey, url: playerServices.url } };
+}
+
+/**
+ * Pretty JSON with a trailing newline, the way the file is committed, in the file's own field order: `enabled`
+ * first (always written), `defaultLeaderboards` last. `defaultLeaderboards` is left out while it is `null`, so a file that never had the field does not
+ * gain one.
  * @param settings - The settings to write.
  * @returns The file text.
  */
 export function formatProjectBackendSettings(settings: ProjectBackendSettings): string {
-  return `${JSON.stringify(settings, null, SETTINGS_FILE_INDENT)}\n`;
+  const { defaultLeaderboards, ...rest } = settings;
+  const written: Record<string, unknown> = {
+    enabled: isGameServicesEnabled(rest),
+    version: rest.version,
+    gameId: rest.gameId,
+    supabaseRef: rest.supabaseRef,
+    supabaseUrl: rest.supabaseUrl,
+    publishableKey: rest.publishableKey,
+    gameServerUrl: rest.gameServerUrl,
+    services: rest.services,
+    kitVersion: rest.kitVersion,
+    playerServices: rest.playerServices,
+  };
+
+  if (defaultLeaderboards !== null && defaultLeaderboards !== undefined) {
+    written.defaultLeaderboards = defaultLeaderboards;
+  }
+
+  return `${JSON.stringify(written, null, SETTINGS_FILE_INDENT)}\n`;
 }
 
 /** One line of what setup will add or change, in plain words, and the SQL behind it. */
@@ -193,6 +375,30 @@ export interface SignInSettings {
   activityMappingDone: boolean;
 }
 
+/** What the panel shows about a project's CODEWRX Player Services. */
+export interface PlayerServicesStatus {
+  /** False when this server has no player-services store or Discord application yet. */
+  isConfigured: boolean;
+
+  /** The game's platform-wide key, e.g. `cwx-0a1b2c3d4e5f6g7h8i9j`. */
+  gameKey: string;
+
+  /** The App Builder origin games call, e.g. `https://codewrx.ai`. */
+  url: string;
+
+  /** The name players see on the sign-in question; `''` until the developer names the game. */
+  title: string;
+
+  /** The origins every game may return to (the preview and the two local servers). */
+  fixedReturnAddresses: string[];
+
+  /** The origins the developer added. */
+  returnAddresses: string[];
+
+  /** Whether the game's Player Services run now: `offline` once the owner's plan and its notice have ended. */
+  access: 'open' | 'offline';
+}
+
 /** A project's live backend status (`GET /api/projects/:projectId/backend`). */
 export interface BackendStatus {
   projectId: string;
@@ -209,12 +415,20 @@ export interface BackendStatus {
 
   /** This developer's other projects on the same Supabase project (ids; the browser names them). */
   sharedWith: { projectId: string }[];
+
+  /** The project's CODEWRX Player Services, or `null` when they could not be read. */
+  playerServices: PlayerServicesStatus | null;
 }
 
-/** One project of the caller with a backend (`GET /api/game-backend/projects`). */
+/** One project of the caller with a backend or a signed-in game (`GET /api/game-backend/projects`). */
 export interface BackendProjectEntry {
   projectId: string;
+
+  /** The project's Supabase project ref; `''` for an entry marked `playerServicesOnly`. */
   supabaseRef: string;
+
+  /** True for a project with no Game Backend whose game players signed in to with CODEWRX sign-in. */
+  playerServicesOnly?: boolean;
 }
 
 /** The answer of `GET /api/game-backend/projects`. */

@@ -488,7 +488,7 @@ export const ON_DEMAND_BLOCKS: OnDemandBlock[] = [
     path: 'references/unity-exporter-cli.md',
     url: RAW(AGENT_REPO, 'references/unity-exporter-cli.md'),
     description:
-      'How a Unity project is driven to author and export Babylon Toolkit levels (bt_* commands, the dev server, export rules). Load only when Desktop Client Bridge tools are offered this turn and you are about to use them.',
+      'How a Unity project is driven to author and export Babylon Toolkit levels (the `bt` commands, the dev server, export rules). Load only when Desktop Client Bridge tools are offered this turn and you are about to use them.',
   },
   {
     id: 'unity-editor-commands',
@@ -496,7 +496,7 @@ export const ON_DEMAND_BLOCKS: OnDemandBlock[] = [
     path: 'references/unity-editor-commands.md',
     url: RAW(AGENT_REPO, 'references/unity-editor-commands.md'),
     description:
-      "The unity command catalog: calling conventions, handles, safety rules, async polling, run_script/eval. Load only when Desktop Client Bridge tools are offered and you need a command's details.",
+      "The unity command catalog: calling conventions, handles, safety rules, async polling, `script run` / `script eval`. Load only when Desktop Client Bridge tools are offered and you need a command's details.",
   },
   {
     id: 'unity-cli',
@@ -536,7 +536,7 @@ export const ON_DEMAND_BLOCKS: OnDemandBlock[] = [
     path: 'references/unity-exporter-internals.md',
     url: RAW(AGENT_REPO, 'references/unity-exporter-internals.md'),
     description:
-      'CanvasToolsExporter.BuildProject, EditorBuildType, DefaultProjectFolder, exporter settings, and game levels versus asset containers. Load only when Desktop Client Bridge tools are offered and a bt_* export behaves unexpectedly.',
+      'CanvasToolsExporter.BuildProject, EditorBuildType, DefaultProjectFolder, exporter settings, and game levels versus asset containers. Load only when Desktop Client Bridge tools are offered and a `bt` export behaves unexpectedly.',
   },
 ];
 

@@ -9,6 +9,14 @@
  * Anything unknown is `consent` — the default-deny direction.
  */
 import type { BlenderCompanionOperation, BridgeOperation, UnrealOperation } from './protocol';
+import {
+  BATCH_OPERATIONS_PARAMETER,
+  isPlainRecord,
+  JOB_BATCH_COMMAND,
+  normalizeUnityCommand,
+  splitCommandName,
+  UNITY_COMMAND_MESSAGES,
+} from './unity-command-names';
 import { classifyUnrealTool, type UnrealAccessModeLookup } from './unreal-tiers';
 
 export type BridgeTier = 'allowed' | 'scripts' | 'consent' | 'refused';
@@ -18,27 +26,153 @@ export interface TierDecision {
   reason?: string;
 }
 
-export const SCRIPT_COMMANDS = new Set(['run_script', 'eval', 'eval_file', 'run']);
-export const CONSENT_COMMANDS = new Set([
-  'set_import_settings',
-  'delete_gameobject',
-  'delete_asset',
-  'move_asset',
-  'rename_asset',
-  'package_remove',
-  'package_resolve',
-  'set_player_settings',
-  'set_quality_settings',
-  'set_physics_settings',
-  'set_tags_layers',
-  'set_lighting_settings',
-  'set_navmesh_settings',
-  'set_build_settings',
-  'build_player',
+/** The 1.x commands that run C# the model wrote: the scripts tier. */
+export const SCRIPT_COMMANDS: ReadonlySet<string> = new Set(['script eval', 'script run']);
+
+/** The 1.x commands that change project-wide settings, build, or touch the editor itself: always asked first. */
+export const CONSENT_COMMANDS: ReadonlySet<string> = new Set([
+  'asset set_import_settings',
+  'bt automation',
+  'bt deploy',
+  'build run',
+  'build set_settings',
+  'editor invoke_menu',
+  'editor quit',
+  'lighting set_settings',
+  'navmesh set_settings',
+  'package resolve',
+  'settings.audio set',
+  'settings.graphics set',
+  'settings.input set',
+  'settings.multiplayer_roles set',
+  'settings.physics set',
+  'settings.player set',
+  'settings.quality set',
+  'settings.runtime_pipeline set',
+  'settings.tags_layers set',
+  'settings.time set',
 ]);
-export const CONSENT_COMMAND_PATTERN = /^(delete|remove|move|rename|clear|reset|uninstall)_/;
-export const ALLOWED_COMMAND_PATTERN =
-  /^(get|find|list|search|create|add|set|instantiate|open|save|import|bake|capture|screenshot|console|editor|package_add|package_status|wait_for|recompile|run_tests|bt_|select|apply|assign|attach|duplicate|load|play|stop|pause|refresh|describe|inspect)/;
+
+/** A verb that starts with one of these destroys or moves something, in any group: always asked first. */
+export const DESTRUCTIVE_VERB_PREFIXES: readonly string[] = Object.freeze([
+  'delete',
+  'remove',
+  'move',
+  'rename',
+  'clear',
+  'reset',
+  'uninstall',
+]);
+
+/** The 1.x commands that run straight away. Anything in none of these tables asks first (default deny). */
+export const ALLOWED_COMMANDS: ReadonlySet<string> = new Set([
+  'animation.animator add_layer',
+  'animation.animator add_parameter',
+  'animation.animator add_state',
+  'animation.animator add_transition',
+  'animation.animator create_controller',
+  'animation.animator get_controller',
+  'animation.clip create',
+  'animation.clip get',
+  'animation.clip set_curve',
+  'animation.timeline add_clip',
+  'animation.timeline add_track',
+  'animation.timeline create',
+  'animation.timeline get',
+  'asset create',
+  'asset create_folder',
+  'asset find',
+  'asset get_import_settings',
+  'asset import',
+  'authoring get_root',
+  'authoring set_root',
+  'bt bake_timelines',
+  'bt build_content_manifest',
+  'bt build_game_assets',
+  'bt build_game_assets_status',
+  'bt build_project',
+  'bt deploy_status',
+  'bt deploy_targets',
+  'bt devserver_start',
+  'bt devserver_status',
+  'bt export_animation',
+  'bt export_level',
+  'bt export_prefab',
+  'bt license',
+  'bt refresh',
+  'bt status',
+  'build get_settings',
+  'build list_profiles',
+  'build.target list',
+  'capture game_view',
+  'capture scene_view',
+  'component add',
+  'component get_fields',
+  'component get_properties',
+  'component set_field',
+  'component set_properties',
+  'console get',
+  'console status',
+  'diagnostics get_performance',
+  'editor focus',
+  'editor save_all',
+  'editor search',
+  'editor set_auto_tick',
+  'editor status',
+  'editor.playmode pause',
+  'editor.playmode start',
+  'editor.playmode stop',
+  'gameobject create',
+  'gameobject create_many',
+  'gameobject find',
+  'gameobject get_selection',
+  'gameobject set_active',
+  'gameobject set_layer',
+  'gameobject set_parent',
+  'gameobject set_selection',
+  'gameobject set_tag',
+  'gameobject set_transform',
+  'job wait',
+  'lighting bake',
+  'lighting get_settings',
+  'material get_properties',
+  'material get_shader_properties',
+  'material list_shaders',
+  'material set_properties',
+  'navmesh bake',
+  'navmesh bake_surfaces',
+  'navmesh get_settings',
+  'occlusion bake',
+  'package add',
+  'package status',
+  'prefab apply_overrides',
+  'prefab create',
+  'prefab create_variant',
+  'prefab instantiate',
+  'prefab save_contents',
+  'scene add_to_build',
+  'scene create',
+  'scene get_hierarchy',
+  'scene list_open',
+  'scene open',
+  'scene save',
+  'scene set_active',
+  'script attach',
+  'script create',
+  'script recompile',
+  'script recompile_status',
+  'settings.audio get',
+  'settings.graphics get',
+  'settings.input get',
+  'settings.physics get',
+  'settings.player get',
+  'settings.quality get',
+  'settings.runtime_pipeline get',
+  'settings.tags_layers get',
+  'settings.time get',
+  'test list',
+  'test run',
+]);
 
 export const REFUSED_CLI: Record<string, string> = {
   command: 'use the unity_command tool',
@@ -64,12 +198,20 @@ export const ALLOWED_CLI: Record<string, string[] | '*'> = {
   releases: '*',
   doctor: '*',
   docs: '*',
-  list: '*',
+
+  /*
+   * Unity CLI 1.4.0's read-only verbs: version and changelog report, commands lists, and `wait ready`
+   * only waits for the editor to load — `wait operation` and `preflight` keep the default (consent).
+   */
+  version: '*',
+  changelog: '*',
+  commands: '*',
+  wait: ['ready'],
   editors: ['list', 'path', 'running'],
   projects: ['info', 'verify'],
   vcs: ['diff', 'blame', 'status'],
   assets: ['export'],
-  pipeline: ['list', 'list-versions', 'status'],
+  pipeline: ['editors', 'list-versions', 'status'],
 };
 
 export const CONSENT_CLI = new Set([
@@ -84,58 +226,86 @@ export const CONSENT_CLI = new Set([
   'pipeline',
 ]); // reached only when not ALLOWED above
 
-const RANK: Record<'allowed' | 'scripts' | 'consent', number> = { allowed: 0, scripts: 1, consent: 2 };
+/** How strict each command tier is: a batch takes the strictest tier among its commands. */
+const COMMAND_TIER_RANK: Record<BridgeTier, number> = { allowed: 0, scripts: 1, consent: 2, refused: 3 };
 
 function hasOwn(record: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(record, key);
 }
 
+/**
+ * The tier of one 1.x command name: scripts, then consent (the consent table or a destructive verb in any group), then
+ * allowed; anything else asks first.
+ * @param name - A normalised (1.x) command name.
+ * @returns The tier, with the reason when the command is not recognised.
+ */
 function classifyCommandName(name: string): TierDecision {
   if (SCRIPT_COMMANDS.has(name)) {
     return { tier: 'scripts' };
   }
 
-  if (CONSENT_COMMANDS.has(name) || CONSENT_COMMAND_PATTERN.test(name)) {
+  const { verb } = splitCommandName(name);
+  const isDestructiveVerb = DESTRUCTIVE_VERB_PREFIXES.some((prefix) => verb.startsWith(prefix));
+
+  if (CONSENT_COMMANDS.has(name) || isDestructiveVerb) {
     return { tier: 'consent' };
   }
 
-  if (ALLOWED_COMMAND_PATTERN.test(name)) {
+  if (ALLOWED_COMMANDS.has(name)) {
     return { tier: 'allowed' };
   }
 
-  return { tier: 'consent', reason: 'unrecognised command — asking first' };
+  return { tier: 'consent', reason: UNITY_COMMAND_MESSAGES.unrecognised };
 }
 
-function classifyCommand(name: string, params: Record<string, unknown> | undefined): TierDecision {
-  if (name === 'batch') {
-    const commands = params?.commands;
+/**
+ * The tier of a normalised `job batch`: the highest tier of its inner commands. A batch without an operations list, an
+ * entry without a command name and a nested batch (in any spelling) all ask first.
+ * @param params - The batch's normalised parameters.
+ * @returns The tier, with a reason when the batch itself asks first.
+ */
+function classifyBatch(params: Record<string, unknown>): TierDecision {
+  const operations = params[BATCH_OPERATIONS_PARAMETER];
 
-    if (!Array.isArray(commands)) {
-      return { tier: 'consent', reason: 'a batch without a commands list — asking first' };
-    }
-
-    let highest: TierDecision = { tier: 'allowed' };
-
-    for (const entry of commands) {
-      const innerName = entry && typeof entry === 'object' ? (entry as { name?: unknown }).name : undefined;
-
-      if (typeof innerName !== 'string') {
-        return { tier: 'consent', reason: 'a batch entry without a command name — asking first' };
-      }
-
-      // A nested batch is never unwrapped: it is classified by its name alone (unrecognised → consent).
-      const inner = innerName === 'batch' ? { tier: 'consent' as const } : classifyCommandName(innerName);
-      const innerRank = RANK[inner.tier as keyof typeof RANK];
-
-      if (innerRank > RANK[highest.tier as keyof typeof RANK]) {
-        highest = inner;
-      }
-    }
-
-    return highest;
+  if (!Array.isArray(operations)) {
+    return { tier: 'consent', reason: UNITY_COMMAND_MESSAGES.batchWithoutList };
   }
 
-  return classifyCommandName(name);
+  let highest: TierDecision = { tier: 'allowed' };
+
+  for (const entry of operations) {
+    // Normalising moved every legacy entry `name` to `command`, so `command` is the only name left to read.
+    const innerName: unknown = isPlainRecord(entry) ? entry.command : undefined;
+
+    if (typeof innerName !== 'string') {
+      return { tier: 'consent', reason: UNITY_COMMAND_MESSAGES.batchEntryWithoutName };
+    }
+
+    // A nested batch is never unwrapped: its entries were normalised one level only, so `batch` is `job batch` here.
+    if (innerName === JOB_BATCH_COMMAND) {
+      return { tier: 'consent', reason: UNITY_COMMAND_MESSAGES.nestedBatch };
+    }
+
+    const inner = classifyCommandName(innerName);
+
+    if (COMMAND_TIER_RANK[inner.tier] > COMMAND_TIER_RANK[highest.tier]) {
+      highest = inner;
+    }
+  }
+
+  return highest;
+}
+
+/**
+ * The tier of a `unity.command`: its name and parameters are normalised to 1.x first, then classified.
+ * @param name - The command name the model sent (1.x or a 0.x legacy name).
+ * @param params - The parameters the model sent.
+ * @returns The tier.
+ */
+function classifyCommand(name: string, params: unknown): TierDecision {
+  const command = normalizeUnityCommand(name, params);
+
+  return command.name === JOB_BATCH_COMMAND ? classifyBatch(command.params) : classifyCommandName(command.name);
 }
 
 function classifyCli(args: string[]): TierDecision {

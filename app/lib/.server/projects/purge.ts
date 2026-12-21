@@ -2,10 +2,10 @@
  * Deleting a project forgets what the platform knows about it (SPEC §4.5.4d, §4.8, §5).
  *
  * The project itself is a folder on the user's computer, and the browser removes or keeps that. What is here
- * is its record, the AI sessions of its chats, its render records and its VM, and whatever an older version of
- * the app had stored. `DELETE /api/projects/:id` and account deletion (§4.5.1) share this one function: two
- * lists of the same deletes would diverge, and the second caller would leave data behind while reporting
- * success.
+ * is its record, the AI sessions of its chats, its render records, its VM and its CODEWRX Player Services game,
+ * and whatever an older version of the app had stored. `DELETE /api/projects/:id` and account deletion (§4.5.1)
+ * share this one function: two lists of the same deletes would diverge, and the second caller would leave data
+ * behind while reporting success.
  *
  * `delete-leaves-nothing.spec.ts` drives the ROUTE and asserts the property (after a delete, storage
  * holds nothing belonging to that project), so it covers this module too.
@@ -17,6 +17,7 @@ import { deleteSandbox } from '~/lib/.server/sandbox/service';
 import { mediaTaskPrefix } from '~/lib/.server/media/store';
 import { getObjectStore } from '~/lib/.server/storage';
 import { getMonitor } from '~/lib/.server/monitoring';
+import { deleteGameOfProject } from '~/lib/.server/player-services/cleanup';
 import { createScopedLogger } from '~/utils/logger';
 import type { Project } from './types';
 
@@ -131,6 +132,13 @@ export async function purgeProject(project: Project, options: PurgeProjectOption
       });
     }
   }
+
+  /*
+   * The project's CODEWRX Player Services game (codewrx-player-services D14): its registry row and, in the
+   * Player Services store, its boards, scores, agreements and sessions. Never throws: a store that cannot be
+   * reached is logged and monitored (`player-services.delete-game`) and never blocks the delete.
+   */
+  await deleteGameOfProject(project.id, context);
 
   /*
    * The row goes last. The flat creation charge is NOT given back (owner, 2026-12-12): it paid for the

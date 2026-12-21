@@ -26,6 +26,7 @@ import {
   type BridgeToolName,
   PROJECT_PATH_DESCRIPTIONS,
   PROJECT_TARGET_DESCRIPTIONS,
+  UNITY_COMMAND_NAME_DESCRIPTION,
   UNITY_PROJECT_NAME_DESCRIPTION,
   UNREAL_ARGUMENT_DESCRIPTIONS,
 } from '~/lib/.server/agent/bridge-tools';
@@ -104,7 +105,7 @@ export const MANAGED_BRIDGE_TOOLS: readonly BetaManagedAgentsCustomToolParams[] 
     ...PROJECT_ARGUMENT,
   }),
   bridgeTool('unity_command', {
-    name: str('The command name, e.g. "set_transform".'),
+    name: str(UNITY_COMMAND_NAME_DESCRIPTION),
     params: { type: 'object', description: "The command's parameters as a JSON object." },
     ...PROJECT_ARGUMENT,
   }),

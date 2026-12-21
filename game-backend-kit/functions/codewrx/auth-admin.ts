@@ -1,6 +1,7 @@
 /**
  * The Supabase Auth calls the function makes (*API usage*): read the account behind a player's token, and
- * the admin calls — create an account, read one, make a one-time sign-in link, delete an account.
+ * the admin calls — create an account, read one, make a one-time sign-in link, refresh an account's
+ * `app_metadata`, delete an account.
  *
  * Admin calls carry the secret key; nothing here logs a token, a key or an answer body.
  */
@@ -174,6 +175,27 @@ export async function createSignInTokenHash(environment: FunctionEnvironment, em
   const tokenHash = answer?.hashed_token ?? properties?.hashed_token;
 
   return typeof tokenHash === 'string' && tokenHash.length > 0 ? tokenHash : null;
+}
+
+/**
+ * Merges fields into an account's `app_metadata` (`PUT /auth/v1/admin/users/{id}`). Auth keeps every field
+ * the body does not name, so only the given ones change.
+ *
+ * @param environment - The function's settings.
+ * @param accountId - The account id.
+ * @param appMetadata - The fields to write. Only the service can write `app_metadata`.
+ * @returns `true` when Auth stored them.
+ */
+export async function updateAccountMetadata(
+  environment: FunctionEnvironment,
+  accountId: string,
+  appMetadata: Record<string, unknown>,
+): Promise<boolean> {
+  const path = `/admin/users/${encodeURIComponent(accountId)}`;
+  const body = { app_metadata: appMetadata };
+  const response = await sendAuthRequest(environment, path, { method: 'PUT', body }, environment.secretKey);
+
+  return response?.ok ?? false;
 }
 
 /**

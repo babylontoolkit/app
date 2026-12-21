@@ -13,7 +13,7 @@ import {
 } from './bridge-notes';
 
 const hello = (overrides: Partial<BridgeHello> = {}): BridgeHello => ({
-  protocol: 5,
+  protocol: 6,
   helperVersion: '1.1.0',
   os: 'darwin',
   projectsDir: 'Unity',
@@ -238,14 +238,14 @@ describe('bridgeTurnNotes', () => {
     const notes = bridgeTurnNotes({
       bridgeTurn: { state: 'offline', device: { name: 'Studio Mac' } },
       finishedJobs: [
-        { id: 'brg_1', operation: 'unity_command bt_export_level', status: 'succeeded', resultText: 'Exported.' },
-        { id: 'brg_2', operation: 'unity_command save_all', status: 'cancelled', error: 'not picked up' },
+        { id: 'brg_1', operation: 'unity_command bt export_level', status: 'succeeded', resultText: 'Exported.' },
+        { id: 'brg_2', operation: 'unity_command editor save_all', status: 'cancelled', error: 'not picked up' },
       ],
     });
 
     const jobs = notes.find((n) => n.startsWith('# Desktop Client Bridge jobs finished since your last turn'))!;
-    expect(jobs).toContain('- brg_1 unity_command bt_export_level: succeeded\n  Exported.');
-    expect(jobs).toContain('- brg_2 unity_command save_all: cancelled — not picked up');
+    expect(jobs).toContain('- brg_1 unity_command bt export_level: succeeded\n  Exported.');
+    expect(jobs).toContain('- brg_2 unity_command editor save_all: cancelled — not picked up');
   });
 
   it('a 1000-char resultText is truncated to 400', () => {

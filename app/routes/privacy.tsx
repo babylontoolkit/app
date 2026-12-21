@@ -5,6 +5,10 @@
  * Two disclosures must stay true: Anthropic stores the agent sessions and they are not covered by Zero
  * Data Retention (§3), and projects and chats exist only on the user's computer, so we cannot recover
  * them (§4.5.4d). Adding a vendor that receives user data, or keeping anything new, means adding it here.
+ *
+ * The section `Players of games made here` is for people with no account here: it lists exactly what CODEWRX
+ * Player Services keep about a player (codewrx-player-services D1, D10, D12) and how it is removed. Change what
+ * the player-services store holds and that section together.
  */
 import { json, type MetaFunction } from '@remix-run/cloudflare';
 import { LegalList, LegalPage, LegalSection, SupportLink } from '~/components/legal/LegalPage';
@@ -118,7 +122,11 @@ export default function Privacy() {
             <strong>KIE and fal</strong>: pictures, video and sound.
           </li>
           <li>
-            <strong>Supabase</strong>: accounts and our database.
+            <strong>Supabase</strong>: accounts and our database, and a separate database for what we keep about players
+            of games.
+          </li>
+          <li>
+            <strong>Discord</strong>: sign-in for players of the games made here.
           </li>
           <li>
             <strong>Amazon Web Services</strong>: our servers, and storage for the games you share.
@@ -159,6 +167,57 @@ export default function Privacy() {
         <p>
           Games are made by our users, so a game may collect information of its own. Report it from our Gallery if one
           asks for something it should not.
+        </p>
+      </LegalSection>
+
+      <LegalSection title="Players of games made here">
+        <p>
+          This part is for people who play a game made with {brand.company}, with or without an account here. A game
+          made here can let you sign in with Discord. We run that sign-in for the game, and a simple leaderboard. This
+          is what we keep about you as a player:
+        </p>
+        <LegalList>
+          <li>
+            <strong>Who you are on Discord.</strong> Your Discord ID, username, display name and avatar, as Discord
+            sends them to us when you sign in.
+          </li>
+          <li>
+            <strong>Your agreements.</strong> Which games you agreed to sign in to.
+          </li>
+          <li>
+            <strong>Your scores.</strong> The scores you post to a game’s simple leaderboards.
+          </li>
+        </LegalList>
+        <p>
+          <strong>We do not ask Discord for your email address, and we do not keep one.</strong> A game needs to know
+          who is playing and which name to show beside a score. It does not need a way to write to you, so we ask
+          Discord only who you are.
+        </p>
+        <p>
+          A game learns who you are only after you agree, for that game. The first time you sign in to a game, we name
+          the game and its developer and ask whether to share your Discord name with it. If you say no, the game is told
+          nothing about you. If you agree, that game is given your Discord ID, your Discord names and your avatar.
+          Another game asks again, even one by the same developer.
+        </p>
+        <p>
+          Some games also keep saves, a profile or purchases in a backend their developer runs. The developer holds that
+          information, not us. Ask in the game, or ask its developer, about it.
+        </p>
+        <p>To have what we keep removed:</p>
+        <LegalList>
+          <li>
+            <strong>In the game.</strong> A game can offer to delete your account. That removes your agreement and your
+            scores for that game, and the game asks again if you ever sign in to it.
+          </li>
+          <li>
+            <strong>By writing to us.</strong> Write to <SupportLink subject="Remove my player information" /> with your
+            Discord ID or username. We then remove everything listed above, for every game.
+          </li>
+        </LegalList>
+        <p>
+          If a developer hid you from a game’s leaderboards, that game keeps your Discord ID on its hidden list until
+          you ask us to remove it. When a developer deletes a game’s project, the agreements and scores we keep for that
+          game are deleted with it.
         </p>
       </LegalSection>
 

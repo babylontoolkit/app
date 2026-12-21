@@ -221,11 +221,17 @@ export async function readOpenProjectBackendSettings(): Promise<ProjectBackendSe
 
 /**
  * Writes the open project's backend settings and saves them to its folder (D38).
+ *
+ * Settings built from a status (which never carries the game's simple leaderboards) leave `defaultLeaderboards` `null`;
+ * the file's own list is then kept, so no panel action erases boards the developer listed. Pass a list, `[]`
+ * included, to change it.
  * @param settings - The settings, as the status answered them.
  */
 export async function saveProjectBackendSettings(settings: ProjectBackendSettings): Promise<void> {
   const { workbenchStore } = await import('~/lib/stores/workbench');
+  const defaultLeaderboards =
+    settings.defaultLeaderboards ?? (await readOpenProjectBackendSettings()).defaultLeaderboards;
 
-  await workbenchStore.createFile(SETTINGS_FILE, formatProjectBackendSettings(settings));
+  await workbenchStore.createFile(SETTINGS_FILE, formatProjectBackendSettings({ ...settings, defaultLeaderboards }));
   await workbenchStore.saveFile(SETTINGS_FILE);
 }

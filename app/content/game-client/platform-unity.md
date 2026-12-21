@@ -9,13 +9,17 @@ itself, and the page needs nothing but its Game Backend settings.
 
 | Where | What it does |
 |---|---|
-| Template `src/config/game-backend.json` and `src/config/gameClient.ts` | The game's public settings and its one client, `null` until the project has a Game Backend (Backend, beside Media, in the App Builder). |
+| Template `src/config/game-backend.json` and `src/config/gameClient.ts` | The game's public settings and its one client, `null` while `"enabled": false` turns CODEWRX game services off. |
 | Template `src/messaging/GameClientBridge.ts` | `startGameClientBridge(bus, gameClient)`, started by `src/unity/system/unity.tsx` with the frame's bus. It answers the game's calls and forwards the client's events. |
+| Template `src/components/PlayerSignIn.tsx` | The default sign-in button and player chip, bottom right, shown on every page but the game while the game signs in with CODEWRX. Signed in, it shows the player's avatar and name; its menu has High scores (the top 5 of the game's first board) and Sign out. It uses the client the bridge serves, so a sign-in from the chip reaches the game as `signedIn`, and a sign-in from the game updates the chip. |
 | Package `com.codewrx.webmessagebus`, `Runtime/CodewrxGameClient.cs` | `CodewrxGameClient.Call(part, method, params arguments)` and the `EventReceived` event. |
 | Test project `Assets/Samples/GameClientSample/` | The sample: `GameClientSampleMenu` (sign in, save, post a score, buy a test item, join a room) and `Editor/GameClientSampleSceneBuilder`, which makes its scene. |
 
-Without a Game Backend every call answers `refused` `notConfigured`, so a game can ship its online menu before the
-backend exists.
+CODEWRX sign-in is on as soon as the App Builder writes the project's game key into `src/config/game-backend.json`
+(`playerServices`), the first time the project opens: sign-in and leaderboards work through CODEWRX with or without a
+Game Backend, and the sign-in button shows. `"enabled": false`, the first field of the same file, turns CODEWRX game services off: the client is `null`, the sign-in button is not shown, and every call answers `refused` `notConfigured`, so you build your own services. A missing `enabled` reads as on. The settings file is the
+only place the client's settings come from.
+
 
 ## Calling the client
 

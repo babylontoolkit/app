@@ -4,9 +4,9 @@
  *
  * `verify_jwt` is off, so every route checks its own caller: admin routes compare `x-codewrx-admin-key`
  * here, player routes check the player's token in their handler, `/scores/relay` checks the game's score key
- * in its handler, `/xsolla/:gameId` checks Xsolla's signature in its handler, and `/activity/sign-in` trusts
- * only the Discord code. Browser-facing routes (`/activity/*`, `/account/*`, `/shop/*`) allow any origin; the others
- * send no CORS headers.
+ * in its handler, `/xsolla/:gameId` checks Xsolla's signature in its handler, `/activity/sign-in` trusts
+ * only the Discord code, and `/sign-in/codewrx` trusts only a statement CODEWRX signed. Browser-facing routes
+ * (`/activity/*`, `/sign-in/*`, `/account/*`, `/shop/*`) allow any origin; the others send no CORS headers.
  *
  * A later kit task adds its routes to `ROUTES`. A path segment written `:name` matches any one segment and is
  * handed to the handler as `parameters.name`. A route marked `requiresOnline` changes something, so it is refused
@@ -33,6 +33,7 @@ import {
   statusForDatabaseCode,
   type RouteAnswer,
 } from './answers';
+import { signInFromCodewrx } from './codewrx-sign-in';
 import type { FunctionEnvironment } from './environment';
 import { refreshPass } from './pass';
 import { callRpc } from './postgrest';
@@ -47,7 +48,7 @@ type RouteCaller = 'admin' | 'anyone';
 type RouteParameters = Record<string, string>;
 
 /** One route of the function. */
-interface RouteDefinition {
+export interface RouteDefinition {
   /** The path after `/codewrx`, e.g. `/pass/refresh` or `/xsolla/:gameId`. */
   path: string;
 
@@ -74,7 +75,7 @@ const FUNCTION_PATH_PREFIX = '/codewrx';
 const ADMIN_KEY_HEADER = 'x-codewrx-admin-key';
 
 /** Paths a browser calls, which therefore answer CORS. */
-const BROWSER_PATH_PREFIXES = ['/activity/', '/account/', '/shop/'];
+const BROWSER_PATH_PREFIXES = ['/activity/', '/sign-in/', '/account/', '/shop/'];
 
 /** The CORS headers of a browser-facing route. */
 const CORS_HEADERS: Record<string, string> = {
@@ -84,9 +85,10 @@ const CORS_HEADERS: Record<string, string> = {
 };
 
 /** Every route of the function. Each is `POST`. */
-const ROUTES: readonly RouteDefinition[] = [
+export const ROUTES: readonly RouteDefinition[] = [
   { path: '/pass/refresh', caller: 'admin', handle: handlePassRefresh },
   { path: '/activity/sign-in', caller: 'anyone', handle: signInFromActivity },
+  { path: '/sign-in/codewrx', caller: 'anyone', handle: signInFromCodewrx },
   { path: '/account/delete', caller: 'anyone', handle: deleteOwnAccount },
   { path: '/scores/relay', caller: 'anyone', handle: relayScore },
   { path: '/admin/discord-secret', caller: 'admin', handle: saveDiscordSecret },
@@ -108,9 +110,14 @@ const ROUTES: readonly RouteDefinition[] = [
  *
  * @param request - The request.
  * @param environment - The function's settings.
+ * @param routes - The route table. Default: `ROUTES`. A test hands in an older kit's table.
  * @returns The JSON answer. Never throws: an unexpected failure is a 500 `server_error`, with nothing logged.
  */
-export async function handleRequest(request: Request, environment: FunctionEnvironment): Promise<Response> {
+export async function handleRequest(
+  request: Request,
+  environment: FunctionEnvironment,
+  routes: readonly RouteDefinition[] = ROUTES,
+): Promise<Response> {
   const path = routePathOf(new URL(request.url).pathname);
   const allowsBrowsers = BROWSER_PATH_PREFIXES.some((prefix) => path.startsWith(prefix));
 
@@ -120,7 +127,7 @@ export async function handleRequest(request: Request, environment: FunctionEnvir
       : new Response(null, { status: HTTP_STATUS.notFound });
   }
 
-  const answer = await answerRoute(request, environment, path).catch(() =>
+  const answer = await answerRoute(request, environment, path, routes).catch(() =>
     refuse(HTTP_STATUS.serverError, 'server_error'),
   );
   const headers: Record<string, string> = {
@@ -150,10 +157,16 @@ function routePathOf(pathname: string): string {
  * @param request - The request.
  * @param environment - The function's settings.
  * @param path - The route path.
+ * @param routes - The route table.
  * @returns The route's answer, `not_found`, `not_allowed`, or `backend_offline` for a change while offline.
  */
-async function answerRoute(request: Request, environment: FunctionEnvironment, path: string): Promise<RouteAnswer> {
-  const matched = matchRoute(path);
+async function answerRoute(
+  request: Request,
+  environment: FunctionEnvironment,
+  path: string,
+  routes: readonly RouteDefinition[],
+): Promise<RouteAnswer> {
+  const matched = matchRoute(path, routes);
 
   if (!matched || request.method !== 'POST') {
     return refuse(HTTP_STATUS.notFound, 'not_found');
@@ -174,12 +187,13 @@ async function answerRoute(request: Request, environment: FunctionEnvironment, p
  * Finds the route of a path. A `:name` segment of a route matches any one non-empty segment.
  *
  * @param path - The route path, e.g. `/xsolla/kart-racer`.
+ * @param routes - The route table.
  * @returns The route and its parameters, or `null` when none matches.
  */
-function matchRoute(path: string): MatchedRoute | null {
+function matchRoute(path: string, routes: readonly RouteDefinition[]): MatchedRoute | null {
   const pathSegments = path.split('/');
 
-  for (const route of ROUTES) {
+  for (const route of routes) {
     const routeSegments = route.path.split('/');
 
     if (routeSegments.length !== pathSegments.length) {

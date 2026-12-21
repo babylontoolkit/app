@@ -112,14 +112,14 @@ export interface Brand {
 
 export const brand: Brand = {
   productName: 'Project Manager',
-  productTitle: '3D GAME BUILDER',
+  productTitle: 'WEB GAME BUILDER',
   productFullName: 'Web Game Development Studio',
   productSlug: 'codewrx-web-game-builder',
-  tagline: 'Create 3D Games With AI',
+  tagline: 'Create WebGames With AI',
   metaDescription:
-    'Create 3D web games with AI using ThreeJS, BabylonJS, Unity Engine or Unreal Engine — describe your game and watch it come to life.',
+    'Create web games with AI using your favorite html platform — describe your game and watch it come to life.',
   intro: {
-    heading: 'Build A 3D Web Game',
+    heading: 'Build A Web Game',
     subheading: 'Describe your game and watch it come to life — ready in minutes, exportable as real projects.',
   },
   poweredBy: {

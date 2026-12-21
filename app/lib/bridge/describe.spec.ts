@@ -9,23 +9,76 @@ describe('describeOperation — the exact operation a consent prompt shows (T25 
     );
   });
 
-  it('unity.command → unity command <name> --k v …, with the parameters (strings bare or quoted, others as JSON)', () => {
+  it('unity.command → unity command <group> <verb> -- --k v …, with the parameters (strings bare or quoted, others as JSON)', () => {
     expect(
       describeOperation({
         kind: 'unity.command',
-        name: 'delete_gameobject',
+        name: 'gameobject delete',
         params: { target: '/Level/Old Crate', includeChildren: true, ids: [1, 2] },
       }),
-    ).toBe('unity command delete_gameobject --target "/Level/Old Crate" --includeChildren true --ids [1,2]');
-    expect(describeOperation({ kind: 'unity.command', name: 'save_all', params: {} })).toBe('unity command save_all');
+    ).toBe('unity command gameobject delete -- --target "/Level/Old Crate" --includeChildren true --ids [1,2]');
+    expect(describeOperation({ kind: 'unity.command', name: 'editor save_all', params: {} })).toBe(
+      'unity command editor save_all',
+    );
+  });
+
+  it('consent line for gameobject delete', () => {
+    const text = describeOperation({
+      kind: 'unity.command',
+      name: 'gameobject delete',
+      params: { target: 'Crate' },
+      target: { engine: 'unity', project: 'Kart' },
+    });
+
+    expect(text).toContain('unity command gameobject delete');
+    expect(text).toContain('-- --target');
+    expect(text).toBe('unity command gameobject delete --project-path Kart -- --target Crate');
+  });
+
+  it('consent line for legacy delete_gameobject', () => {
+    const text = describeOperation({
+      kind: 'unity.command',
+      name: 'delete_gameobject',
+      params: { target: 'Crate' },
+      target: { engine: 'unity', project: 'My Kart' },
+    });
+
+    expect(text).toContain('gameobject delete');
+    expect(text).toContain('(sent as delete_gameobject)');
+    expect(text).toBe(
+      'unity command gameobject delete --project-path "My Kart" -- --target Crate (sent as delete_gameobject)',
+    );
+  });
+
+  it('a legacy command shows its normalised parameters', () => {
+    expect(
+      describeOperation({ kind: 'unity.command', name: 'run_script', params: { file: 'B.cs', timeout_ms: 1500 } }),
+    ).toBe('unity command script run -- --file B.cs --timeout 2 (sent as run_script)');
+  });
+
+  it('renamed legacy parameters move to the end, in the order the helper sends them', () => {
+    expect(
+      describeOperation({
+        kind: 'unity.command',
+        name: 'capture_game_view',
+        params: { save_path: 'a.png', max_resolution: 512 },
+      }),
+    ).toBe('unity command capture game_view -- --max-resolution 512 --output-path a.png (sent as capture_game_view)');
   });
 
   it('a long rendering is cut at ~200 characters with an ellipsis', () => {
     const text = describeOperation({ kind: 'unity.command', name: 'set_text', params: { text: 'x'.repeat(500) } });
 
     expect(text.length).toBe(MAX_OPERATION_TEXT);
-    expect(text.startsWith('unity command set_text --text ')).toBe(true);
+    expect(text.startsWith('unity command set_text -- --text ')).toBe(true);
     expect(text.endsWith('…')).toBe(true);
+  });
+
+  it('a long legacy rendering is cut before its (sent as …) note, which is kept whole', () => {
+    const text = describeOperation({ kind: 'unity.command', name: 'set_transform', params: { text: 'x'.repeat(500) } });
+
+    expect(text.length).toBe(MAX_OPERATION_TEXT);
+    expect(text.endsWith('… (sent as set_transform)')).toBe(true);
   });
 
   it('scripts → the entry and the first line of the source', () => {
@@ -106,7 +159,12 @@ describe('consentTarget — the project a consent prompt names', () => {
   it('is the project the operation works in, whatever its engine', () => {
     expect(
       consentTarget(
-        { kind: 'unity.command', name: 'delete_x', params: {}, target: { engine: 'unity', project: 'Archive/Kart' } },
+        {
+          kind: 'unity.command',
+          name: 'gameobject delete',
+          params: {},
+          target: { engine: 'unity', project: 'Archive/Kart' },
+        },
         'Studio Mac',
       ),
     ).toBe('Unity project Archive/Kart');

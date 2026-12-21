@@ -148,6 +148,13 @@ aws ssm put-parameter --name /btk/staging/GAME_BACKEND_ACCESS_COOKIE_KEY --type 
 # Optional: "Connect with Supabase" (OAuth). Unset = developers paste a Supabase personal access token instead.
 aws ssm put-parameter --name /btk/staging/SUPABASE_OAUTH_CLIENT_ID --type SecureString --value '<OAuth app client id>'
 aws ssm put-parameter --name /btk/staging/SUPABASE_OAUTH_CLIENT_SECRET --type SecureString --value '<OAuth app client secret>'
+# CODEWRX Player Services: sign-in and simple leaderboards for every game. Optional: unset = Player Services show
+# as not set up. The first four are all or none. Step by step in ACCOUNTS-AND-PAYMENTS-SETUP.md, part 5.
+aws ssm put-parameter --name /btk/staging/PLAYER_SERVICES_SUPABASE_URL --type String --value 'https://<store ref>.supabase.co'   # the store: its own Supabase project, never the platform's
+aws ssm put-parameter --name /btk/staging/PLAYER_SERVICES_SUPABASE_SECRET_KEY --type SecureString --value '<secret API key of the store>'
+aws ssm put-parameter --name /btk/staging/PLAYER_SERVICES_DISCORD_CLIENT_ID --type SecureString --value '<CODEWRX Discord application client id>'
+aws ssm put-parameter --name /btk/staging/PLAYER_SERVICES_DISCORD_CLIENT_SECRET --type SecureString --value '<its client secret>'
+# Optional, tests only: PLAYER_SERVICES_DISCORD_URL replaces https://discord.com with a stand-in. Never set it on a deployed server.
 ```
 
 **The Supabase OAuth app** (only for "Connect with Supabase"; one per env). Register it in the Supabase dashboard
@@ -335,7 +342,11 @@ Create `deployment-staging.json` (CI renders this template with SSM values):
         "GAME_BACKEND_PASS_PRIVATE_KEY": "<from SSM>",
         "GAME_BACKEND_ACCESS_COOKIE_KEY": "<from SSM>",
         "SUPABASE_OAUTH_CLIENT_ID": "<from SSM>",
-        "SUPABASE_OAUTH_CLIENT_SECRET": "<from SSM>"
+        "SUPABASE_OAUTH_CLIENT_SECRET": "<from SSM>",
+        "PLAYER_SERVICES_SUPABASE_URL": "<from SSM>",
+        "PLAYER_SERVICES_SUPABASE_SECRET_KEY": "<from SSM>",
+        "PLAYER_SERVICES_DISCORD_CLIENT_ID": "<from SSM>",
+        "PLAYER_SERVICES_DISCORD_CLIENT_SECRET": "<from SSM>"
       }
     }
   },
@@ -346,6 +357,10 @@ Create `deployment-staging.json` (CI renders this template with SSM values):
   }
 }
 ```
+
+The four `PLAYER_SERVICES_*` values are optional: unset = Player Services show as not set up, and nothing else
+changes. Leave the four lines out until the store and the Discord application exist. `PLAYER_SERVICES_DISCORD_URL`
+is for tests and is never part of a deployment.
 
 ```bash
 aws lightsail create-container-service-deployment \
@@ -407,6 +422,7 @@ DNS: CNAME `staging.codewrx.ai` → the Lightsail service hostname. (Prod: same 
 - [ ] After changing payment keys, look at **Settings → Admin → Payments**: with ALL keys of a company missing its messages are only logged and answered 500, with no alert. Partly set keys do alert.
 - [ ] **Supabase Auth:** set Site URL + redirect URLs to the env domain (and OAuth providers' consoles: Google/GitHub redirect URIs).
 - [ ] **Closed beta (invite list):** keep **"Confirm email" ON** in the platform's Supabase project (Authentication → Providers → Email) — the invite list trusts the email address, and only a confirmed address proves the person owns it. Set `WHITELIST_EMAILS` (SSM) to the owner's email, comma separated, so the first account can be created while the door is closed; those entries are always allowed. `WHITELIST_ENABLED` is only the switch's starting position: unset or `false` = off, any other value = on (`.env.example` ships `true`), and once **Settings → Admin → Closed beta** saves, the panel wins over it. The saved list is one object, `access/whitelist.json`, in the env's object store — no migration. Admins are always allowed. If the list cannot be read, non-admins are refused with a "try again" message; it never opens by accident.
+- [ ] **CODEWRX Player Services** (optional; unset = Player Services show as not set up): in the CODEWRX Discord application, under OAuth2, add the redirect `https://staging.codewrx.ai/players/sign-in/callback` (prod: `https://codewrx.ai/players/sign-in/callback`). Install the store with `node scripts/player-services-store.mjs setup`, then `check`, which must end with `acting as a player: ok`. Put `PLAYER_SERVICES_SUPABASE_URL`, `PLAYER_SERVICES_SUPABASE_SECRET_KEY`, `PLAYER_SERVICES_DISCORD_CLIENT_ID` and `PLAYER_SERVICES_DISCORD_CLIENT_SECRET` into SSM → redeploy. `PLAYER_SERVICES_DISCORD_URL` stays unset. A new project's Backend panel then shows both Player Services rows as `Ready`. Step by step in **ACCOUNTS-AND-PAYMENTS-SETUP.md**, part 5.
 - [ ] **GitHub doc-sync webhook (Phase 3):** on `codewrxai/agent` and `/skills` repos → `https://.../api/admin/webhooks/github`, secret from SSM, push events only.
 - [x] **CodeSandbox commercial terms — CONFIRMED by owner 2026-07-29.** VM credits are pre-purchased
       and the plan covers embedding VM previews and reselling that VM time to users. (Original gate:

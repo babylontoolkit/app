@@ -4,7 +4,10 @@
  * The game passes the `code` the Embedded App SDK's `authorize` gave it. The function exchanges it with
  * Discord (client secret from Vault), reads the player's Discord user, finds their account by Discord id —
  * the same account a browser Discord sign-in made — or creates one, and answers a one-time `tokenHash` the
- * Discord Game Client redeems with `verifyOtp({ type: 'magiclink', token_hash })`.
+ * Discord Game Client redeems with `verifyOtp({ type: 'magiclink', token_hash })`. It also answers Discord's
+ * access token from the same exchange as `discordAccessToken`, which the game hands to the Embedded App
+ * SDK's `authenticate` for commands such as `setActivity`. The token goes back only to the player whose code it
+ * was, and only in this answer: the function never keeps it.
  *
  * The Discord code is the only proof, so nothing here trusts the request beyond it. Refusals:
  * `code_invalid` (Discord refused the code — forged, expired or already used), `discord_busy` (Discord could
@@ -13,7 +16,8 @@
  * 🔴 The code, Discord's tokens and the token hash are secrets: never logged.
  */
 import { answerOk, HTTP_STATUS, readJsonObject, refuse, statusForDatabaseCode, type RouteAnswer } from './answers';
-import { createAccount, createSignInTokenHash, readAccount, type AuthAccount } from './auth-admin';
+import { createSignInTokenHash } from './auth-admin';
+import { findOrCreateDiscordAccount, type DiscordUser } from './discord-accounts';
 import type { FunctionEnvironment } from './environment';
 import { callRpc } from './postgrest';
 
@@ -22,9 +26,6 @@ const DISCORD_API_URL = 'https://discord.com/api';
 
 /** Discord's image server, for avatars. */
 const DISCORD_CDN_URL = 'https://cdn.discordapp.com';
-
-/** The domain of the placeholder address an account gets when Discord gives no verified email. */
-const PLACEHOLDER_EMAIL_DOMAIN = 'players.codewrx.invalid';
 
 /** The longest Discord code accepted, in characters. */
 const MAXIMUM_CODE_LENGTH = 512;
@@ -41,24 +42,19 @@ interface DiscordApplication {
   clientSecret: string | null;
 }
 
-/** The parts of Discord's `/users/@me` the sign-in uses. */
-interface DiscordUser {
-  id: string;
-  username: string;
-  displayName: string;
-  avatarUrl: string | null;
-  verifiedEmail: string | null;
-}
-
-/** What talking to Discord gave: the player, or why not. */
-type DiscordLookup = { kind: 'user'; user: DiscordUser } | { kind: 'refused'; reason: ActivitySignInRefusal };
+/**
+ * What talking to Discord gave: the player with Discord's access token from the code exchange, or why not.
+ */
+type DiscordLookup =
+  | { kind: 'user'; user: DiscordUser; accessToken: string }
+  | { kind: 'refused'; reason: ActivitySignInRefusal };
 
 /**
  * Handles `POST /activity/sign-in` with body `{ code }`.
  *
  * @param request - The request.
  * @param environment - The function's settings.
- * @returns `{ ok: true, tokenHash }`, or a refusal.
+ * @returns `{ ok: true, tokenHash, discordAccessToken }`, or a refusal.
  */
 export async function signInFromActivity(request: Request, environment: FunctionEnvironment): Promise<RouteAnswer> {
   const body = await readJsonObject(request);
@@ -92,10 +88,12 @@ export async function signInFromActivity(request: Request, environment: Function
     return refuse(statusForRefusal(lookup.reason), lookup.reason);
   }
 
-  const account = await findOrCreateAccount(environment, lookup.user);
+  const account = await findOrCreateDiscordAccount(environment, lookup.user);
   const tokenHash = account?.email ? await createSignInTokenHash(environment, account.email) : null;
 
-  return tokenHash ? answerOk({ tokenHash }) : refuse(HTTP_STATUS.serverError, 'server_error');
+  return tokenHash
+    ? answerOk({ tokenHash, discordAccessToken: lookup.accessToken })
+    : refuse(HTTP_STATUS.serverError, 'server_error');
 }
 
 /**
@@ -114,7 +112,7 @@ function statusForRefusal(reason: ActivitySignInRefusal): number {
  * @param environment - The function's settings (its `fetchFunction` reaches Discord).
  * @param application - The saved Discord application.
  * @param code - The Activity's code.
- * @returns The Discord user, or the refusal.
+ * @returns The Discord user with Discord's access token, or the refusal.
  */
 async function lookUpDiscordUser(
   environment: FunctionEnvironment,
@@ -197,7 +195,7 @@ function exchangeRefusalOf(status: number, error: unknown): ActivitySignInRefusa
  *
  * @param environment - The function's settings.
  * @param accessToken - Discord's access token for the player.
- * @returns The Discord user, or the refusal.
+ * @returns The Discord user with the same access token, or the refusal.
  */
 async function readDiscordUser(environment: FunctionEnvironment, accessToken: string): Promise<DiscordLookup> {
   let response: Response;
@@ -217,7 +215,7 @@ async function readDiscordUser(environment: FunctionEnvironment, accessToken: st
   const user = (await response.json().catch(() => null)) as Record<string, unknown> | null;
 
   return user && typeof user.id === 'string' && DISCORD_ID_PATTERN.test(user.id)
-    ? { kind: 'user', user: discordUserOf(user, user.id) }
+    ? { kind: 'user', user: discordUserOf(user, user.id), accessToken }
     : { kind: 'refused', reason: 'discord_busy' };
 }
 
@@ -241,73 +239,4 @@ function discordUserOf(user: Record<string, unknown>, discordId: string): Discor
     avatarUrl: avatarHash ? `${DISCORD_CDN_URL}/avatars/${discordId}/${avatarHash}.png` : null,
     verifiedEmail: hasVerifiedEmail ? (user.email as string) : null,
   };
-}
-
-/**
- * The player's account: the one that already has this Discord id (a browser sign-in's or an earlier
- * Activity's), else a new confirmed account.
- *
- * @param environment - The function's settings.
- * @param discordUser - The player.
- * @returns The account, or `null` when Auth failed.
- */
-async function findOrCreateAccount(
-  environment: FunctionEnvironment,
-  discordUser: DiscordUser,
-): Promise<AuthAccount | null> {
-  const existing = await callRpc<string | null>(
-    environment,
-    'codewrx_private',
-    'user_id_for_discord',
-    { discord_id: discordUser.id },
-    environment.secretKey,
-  );
-
-  if (!existing.ok) {
-    return null;
-  }
-
-  if (existing.data) {
-    return readAccount(environment, existing.data);
-  }
-
-  return createActivityAccount(environment, discordUser);
-}
-
-/**
- * Creates the account of a player first seen in an Activity. Their verified Discord email is used when
- * Discord gives one and no other account holds it; otherwise the placeholder `discord-<id>@…invalid`, so a
- * Discord sign-in can never take over an account it does not already own.
- *
- * @param environment - The function's settings.
- * @param discordUser - The player.
- * @returns The new account, or `null` when Auth failed.
- */
-async function createActivityAccount(
-  environment: FunctionEnvironment,
-  discordUser: DiscordUser,
-): Promise<AuthAccount | null> {
-  const appMetadata = {
-    provider: 'discord',
-    discord_id: discordUser.id,
-    username: discordUser.username,
-    display_name: discordUser.displayName,
-    avatar_url: discordUser.avatarUrl,
-  };
-  const placeholderEmail = `discord-${discordUser.id}@${PLACEHOLDER_EMAIL_DOMAIN}`;
-  const emails = discordUser.verifiedEmail ? [discordUser.verifiedEmail, placeholderEmail] : [placeholderEmail];
-
-  for (const email of emails) {
-    const result = await createAccount(environment, email, appMetadata);
-
-    if (result.status === 'created') {
-      return result.account;
-    }
-
-    if (result.status === 'failed') {
-      return null;
-    }
-  }
-
-  return null;
 }
