@@ -99,6 +99,27 @@ export default class AnthropicProvider extends BaseProvider {
       maxTokenAllowed: 1_000_000,
       maxCompletionTokens: 128_000,
     },
+    {
+      name: 'claude-sonnet-5-6',
+      label: 'Claude Sonnet 5.6',
+      provider: 'Anthropic',
+      maxTokenAllowed: 1_000_000,
+      maxCompletionTokens: 128_000,
+    },
+    {
+      name: 'claude-opus-5-6',
+      label: 'Claude Opus 5.6',
+      provider: 'Anthropic',
+      maxTokenAllowed: 1_000_000,
+      maxCompletionTokens: 128_000,
+    },
+    {
+      name: 'claude-haiku-5-5',
+      label: 'Claude Haiku 5.5',
+      provider: 'Anthropic',
+      maxTokenAllowed: 1_000_000,
+      maxCompletionTokens: 128_000,
+    },
   ];
 
   async getDynamicModels(

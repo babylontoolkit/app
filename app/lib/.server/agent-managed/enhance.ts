@@ -11,10 +11,10 @@
  *
  *   - `system` — the enhancer's own prompt (the agent's build prompt does not apply);
  *   - `tools: []` and `skills: []` — nothing to call (skills need the `read` tool, so both are cleared);
- *   - `model` — `getEnhancerModel(context, 'Anthropic')`: `ANTHROPIC_ENHANCE_PROMPT_MODEL` →
+ *   - `model` — `getEnhancerModel(context, 'Anthropic')`: Admin's choice → `ANTHROPIC_ENHANCE_PROMPT_MODEL` →
  *     `ENHANCE_PROMPT_MODEL` → `LLM_MODEL`. Effort `medium` where the model takes one (Haiku 4.5 does not).
  *
- * No new agent is provisioned or stored. No reference files are mounted.
+ * A Standard agent that does not exist yet is provisioned first, exactly as a turn does. No reference files are mounted.
  *
  * ## Money — the same rules as a managed turn
  *
@@ -46,7 +46,7 @@ import { createScopedLogger } from '~/utils/logger';
 import { getManagedClient, getManagedEngineConfig } from './config';
 import type { ManagedDispatcher } from './dispatch';
 import { settleEnhancementSession } from './enhance-settle';
-import { getManagedAgentRecord } from './provision';
+import { ensureManagedAgentRecord } from './provision';
 import { runManagedTurn } from './turn';
 import { budgetAmountCents, ceilingUsdForCredits } from './usage';
 
@@ -120,9 +120,10 @@ function gateRefusal(message: string | undefined): Error {
 export async function runManagedEnhancement(input: ManagedEnhancementInput): Promise<ReadableStream<string>> {
   const { user, message, context } = input;
 
-  /* Config (throws NotConfiguredError) and the price list before anything prices anything. */
-  const config = getManagedEngineConfig(context);
+  /* The price list first: it holds the models chosen in Admin. Then the config (throws NotConfiguredError). */
   await ensureMarketPrices('Anthropic', context);
+
+  const config = getManagedEngineConfig(context);
   ensureBillingSweep(context);
 
   /* 1. The credit gate — once, before the session exists. */
@@ -132,7 +133,8 @@ export async function runManagedEnhancement(input: ManagedEnhancementInput): Pro
     throw gateRefusal(gate.message);
   }
 
-  const record = await getManagedAgentRecord(context, config.model);
+  /* Provisions on demand, like a turn: after an `LLM_MODEL` change ✨ may be the first thing pressed. */
+  const record = await ensureManagedAgentRecord(context, config.model);
 
   if (!record) {
     throw new NotConfiguredError(

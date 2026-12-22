@@ -229,13 +229,29 @@ export const STANDARD_TIER_LABEL = 'Standard';
 export const STANDARD_MODEL_ENV_KEY = 'LLM_MODEL';
 
 /**
+ * Every env var that can name a model the platform runs: the three rungs and the ✨ enhancer. A model
+ * named here is billable without a price row of its own (`anthropicRates`, `family-price.ts`).
+ */
+export const MODEL_SELECTOR_ENV_KEYS = [
+  STANDARD_MODEL_ENV_KEY,
+  ...PAID_MODEL_TIERS.map((tier) => tier.modelEnvKey),
+  'ENHANCE_PROMPT_MODEL',
+  'ANTHROPIC_ENHANCE_PROMPT_MODEL',
+] as const;
+
+/**
  * The only price list whose `rungs` field is read — every turn runs on Anthropic Managed Agents, so a
  * rung chosen on another gateway's list would name a model nothing serves (validation refuses it).
  */
 export const RUNG_MODELS_PRICE_PROVIDER = 'Anthropic';
 
-/** Admin-chosen rung models, as stored on the Anthropic price list. An absent key means "use the env var". */
-export type RungModels = Partial<Record<ModelTierId, string>>;
+/** Everything whose model Admin can choose: the three rungs and the prompt enhancer (2026-12-21). */
+export const MODEL_SLOTS = [...MODEL_TIER_IDS, 'enhancer'] as const;
+
+export type ModelSlot = (typeof MODEL_SLOTS)[number];
+
+/** Admin-chosen models, as stored on the Anthropic price list. An absent key means "use the env var". */
+export type RungModels = Partial<Record<ModelSlot, string>>;
 
 /** Where a rung's model came from: the promoted Anthropic list (Admin) or the rung's env var. */
 export type RungModelSource = 'admin' | 'env';

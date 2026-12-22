@@ -5,12 +5,12 @@ settings, sign the player in with Discord and read who is playing.
 
 ## Three layers
 
-A game's online services come in three layers. A game uses only the layers it needs, and the first one is there from
-the first day with nothing to set up:
+A game's online services come in three layers. A game uses only the layers it needs, and the first one needs
+only its switch, [`"enabled": true`](#the-games-settings):
 
 | Layer | What it gives the game | Who runs it |
 |---|---|---|
-| **CODEWRX Player Services** | Sign-in with Discord, and simple leaderboards. | CODEWRX, for every game. |
+| **CODEWRX Player Services** | Sign-in with Discord, and simple leaderboards. | CODEWRX, for every game that turns it on. |
 | **The Game Backend** | Profiles, custom and Competitive leaderboards, cloud saves, who can play, and the shop. | You, in your own Supabase project, set up in the App Builder's **Game Services** panel. |
 | **The game server** | Multiplayer rooms, and voice rooms. | You, with your `CODEWRX_API_KEY`. |
 
@@ -18,7 +18,7 @@ What you set up depends on what the game uses:
 
 | The game uses | The developer sets up |
 |---|---|
-| Sign-in with Discord, a simple leaderboard | Nothing |
+| Sign-in with Discord, a simple leaderboard | Nothing but `"enabled": true` in the settings file |
 | Profiles, custom leaderboards, saves, who can play | A Game Backend: connect Supabase, pick the project, name the game |
 | A shop | The Game Backend plus their Xsolla keys |
 | Multiplayer rooms | The Game Backend plus a game server with their `CODEWRX_API_KEY` |
@@ -57,8 +57,8 @@ Each part has its own import, so a page bundles only the parts it uses:
 ## The game's settings
 
 The App Builder writes the game's public settings to `src/config/game-backend.json` and keeps the file in the
-project. It holds nothing secret. From the first time the project is opened it names CODEWRX Player Services, and once
-you set up a Game Backend it names that too:
+project. It holds nothing secret. Once `enabled` is `true` it names CODEWRX Player Services, and once you set
+up a Game Backend it names that too:
 
 ```json
 {
@@ -79,13 +79,14 @@ you set up a Game Backend it names that too:
 }
 ```
 
-`enabled` is the first field and the one switch for every CODEWRX game service. Only `false` turns them off: the App
-Builder then stamps no game key, syncs no boards and leaves the project out of Game Services, and a codewrx template
-makes no client, so you build your own services. A missing field reads as on. While it is on, CODEWRX always signs
+`enabled` is the first field and the one switch for every CODEWRX game service. Only `true` turns them on. Without it the App
+Builder stamps no game key, syncs no boards and leaves the project out of Game Services, and a codewrx template
+makes no client, so you build your own services. A missing field reads as off. **A new project starts with it off**: every
+codewrx template ships `"enabled": false`. Set it to `true` and save the file to start sign-in and the leaderboards. While it is on, CODEWRX always signs
 players in.
 
 Before a Game Backend is set up, `gameId`, `supabaseRef`, `supabaseUrl` and `publishableKey` are `null`. A game
-with no Game Backend at all still has CODEWRX sign-in (`playerServices`) and up to five leaderboards
+with no Game Backend at all still has, while `enabled` is on, CODEWRX sign-in (`playerServices`) and up to five leaderboards
 (`defaultLeaderboards`): nothing to set up but the list.
 
 The client reads `gameId`, `supabaseUrl`, `publishableKey`, `gameServerUrl` and `playerServices`; the other fields are
@@ -93,7 +94,7 @@ for the App Builder and the templates. You can also write the settings by hand:
 
 | Setting | What it is |
 |---|---|
-| `enabled` | The one switch for CODEWRX game services: `false` turns them off; missing reads as on. The App Builder and the templates read it; the client does not. |
+| `enabled` | The one switch for CODEWRX game services: only `true` turns them on; missing reads as off; the templates ship `false`. The App Builder and the templates read it; the client does not. |
 | `gameId` | The game ID: lowercase letters and digits joined by single dashes, at most 64 characters (`my-kart-racer`). |
 | `supabaseUrl` | The Game Backend's Supabase address. Missing → the parts that need a Game Backend answer `refused` `notConfigured`. |
 | `publishableKey` | The Supabase project's publishable key. It is public. Missing → the same as a missing `supabaseUrl`. |

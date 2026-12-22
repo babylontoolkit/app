@@ -341,9 +341,12 @@ describe('rate table', () => {
    * spread silently to any other row, and so each is still pinned to an exact figure.
    */
   const OFF_MULTIPLE_CACHE_READS: Record<string, number> = {
+    'Anthropic/claude-sonnet-5-5': 0.1,
     'Anthropic/claude-opus-5-5': 0.2,
     'Anthropic/claude-fable-5-1': 0.25,
     'Anthropic/claude-fable-5-2': 0.2,
+    'Anthropic/claude-opus-5-6': 0.2,
+    'Anthropic/claude-sonnet-5-6': 0.1,
   };
 
   it('bills cache READS at 0.1x input on every DERIVED (claude) row — the margin lever', () => {
@@ -717,9 +720,9 @@ describe('the platform model selector + the Anthropic price list', () => {
    * "Is this model configured?" and "do we know what it costs?" are the same question, so an unpriced
    * selector is refused.
    */
-  it('refuses an LLM_MODEL the active price list does not price', () => {
-    vi.stubEnv('LLM_MODEL', 'claude-opus-9-9');
-    expect(() => getPlatformModel({})).toThrow(/claude-opus-9-9/);
+  it('refuses an LLM_MODEL that is no recognisable Claude model', () => {
+    vi.stubEnv('LLM_MODEL', 'claude-opuss-9-9');
+    expect(() => getPlatformModel({})).toThrow(/claude-opuss-9-9/);
   });
 
   /* The admin-panel path: promote a list with the row, and the selector is accepted at THAT price. */
@@ -738,8 +741,8 @@ describe('the platform model selector + the Anthropic price list', () => {
 
   /*
    * 🔴 A promoted reprice must move the CACHE prices with it — the `packMargin` shape of bug. The
-   * list carries input/output only (validation REFUSES cache keys on a claude row), so a half-repriced
-   * row cannot even be expressed — and `MODEL_RATES`' exact cache numbers must not survive a reprice.
+   * row quotes no cache price, so the model's known DISCOUNT is applied to the new input price —
+   * `MODEL_RATES`' exact cache numbers must not survive a reprice.
    */
   it('re-derives cache from the NEW input rate when a promotion reprices a baked model', async () => {
     await promoteLlmRows({ 'claude-opus-4-8': { inputPerMTok: 1, outputPerMTok: 10 } });
@@ -971,7 +974,7 @@ describe('the paid tier ladder in providerRates (§4.6.1a)', () => {
    * a control proving the injection is not simply dead.
    */
   it('skips an unpriceable rung without throwing, and never injects its selector', () => {
-    stubTiers({ PREMIUM_MODEL: 'claude-opus-9-9' });
+    stubTiers({ PREMIUM_MODEL: 'claude-opuss-9-9' });
 
     // Control: the selector really is unpriceable, so the skip below is not vacuous.
     expect(() => getModelTier('premium', {})).toThrow(/Marketplace price list/);
@@ -979,7 +982,7 @@ describe('the paid tier ladder in providerRates (§4.6.1a)', () => {
     expect(() => providerRates({})).not.toThrow();
 
     const anthropic = providerRates({}).Anthropic;
-    expect(anthropic['claude-opus-9-9'], 'an unpriced selector must never be injected').toBeUndefined();
+    expect(anthropic['claude-opuss-9-9'], 'an unpriced selector must never be injected').toBeUndefined();
     expect(anthropic['claude-sonnet-5'], 'the rest of the table is untouched').toBeDefined();
 
     /*
@@ -1000,9 +1003,9 @@ describe('the paid tier ladder in providerRates (§4.6.1a)', () => {
    * that returned nothing here would bill the turn as free.
    */
   it('still settles a generation whose rung became unpriceable mid-flight', () => {
-    stubTiers({ PREMIUM_MODEL: 'claude-opus-9-9' });
+    stubTiers({ PREMIUM_MODEL: 'claude-opuss-9-9' });
 
-    expect(ratesFor('claude-opus-9-9', 'Anthropic', {}).outputPerMTok).toBeGreaterThan(0);
+    expect(ratesFor('claude-opuss-9-9', 'Anthropic', {}).outputPerMTok).toBeGreaterThan(0);
   });
 });
 
@@ -1176,40 +1179,27 @@ describe('the platform model switch', () => {
     vi.stubEnv('LLM_PROVIDER', 'Anthropic');
 
     /*
-     * A plausible model id we have no rates for. NOT `claude-fable-5` any more: the PREMIUM tier
-     * (§4.6.1) injects a fable-5 row into every provider's table (`providerRates`), so fable-5 IS now
-     * priceable on Anthropic. This assertion is about a model that is genuinely unknown to the billing
-     * tables, which is the property that keeps the `LLM_MODEL` knob safe.
+     * A family nothing prices. A new VERSION of a known family is accepted since 2026-12-21
+     * (`family-price.ts`); an id no price can honestly stand in for is still refused.
      */
-    vi.stubEnv('LLM_MODEL', 'claude-opus-4-9');
-    expect(() => getPlatformModel({})).toThrow(/opus-4-9/i);
+    vi.stubEnv('LLM_MODEL', 'claude-novella-1');
+    expect(() => getPlatformModel({})).toThrow(/claude-novella-1/);
   });
 
   /*
-   * A model priced on one provider but not the other is refused on the one that cannot bill it.
-   * (Was sonnet-5-on-KIE until 2026-07-18 — the marketplace list now prices sonnet-5 on KIE, so the
-   * asymmetric model is opus-4-7: a KIE feed row with deliberately NO Anthropic MODEL_RATES entry.)
-   *
-   * ⚠️ **Anthropic publishes a list price for Opus 4.7 ($5/$25) and `MODEL_RATES` still omits it, on
-   * purpose (2026-08-12).** A row in that table is a statement that the platform may be asked to SERVE
-   * the model, so pasting the vendor's whole table in would silently make several unvetted models
-   * selectable. Absent, `LLM_MODEL=claude-opus-4-7` on Anthropic is a loud config refusal — which is
-   * exactly what the assertion below pins. **"The vendor publishes a price" is not a reason to add a
-   * row; "a selector needs it" is** (that is why fable-5 got one: `PLATINUM_MODEL` names it).
+   * KIE's list prices opus-4-7 ($1.425/$7.15) and Anthropic's has no row for it, so this is the model that
+   * shows which table is read. Named in the environment it is priced from ANTHROPIC's closest Opus
+   * ($5/$25, `family-price.ts`), and a stale `LLM_PROVIDER=KIE` must not swap in KIE's price.
    */
-  /*
-   * 🔴 2026-10-03: KIE's list still prices opus-4-7, and a stale `LLM_PROVIDER=KIE` used to make it
-   * selectable. It no longer can — Anthropic's table is the only one a model is validated against.
-   */
-  it('validates against Anthropic’s table, never a KIE row — even with a stale LLM_PROVIDER=KIE', () => {
+  it('prices from Anthropic’s table, never a KIE row — even with a stale LLM_PROVIDER=KIE', () => {
     vi.stubEnv('LLM_MODEL', 'claude-opus-4-7');
     expect(BAKED_MARKET_PRICES.llm['claude-opus-4-7'], 'control: KIE prices it').toBeDefined();
 
-    vi.stubEnv('LLM_PROVIDER', 'KIE');
-    expect(() => getPlatformModel({})).toThrow(/opus-4-7/i);
-
-    vi.stubEnv('LLM_PROVIDER', 'Anthropic');
-    expect(() => getPlatformModel({})).toThrow(/opus-4-7/i); // no Anthropic row
+    for (const provider of ['KIE', 'Anthropic']) {
+      vi.stubEnv('LLM_PROVIDER', provider);
+      expect(getPlatformModel({})).toBe('claude-opus-4-7');
+      expect(ratesFor('claude-opus-4-7', 'Anthropic', {}).inputPerMTok, `LLM_PROVIDER=${provider}`).toBe(5);
+    }
   });
 
   /* A typo is a describable config error, never a 404 at the first generation. */

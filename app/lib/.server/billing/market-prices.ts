@@ -17,7 +17,9 @@ import { DEFAULT_MODEL } from '~/utils/constants';
 import { FAMILY_POLICY, FAMILY_PREFIXES, familyOf, type CacheProfile } from '~/lib/modules/llm/model-families';
 import type { MediaCatalogueFields, MediaOptionValue } from '~/lib/media/media-catalogue-types';
 import { validateCatalogueList, validateCatalogueRow } from './catalogue-validation';
-import type { ModelTierId, RungModels } from './model-tiers';
+import { MODEL_RATES } from './baked-anthropic-prices';
+import { closestPricedModel } from './family-price';
+import type { ModelSlot, RungModels } from './model-tiers';
 
 /**
  * USD per million tokens.
@@ -28,9 +30,10 @@ import type { ModelTierId, RungModels } from './model-tiers';
  * 2.0x 1h write)". That was measured on KIE's Claude gateway and it stays exactly true there. It is
  * not true of the other two families KIE serves, so the rule is EXTENDED rather than broken:
  *
- *  - `claude-*` — the pair is REFUSED. Derivation is measured on this vendor
- *    (`rates.ts`'s "HOW THE CACHE MULTIPLIERS STOPPED BEING AN ASSUMPTION"), so a quoted number is a
- *    second opinion about a derived one and the two WILL drift.
+ *  - `claude-*` — `cacheWritePerMTok` is REFUSED (always 2x input). `cachedInputPerMTok` is OPTIONAL on
+ *    the ANTHROPIC list (2026-12-21): Anthropic's read discount varies by model (0.1x, 0.05x, 0.025x), so
+ *    an operator must be able to state a new model's without a code change. Omitted, it takes the closest
+ *    version's discount (`rates.ts` `anthropicRates`). Any other gateway's claude row still refuses it.
  *  - `gpt-*` — the pair is REQUIRED, both halves or neither. KIE PUBLISHES Cached Input and Cache
  *    Writes prices for the 5.6 family, and they are not 0.1x/2.0x of input. Deriving them would
  *    invent a discount we cannot verify; quoting one half would leave the other derived off a rate it
@@ -47,7 +50,7 @@ export interface LlmMarketRate {
   inputPerMTok: number;
   outputPerMTok: number;
 
-  /** GPT rows only (`cacheProfile: 'explicit-pair'`) — KIE's published Cached Input price. */
+  /** The cached-input (cache read) price: required on GPT rows, optional on the Anthropic list's Claude rows. */
   cachedInputPerMTok?: number;
 
   /** GPT rows only (`cacheProfile: 'explicit-pair'`) — KIE's published Cache Writes price. */
@@ -56,6 +59,9 @@ export interface LlmMarketRate {
 
 /** The two optional cache keys, named once so validation and `rates.ts` cannot disagree about them. */
 export const LLM_CACHE_RATE_KEYS = ['cachedInputPerMTok', 'cacheWritePerMTok'] as const;
+
+/** The one list whose Claude rows may state a cache-read price: the vendor's own. */
+const CLAUDE_CACHE_READ_PROVIDER = 'Anthropic';
 
 const LLM_BASE_RATE_KEYS = ['inputPerMTok', 'outputPerMTok'] as const;
 
@@ -153,8 +159,8 @@ export interface MarketPriceList {
   /**
    * OPTIONAL, ANTHROPIC LIST ONLY (OQ1, `data-driven-media-model-catalogue` T12): the model each rung
    * runs, chosen in Admin. A rung set here wins over `LLM_MODEL` / `PREMIUM_MODEL` / `PLATINUM_MODEL`;
-   * an absent key returns that rung to its env var. Every named model must be priced by THIS list's
-   * `llm` table (`validateRungModels`), so model and price stay one fact. Read only through
+   * an absent key returns that rung to its env var. `enhancer` is the prompt enhancer's model. A model this
+   * list does not price borrows its closest sibling's price (`validateRungModels`). Read only through
    * `rates.ts` `configuredRungModel`.
    */
   rungs?: RungModels;
@@ -169,10 +175,10 @@ const RUNG_MODELS_PROVIDER = 'Anthropic';
  * Every rung a `rungs` field may name, typed as a total record so adding a rung to `MODEL_TIER_IDS`
  * fails to compile here until validation learns it (a type-only import keeps this module pure).
  */
-const RUNG_KEY_PRESENT: Record<ModelTierId, true> = { standard: true, premium: true, platinum: true };
+const RUNG_KEY_PRESENT: Record<ModelSlot, true> = { standard: true, premium: true, platinum: true, enhancer: true };
 
 /** The rung keys `rungs` accepts, in ladder order. */
-const RUNG_KEYS = Object.keys(RUNG_KEY_PRESENT) as ModelTierId[];
+const RUNG_KEYS = Object.keys(RUNG_KEY_PRESENT) as ModelSlot[];
 
 /** The model family a rung must name — Anthropic serves Claude only. */
 const RUNG_MODEL_FAMILY = 'claude';
@@ -303,7 +309,7 @@ export function validateMarketPriceList(value: unknown, provider: string): Valid
         errors.push(`llm["${model}"].outputPerMTok must be a positive number of USD per million tokens.`);
       }
 
-      validateLlmCachePolicy(model, rate, errors);
+      validateLlmCachePolicy(model, rate, provider, errors);
     }
   }
 
@@ -366,7 +372,12 @@ export function validateMarketPriceList(value: unknown, provider: string): Valid
  * Every error is PUSHED, never thrown: an admin fixing a pasted list needs the whole picture, and a
  * half-pair on a gpt row plus a quoted pair on a claude row must both be reported on the same pass.
  */
-function validateLlmCachePolicy(model: string, rate: Record<string, unknown>, errors: string[]): void {
+function validateLlmCachePolicy(
+  model: string,
+  rate: Record<string, unknown>,
+  provider: string,
+  errors: string[],
+): void {
   const family = familyOf(model);
 
   if (!family) {
@@ -387,21 +398,38 @@ function validateLlmCachePolicy(model: string, rate: Record<string, unknown>, er
 
   const profile: CacheProfile = FAMILY_POLICY[family].cacheProfile;
   const quoted = LLM_CACHE_RATE_KEYS.filter((key) => rate[key] !== undefined);
+  const mayQuoteRead = profile === 'derived' && provider === CLAUDE_CACHE_READ_PROVIDER;
   const allowed: readonly string[] =
-    profile === 'explicit-pair' ? [...LLM_BASE_RATE_KEYS, ...LLM_CACHE_RATE_KEYS] : LLM_BASE_RATE_KEYS;
+    profile === 'explicit-pair'
+      ? [...LLM_BASE_RATE_KEYS, ...LLM_CACHE_RATE_KEYS]
+      : mayQuoteRead
+        ? [...LLM_BASE_RATE_KEYS, 'cachedInputPerMTok']
+        : LLM_BASE_RATE_KEYS;
 
   const extras = Object.keys(rate).filter((key) => !allowed.includes(key));
 
   if (extras.length) {
     const why =
       profile === 'derived'
-        ? 'cache rates derive (0.1x read, 2.0x write) and cannot be quoted here'
+        ? mayQuoteRead
+          ? 'only cachedInputPerMTok may be added; cache writes are always 2x input'
+          : 'cache rates derive (0.1x read, 2.0x write) and cannot be quoted here'
         : profile === 'none'
           ? 'no vendor quotes a cached rate for this family, so cache rates cannot be quoted here — ' +
             'cached tokens bill at the full input rate'
           : `only ${[...LLM_BASE_RATE_KEYS, ...LLM_CACHE_RATE_KEYS].join('/')} are supported`;
 
     errors.push(`llm["${model}"] has unsupported keys [${extras.join(', ')}] — ${why}.`);
+  }
+
+  if (mayQuoteRead && rate.cachedInputPerMTok !== undefined) {
+    // A cache read above the input price is a typo (0.10 entered as 10), never a discount.
+    if (!isPrice(rate.cachedInputPerMTok) || Number(rate.cachedInputPerMTok) > Number(rate.inputPerMTok)) {
+      errors.push(
+        `llm["${model}"].cachedInputPerMTok must be a positive number of USD per million tokens, no higher than ` +
+          'inputPerMTok.',
+      );
+    }
   }
 
   if (profile !== 'explicit-pair') {
@@ -433,7 +461,7 @@ function validateLlmCachePolicy(model: string, rate: Record<string, unknown>, er
 
 /**
  * The optional `rungs` field: Anthropic's list only, known rung keys only, and every named model a
- * `claude-*` id this same list prices. Each error names its rung, so a refused promotion says which
+ * `claude-*` id that has a price or can borrow one. Each error names its rung, so a refused promotion says which
  * selector to fix. Errors are pushed, never thrown — the admin needs the whole picture.
  *
  * @param rungs - The untrusted `rungs` value.
@@ -452,11 +480,11 @@ function validateRungModels(rungs: unknown, llm: unknown, provider: string, erro
   }
 
   if (!isPlainObject(rungs)) {
-    errors.push('rungs must be an object of { standard?, premium?, platinum? } → model id.');
+    errors.push('rungs must be an object of { standard?, premium?, platinum?, enhancer? } → model id.');
     return;
   }
 
-  const unknownKeys = Object.keys(rungs).filter((key) => !RUNG_KEYS.includes(key as ModelTierId));
+  const unknownKeys = Object.keys(rungs).filter((key) => !RUNG_KEYS.includes(key as ModelSlot));
 
   if (unknownKeys.length) {
     errors.push(`rungs has unsupported keys [${unknownKeys.join(', ')}] — only ${RUNG_KEYS.join(', ')}.`);
@@ -483,7 +511,11 @@ function validateRungModels(rungs: unknown, llm: unknown, provider: string, erro
       continue;
     }
 
-    if (!isPlainObject(pricedRows[model])) {
+    /* An unpriced version of a priced family is billed at its closest sibling's price (`family-price.ts`). */
+    if (
+      !isPlainObject(pricedRows[model]) &&
+      !closestPricedModel(model, Object.keys({ ...MODEL_RATES, ...pricedRows }))
+    ) {
       errors.push(
         `rungs.${rung} "${model}" is not priced in this list — add its llm row, or clear the rung to use ` +
           'the environment variable. An unpriced rung cannot be billed.',

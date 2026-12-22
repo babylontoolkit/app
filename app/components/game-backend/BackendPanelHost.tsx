@@ -18,6 +18,7 @@ import { useStore } from '@nanostores/react';
 import { computed } from 'nanostores';
 import { useEffect, useRef } from 'react';
 import { toast } from 'react-toastify';
+import { bootProgress, importTailActive, shouldCoverWorkspace } from '~/lib/stores/boot-progress';
 import { workbenchStore } from '~/lib/stores/workbench';
 import type { FileMap } from '~/lib/stores/files';
 import { projectId as projectIdStore } from '~/lib/persistence';
@@ -72,13 +73,21 @@ function hasAnyEntry(files: FileMap): boolean {
  * The open project's gate, followed from the workbench's file map. A computed store tells its listeners only when
  * the answer changes, so the menu and the host never draw themselves again for the files an agent writes.
  */
-export const gameServicesGateStore = computed(workbenchStore.files, (files: FileMap): GameServicesGate => {
-  if (!hasAnyEntry(files)) {
-    return 'unknown';
-  }
+export const gameServicesGateStore = computed(
+  [workbenchStore.files, bootProgress, importTailActive],
+  (files: FileMap, bootPhase, isImporting): GameServicesGate => {
+    if (!hasAnyEntry(files)) {
+      return 'unknown';
+    }
 
-  return gameServicesEnabledInFiles(files) ? 'on' : 'off';
-});
+    if (gameServicesEnabledInFiles(files)) {
+      return 'on';
+    }
+
+    // A settings file that has not arrived yet reads as off, so "off" is only said once the project has loaded.
+    return shouldCoverWorkspace(bootPhase, isImporting) ? 'unknown' : 'off';
+  },
+);
 
 /**
  * Takes the section the address asks for and removes it from the address.

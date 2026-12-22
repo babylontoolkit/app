@@ -36,7 +36,7 @@ import {
   PANEL_TEXT,
 } from '~/components/game-backend/sections';
 import type { LeaderboardsList, ScoreKeyAnswer } from '~/routes/api.projects.$projectId.backend.leaderboards';
-import type { GameServerCheck, GameServerReadiness } from '~/routes/api.projects.$projectId.backend.server';
+import type { GameServerCheck, GameServerReadiness } from '~/routes/api.projects.$projectId.backend.[server]';
 import { callLeaderboardsRoute } from './LeaderboardsSection';
 import { RefusalMessage } from './SupabaseSection';
 

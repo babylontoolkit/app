@@ -28,9 +28,9 @@ It puts the client and every part on `window.CodewrxGameClient`: `createGameClie
 The pages of every codewrx template (BabylonJS, ThreeJS, Phaser, Unity, Unreal and Generic Engine) already have a
 sign-in button: `src/components/PlayerSignIn.tsx`, bottom right on every page but the game. Signed in, it shows the
 player's avatar and name; its menu has High scores (the top 5 of the game's first board) and Sign out. It shows while the game signs in
-with CODEWRX: from the first time the project opens, when the App Builder writes the game's key into
-`src/config/game-backend.json`. `"enabled": false`, the first field of that file, turns CODEWRX game services off; then the template's client is
-`null`, the button is not shown and nothing is sent. A missing `enabled` reads as on.
+with CODEWRX: once `"enabled"` is `true` in the settings file and the App Builder has written the game's key into
+`src/config/game-backend.json`. The templates ship `"enabled": false`, the first field of that file: CODEWRX game services are off, the template's client is
+`null`, the button is not shown and nothing is sent, until you set it to `true` and save. A missing `enabled` reads as off.
 
 ## The sample page
 

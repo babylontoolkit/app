@@ -49,7 +49,7 @@ import {
 } from '~/lib/.server/billing/market-price-diff';
 import type { MarketPriceList } from '~/lib/.server/billing/market-prices';
 import { env } from '~/lib/.server/env';
-import { NotConfiguredError, rungEnvironmentDefaults } from '~/lib/.server/agent/config';
+import { NotConfiguredError } from '~/lib/.server/agent/config';
 import {
   buildAdoptDraft,
   diffPriceListAgainstVendor,
@@ -287,8 +287,6 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
       /** Media models Admin flags: hidden (untested, retired, …), retired-but-priced, and last test results. */
       catalogueIssues: await catalogueIssuesFor(provider, active, context),
 
-      /** What each LLM rung uses when the Anthropic list sets none (env var, then built-in) — for the rung card. */
-      ...(provider === 'Anthropic' ? { rungEnvironmentDefaults: rungEnvironmentDefaults(context) } : {}),
       storage: store.backend,
     });
   } catch (error) {

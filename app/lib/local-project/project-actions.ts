@@ -12,7 +12,11 @@
  * first, and only then touches the folder: a refusal leaves everything as it was.
  */
 import { IMPORT_ORIGIN, IMPORT_TEMPLATE_ID } from '~/lib/registry/import-origin';
-import { parseProjectBackendSettings, PROJECT_BACKEND_SETTINGS_PATH } from '~/lib/game-backend/project-settings';
+import {
+  backendSettingsTextForCopy,
+  parseProjectBackendSettings,
+  PROJECT_BACKEND_SETTINGS_PATH,
+} from '~/lib/game-backend/project-settings';
 import { detectPlatformFromFiles } from '~/lib/registry/platforms';
 import { ApiError, createProject, deleteProject, MAX_PROJECT_NAME_LENGTH } from '~/lib/persistence/projects';
 import { createScopedLogger } from '~/utils/logger';
@@ -492,12 +496,15 @@ export async function projectHasBackend(folderName: string): Promise<boolean> {
 }
 
 /**
- * Removes a copy's Game Backend settings file, so the copy has no backend.
+ * Empties a copy's settings file of the original's Game Backend and game key, so the copy has neither. The file
+ * stays (the game imports it), with the original's switch and listed leaderboards.
  * @param folder - The copy's folder.
  */
-async function removeBackendSettings(folder: ProjectFolder): Promise<void> {
-  if ((await folder.readText(PROJECT_BACKEND_SETTINGS_PATH)) !== undefined) {
-    await folder.remove(PROJECT_BACKEND_SETTINGS_PATH);
+async function emptyBackendSettings(folder: ProjectFolder): Promise<void> {
+  const settingsText = await folder.readText(PROJECT_BACKEND_SETTINGS_PATH);
+
+  if (settingsText !== undefined) {
+    await folder.writeFile(PROJECT_BACKEND_SETTINGS_PATH, backendSettingsTextForCopy(settingsText));
   }
 }
 
@@ -527,8 +534,8 @@ async function linkCopyToBackend(copyProjectId: string, sourceProjectId: string)
  *
  * Files are copied byte for byte. Left behind: installed packages, Git history, the chats, the repository
  * link and the published game. Free, like any import. The Game Backend follows `backendChoice`: with `none` the
- * copy's settings file is removed; with `same` it is kept and the server links the copy's record to the original's
- * backend — when that is refused the file is removed too and the result says `backendLinkFailed`.
+ * copy's settings file is emptied of it; with `same` it is kept and the server links the copy's record to the original's
+ * backend — when that is refused the file is emptied too and the result says `backendLinkFailed`.
  * @param folderName - The original's folder.
  * @param backendChoice - Which backend the copy gets; `none` by default.
  * @returns The copy, or why there is none.
@@ -566,7 +573,7 @@ export function duplicateProject(
           await copyFiles(source, destination);
 
           if (backendChoice === 'none') {
-            await removeBackendSettings(destination);
+            await emptyBackendSettings(destination);
           }
 
           await writeProjectData(destination, data);
@@ -587,7 +594,7 @@ export function duplicateProject(
       backendChoice === 'same' && copy !== null && !(await linkCopyToBackend(projectId, original.projectId));
 
     if (backendLinkFailed && copy) {
-      await removeBackendSettings(copy);
+      await emptyBackendSettings(copy);
     }
 
     return { status: 'done', projectId, folderName: copy?.name ?? '', name, backendLinkFailed };

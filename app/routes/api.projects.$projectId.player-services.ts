@@ -77,10 +77,12 @@ import {
   boardViewOf,
   requireBoardForm,
   requireBoardId,
-  type BoardEntriesPage,
-  type BoardView,
-  type BoardVisibility,
-  type LeaderboardsList,
+} from '~/lib/.server/game-backend/board-form';
+import type {
+  BoardEntriesPage,
+  BoardView,
+  BoardVisibility,
+  LeaderboardsList,
 } from '~/routes/api.projects.$projectId.backend.leaderboards';
 
 /** The longest name of a game on the sign-in question, in characters. */

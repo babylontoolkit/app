@@ -221,22 +221,31 @@ export async function ensureMarketPrices(provider: MarketPriceProvider, context?
 
   try {
     const store = getObjectStore(context);
-    const loaded = await readActiveList(store, provider);
+    const loaded = await loadPromotedMarketPrices(store, provider);
 
     caches.set(provider, { ...loaded, loadedAt: Date.now() });
   } catch (error) {
     logger.warn(
-      `Could not load the promoted ${provider} price list; the baked list stands: ${(error as Error).message}`,
+      `Could not load the promoted ${provider} price list; the ${cached ? 'last loaded' : 'baked'} list stands: ` +
+        (error as Error).message,
     );
 
-    // Cache the fallback too — a broken store must not be re-probed on every generation.
-    caches.set(provider, { list: BAKED_BY_PROVIDER[provider], versionId: null, loadedAt: Date.now() });
+    /*
+     * Cache the fallback too — a broken store must not be re-probed on every generation. The LAST LOADED list,
+     * not the baked one: a storage blip must not drop the prices and models chosen in Admin (2026-12-21).
+     */
+    caches.set(provider, {
+      list: cached?.list ?? BAKED_BY_PROVIDER[provider],
+      versionId: cached?.versionId ?? null,
+      loadedAt: Date.now(),
+    });
   }
 
   return caches.get(provider)!.list;
 }
 
-async function readActiveList(
+/** The promoted list straight from storage (the baked one when nothing is promoted). Throws when unreadable. */
+export async function loadPromotedMarketPrices(
   store: ObjectStore,
   provider: MarketPriceProvider,
 ): Promise<{ list: MarketPriceList; versionId: string | null }> {

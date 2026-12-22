@@ -60,9 +60,9 @@ const SETTINGS_GAME_KEY_PATTERN = /^cwx-[a-z0-9]{20}$/;
  */
 export interface ProjectBackendSettings {
   /**
-   * Whether CODEWRX game services serve this project. Only `false` turns them off: the App Builder then stamps no
-   * key, syncs no boards and opens no Game Services panel, and the developer builds their own services. A missing
-   * or malformed value reads as `true`.
+   * Whether CODEWRX game services serve this project. Only `true` turns them on (owner, 2026-12-21): with anything
+   * else, a missing field included, the App Builder stamps no key, syncs no boards and opens no Game Services panel,
+   * and the developer builds their own services.
    */
   enabled: boolean;
   version: 1;
@@ -90,9 +90,12 @@ export interface ProjectBackendSettings {
 /** Where the panel writes the settings, relative to the project root. */
 export const PROJECT_BACKEND_SETTINGS_PATH = 'src/config/game-backend.json';
 
-/** The settings of a project with no backend. */
+/**
+ * The settings of a project with no backend, and what a missing file reads as: game services off. Whoever writes a
+ * file from it for a project whose services are on says `enabled: true` itself.
+ */
 export const EMPTY_BACKEND_SETTINGS: ProjectBackendSettings = Object.freeze({
-  enabled: true,
+  enabled: false,
   version: 1,
   gameId: null,
   supabaseRef: null,
@@ -178,19 +181,19 @@ function readPlayerServices(value: unknown): PlayerServicesSettings | null {
 /**
  * Reads the `enabled` field, the gate of every CODEWRX game service (D1).
  * @param value - The field's value.
- * @returns `false` only for the boolean `false`; anything else, a missing field included, reads as on.
+ * @returns `true` only for the boolean `true`; anything else, a missing field included, reads as off.
  */
 function readGameServicesEnabled(value: unknown): boolean {
-  return value !== false;
+  return value === true;
 }
 
 /**
  * Whether CODEWRX game services serve a project, as its settings say (D1, D3).
  * @param settings - The project's parsed settings.
- * @returns False only when the file says `"enabled": false`.
+ * @returns True only when the file says `"enabled": true`.
  */
 export function isGameServicesEnabled(settings: Pick<ProjectBackendSettings, 'enabled'>): boolean {
-  return settings.enabled !== false;
+  return settings.enabled === true;
 }
 
 /**
@@ -226,7 +229,7 @@ export function hasCurrentGateField(text: string | null | undefined): boolean {
  * Parses the file text; anything malformed gives `EMPTY_BACKEND_SETTINGS`.
  * @param text - The file's text, or nothing when the file is missing.
  * @returns The settings; unknown fields are dropped (an old `signInProvider` among them, D2) and a wrong-typed field
- *   reads as empty. `enabled` reads as on unless it is `false`. `defaultLeaderboards` is kept as written, invalid
+ *   reads as empty. `enabled` reads as off unless it is `true`. `defaultLeaderboards` is kept as written, invalid
  *   entries included.
  */
 export function parseProjectBackendSettings(text: string | null | undefined): ProjectBackendSettings {
@@ -249,7 +252,7 @@ export function parseProjectBackendSettings(text: string | null | undefined): Pr
   const fields = parsed as Record<string, unknown>;
   const enabled = readGameServicesEnabled(fields.enabled);
 
-  // A file of another version keeps only its gate: an explicit "off" is the developer's choice whatever else it holds.
+  // A file of another version keeps only its gate: it is the developer's choice whatever else the file holds.
   if (fields.version !== 1) {
     return { ...EMPTY_BACKEND_SETTINGS, services: [], enabled };
   }
@@ -313,6 +316,19 @@ export function formatProjectBackendSettings(settings: ProjectBackendSettings): 
   }
 
   return `${JSON.stringify(written, null, SETTINGS_FILE_INDENT)}\n`;
+}
+
+/**
+ * The settings file of a copy of a project (a remix, or a duplicate without the original's backend): nothing that
+ * names the original's Game Backend or its game key, and its gate and listed leaderboards kept. The file is
+ * rewritten rather than left out, because a starter's `gameClient.ts` imports it and a copy without it does not build.
+ * @param originalText - The original's settings file.
+ * @returns The copy's file text.
+ */
+export function backendSettingsTextForCopy(originalText: string): string {
+  const { enabled, defaultLeaderboards } = parseProjectBackendSettings(originalText);
+
+  return formatProjectBackendSettings({ ...EMPTY_BACKEND_SETTINGS, services: [], enabled, defaultLeaderboards });
 }
 
 /** One line of what setup will add or change, in plain words, and the SQL behind it. */

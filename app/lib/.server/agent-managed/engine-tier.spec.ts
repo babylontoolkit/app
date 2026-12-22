@@ -19,6 +19,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentGeneration } from '~/lib/.server/agent/proxy';
 import { FsGenerationStore, getGenerationStore, setGenerationStore } from '~/lib/.server/billing/generations';
 import { FsLedger, setLedger } from '~/lib/.server/billing/ledger';
+import { BAKED_ANTHROPIC_PRICES } from '~/lib/.server/billing/baked-anthropic-prices';
+import { invalidateMarketPricesCache, promoteMarketPrices } from '~/lib/.server/billing/market-price-store';
 import { FsChatIndex, setChatIndex } from '~/lib/.server/projects/chat-index';
 import { setPromptStore, type PromptStore } from '~/lib/.server/prompt/store';
 import { setSkillStore, type SkillStore } from '~/lib/.server/skills/store';
@@ -191,6 +193,37 @@ const turn = async (tier: string | undefined, messages = [user('make the kart dr
 };
 
 const agentOf = (sessionId: string) => (fake.sessions.get(sessionId)?.createParams.agent as { id: string }).id;
+
+describe('a model chosen in Admin', () => {
+  /** What a restart leaves: the choice in storage, nothing in memory. */
+  const chooseThenRestart = async (standard: string) => {
+    const store = memoryStore();
+    setObjectStore(store);
+    await promoteMarketPrices(store, 'Anthropic', { ...BAKED_ANTHROPIC_PRICES, rungs: { standard } });
+    invalidateMarketPricesCache();
+  };
+
+  afterEach(() => invalidateMarketPricesCache());
+
+  it('runs on the FIRST turn after a restart, not the environment’s model', async () => {
+    await chooseThenRestart(PREMIUM);
+
+    const { generation, error } = await turn('standard');
+
+    expect(error).toBeUndefined();
+    expect(generation.model).toBe(PREMIUM);
+  });
+
+  it('moves a chat that is already open', async () => {
+    await turn('standard');
+    await chooseThenRestart(PREMIUM);
+
+    const { generation } = await turn('standard', [user('make the kart drift'), user('faster')]);
+
+    expect(generation.model).toBe(PREMIUM);
+    expect(agentOf([...fake.sessions.keys()].at(-1)!)).toBe('agent_premium');
+  });
+});
 
 describe('the managed engine honours the model tier', () => {
   it.each([

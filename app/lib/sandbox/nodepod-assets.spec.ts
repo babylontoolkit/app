@@ -1,5 +1,6 @@
 /**
- * The Nodepod assets in `public/` must be byte-identical to the installed package's.
+ * The Nodepod assets in `public/` must be byte-identical to the installed package's, or a newer service worker the
+ * fork has not published yet (a higher `SW_VERSION`, which the sync script keeps).
  *
  * 🔴 **This is the guard that makes the copy safe.** `__sw__.js` cannot be imported — a service
  * worker's scope cannot rise above its own URL path and browsers refuse to register one served from
@@ -23,13 +24,13 @@ import { describe, expect, it } from 'vitest';
  * second copy of the expectations, and a script that stopped copying a file would still pass.
  */
 // eslint-disable-next-line no-restricted-imports
-import { NODEPOD_PUBLIC_ASSETS, nodepodDistDir } from '../../../scripts/sync-nodepod-assets.mjs';
+import { isPublishedNewer, NODEPOD_PUBLIC_ASSETS, nodepodDistDir } from '../../../scripts/sync-nodepod-assets.mjs';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 describe('Nodepod public assets', () => {
-  it.each(NODEPOD_PUBLIC_ASSETS)('public/%s is byte-identical to the installed package', async (asset) => {
+  it.each(NODEPOD_PUBLIC_ASSETS)('public/%s matches the installed package, or is newer', async (asset) => {
     const [installed, published] = await Promise.all([
       readFile(join(nodepodDistDir(), asset)),
       readFile(join(REPO_ROOT, 'public', asset)).catch(() => {
@@ -37,7 +38,21 @@ describe('Nodepod public assets', () => {
       }),
     ]);
 
+    if (isPublishedNewer(published, installed)) {
+      return;
+    }
+
     expect(sha(published)).toBe(sha(installed));
+  });
+
+  it('only a higher service worker version counts as newer', () => {
+    const version = (number: number) => `const SW_VERSION = ${number};\n`;
+
+    expect(isPublishedNewer(version(17), version(16))).toBe(true);
+    expect(isPublishedNewer(version(16), version(16))).toBe(false);
+    expect(isPublishedNewer(version(15), version(16))).toBe(false);
+    expect(isPublishedNewer('no version', version(16))).toBe(false);
+    expect(isPublishedNewer(version(17), 'no version')).toBe(false);
   });
 
   /*

@@ -15,11 +15,9 @@
  * load, and `rates.ts` imports the store — putting the table here keeps the import graph acyclic.
  * `rates.ts` re-exports `MODEL_RATES`, so every existing reader is unchanged.
  *
- * ⚠️ The rows here carry EXACT cache rates. A promoted list row cannot (claude rows derive 0.1x read /
- * 2x write — `validateLlmCachePolicy`), so `anthropicRates` keeps these exact numbers whenever the
- * active list prices a model at the SAME input/output as this table, and derives otherwise. A new
- * model added only in the Admin panel therefore bills its cache reads at 0.1x input — correct for most
- * models, and an over-charge (never an under-charge) for the few that discount deeper.
+ * The rows here carry EXACT cache rates. A promoted row may state its own cache-read price
+ * (`cachedInputPerMTok`, 2026-12-21); one that doesn't takes the discount recorded here for the model, or
+ * for the closest version of its family (`rates.ts` `anthropicRates`). Cache writes are always 2x input.
  */
 import type { MarketPriceList } from './market-prices';
 import type { ModelRates } from './rates';
@@ -132,7 +130,7 @@ export const MODEL_RATES: Record<string, ModelRates> = {
   'claude-sonnet-5-5': {
     inputPerMTok: 2.0,
     outputPerMTok: 10.0,
-    cacheReadPerMTok: 0.2,
+    cacheReadPerMTok: 0.1, // 0.05x — corrected 2026-12-21 from 0.2, an over-charge
     cacheWritePerMTok: 4.0,
   },
   'claude-opus-5-5': {
@@ -159,16 +157,44 @@ export const MODEL_RATES: Record<string, ModelRates> = {
     cacheReadPerMTok: 0.2,
     cacheWritePerMTok: 16.0,
   },
+
+  /*
+   * The 5.6 generation and Haiku 5.5 (added 2026-12-21), verified against Anthropic's pricing page the
+   * same day. Opus 5.6 and Sonnet 5.6 read cache at 0.05x.
+   */
+  'claude-sonnet-5-6': {
+    inputPerMTok: 2.0,
+    outputPerMTok: 10.0,
+    cacheReadPerMTok: 0.1,
+    cacheWritePerMTok: 4.0,
+  },
+  'claude-opus-5-6': {
+    inputPerMTok: 4.0,
+    outputPerMTok: 20.0,
+    cacheReadPerMTok: 0.2,
+    cacheWritePerMTok: 8.0,
+  },
+
+  /*
+   * ⚠️ Haiku 5.5 has TWO prices: $0.10/$0.50 for prompts up to 100k tokens, $0.50/$2.50 above. A row holds
+   * one, so this is the higher: short prompts over-charge, long ones never under-charge.
+   */
+  'claude-haiku-5-5': {
+    inputPerMTok: 0.5,
+    outputPerMTok: 2.5,
+    cacheReadPerMTok: 0.05,
+    cacheWritePerMTok: 1.0,
+  },
 };
 
 /**
  * The baked Anthropic PRICE LIST — the same rows as `MODEL_RATES`, in the promotable list's shape
- * (input/output only; cache rates are derived or taken exact from `MODEL_RATES`, see above).
+ * (input/output only; `anthropicRates` takes the cache rates from `MODEL_RATES`, see above).
  */
 export const BAKED_ANTHROPIC_PRICES: MarketPriceList = {
   schemaVersion: 1,
-  capturedAt: '2026-12-11',
-  source: "Anthropic's published model pricing (first-party list prices), verified 2026-12-11",
+  capturedAt: '2026-12-21',
+  source: "Anthropic's published model pricing (first-party list prices), verified 2026-12-21",
   llm: Object.fromEntries(
     Object.entries(MODEL_RATES).map(([model, rates]) => [
       model,

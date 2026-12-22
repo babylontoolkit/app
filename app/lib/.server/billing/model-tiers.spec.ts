@@ -309,7 +309,7 @@ describe('getModelTier — resolving a paid rung with no environment at all', ()
     expect(tier.rates.outputPerMTok).toBe(20);
 
     // Cache is DERIVED from the final input rate: 0.1x read, 2x write (the 1-hour tier, §4.2.8).
-    expect(tier.rates.cacheReadPerMTok).toBeCloseTo(baked.inputPerMTok * 0.1, 9);
+    expect(tier.rates.cacheReadPerMTok).toBeCloseTo(baked.inputPerMTok * 0.05, 9);
     expect(tier.rates.cacheWritePerMTok).toBeCloseTo(baked.inputPerMTok * 2, 9);
   });
 

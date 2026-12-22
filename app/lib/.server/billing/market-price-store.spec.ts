@@ -465,6 +465,27 @@ describe('ensureMarketPrices', () => {
     expect(activeMarketPriceVersionId('Anthropic')).toBeNull();
   });
 
+  /* A blip must not drop the prices and models an admin chose (2026-12-21). */
+  it('keeps the last loaded list when a later refresh fails', async () => {
+    const store = memoryStore();
+    const promoted = await promoteMarketPrices(store, 'Anthropic', {
+      ...BAKED_ANTHROPIC_PRICES,
+      rungs: { standard: 'claude-opus-5-6' },
+    });
+    expect(promoted.ok).toBe(true);
+
+    setObjectStore({ ...store, get: async () => Promise.reject(new Error('storage down')) });
+    vi.useFakeTimers({ now: Date.now() + 10 * 60_000, toFake: ['Date'] });
+
+    try {
+      expect((await ensureMarketPrices('Anthropic')).rungs?.standard).toBe('claude-opus-5-6');
+      expect(activeMarketPriceVersionId('Anthropic')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+      setObjectStore(undefined);
+    }
+  });
+
   /* A store that throws is an ops alert, never a dead billing path (§4.6). */
   it('never throws when the store is unreadable — the baked list stands', async () => {
     setObjectStore({

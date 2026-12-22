@@ -701,8 +701,8 @@ describe('the premium tier config', () => {
     expect(tier.rates.inputPerMTok).toBe(baked.inputPerMTok);
     expect(tier.rates.outputPerMTok).toBe(baked.outputPerMTok);
 
-    // Cache re-derives from the final input: 0.1x read, 2x write (the 1h tier).
-    expect(tier.rates.cacheReadPerMTok).toBeCloseTo(baked.inputPerMTok * 0.1, 9);
+    // Anthropic's published 0.05x read for Opus 5.5; 2x write (the 1h tier).
+    expect(tier.rates.cacheReadPerMTok).toBeCloseTo(baked.inputPerMTok * 0.05, 9);
     expect(tier.rates.cacheWritePerMTok).toBeCloseTo(baked.inputPerMTok * 2, 9);
   });
 
@@ -871,7 +871,7 @@ describe('the premium model is priceable on every provider', () => {
    * `claude-opus-4-7` is the probe because KIE's list still prices it ($1.425/$7.15) and Anthropic's has
    * NO row — the one shape where reading KIE's list again would make the assertions below invert.
    */
-  it('a selector cannot make a model priceable on Anthropic — selected or not, an unpriced model stays unpriced', () => {
+  it('a selected model with no row is priced from Anthropic’s own family, never from KIE’s row', () => {
     stubPremium();
 
     expect(MODEL_RATES, 'the probe must have no baked Anthropic row, or it proves nothing').not.toHaveProperty(
@@ -882,8 +882,8 @@ describe('the premium model is priceable on every provider', () => {
 
     stubPremium({ PREMIUM_MODEL: 'claude-opus-4-7' });
 
-    expect(() => getPremiumTier({})).toThrow(/Marketplace price list/);
-    expect(providerRates({}).Anthropic).not.toHaveProperty('claude-opus-4-7');
+    expect(getPremiumTier({}).rates.inputPerMTok, 'Opus 4.8’s price, not KIE’s $1.425').toBe(5);
+    expect(providerRates({}).Anthropic['claude-opus-4-7'].outputPerMTok).toBe(25);
 
     /*
      * CONTROL — the table is not simply empty: a rung model Anthropic DOES price is present, at

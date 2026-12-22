@@ -12,7 +12,7 @@
  * whenever the settings file changes while the project is open: a list the developer or the agent edits becomes
  * boards without anyone opening the panel.
  *
- * With `"enabled": false` CODEWRX does nothing for the project: no key is asked for or stamped and no list is synced.
+ * Unless the file says `"enabled": true`, CODEWRX does nothing for the project: no key is asked for or stamped and no list is synced.
  * The server is told once per page load (`game-services {enabled:false}`), so Settings ▸ Game Backends leaves the
  * project out. Each settled change of the file re-reads the gate: turning it on asks for the key and syncs, with no
  * reload; turning it off tells the server again.
@@ -197,12 +197,12 @@ function settingsTextOf(files: FileMap): string | null {
 
 /**
  * Whether CODEWRX game services serve the open project, read straight from the workbench's file map (D1, D3): only
- * `"enabled": false` in `src/config/game-backend.json` turns them off, and a missing file or field reads as on.
+ * `"enabled": true` in `src/config/game-backend.json` turns them on, and a missing file or field reads as off.
  *
  * Takes the map rather than React state, so a caller that listens to `workbenchStore.files` (the ⋯ menu's Game
  * Services row, the panel host) reads the gate without drawing itself again for every file an agent writes.
  * @param files - The workbench file map, keyed by sandbox path.
- * @returns False only when the project's settings file says `"enabled": false`.
+ * @returns True only when the project's settings file says `"enabled": true`.
  * @example
  * const isOn = gameServicesEnabledInFiles(workbenchStore.files.get());
  */
@@ -245,17 +245,18 @@ export function usePlayerServicesStamp(projectId: string | undefined): void {
         return;
       }
 
-      if (!gateWork.has(projectId)) {
+      const settingsText = settingsTextOf(files);
+
+      if (settingsText !== null && !gateWork.has(projectId)) {
         void followGate(projectId, gameServicesEnabledInFiles(files));
       }
 
-      const settingsText = settingsTextOf(files);
-
-      if (lastSettingsText === undefined) {
+      if (lastSettingsText === undefined && settingsText !== null) {
         lastSettingsText = settingsText;
         return;
       }
 
+      // With `gameClient.ts` here but not the settings file yet, the timer below waits for it before calling it off.
       if (settingsText === lastSettingsText) {
         return;
       }

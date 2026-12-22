@@ -11,19 +11,20 @@ The sign-in is kept in the browser: a player who reloads the page, or opens the 
 in, and every tab of the game hears a sign-in or a sign-out (the `signedIn` and `signedOut` events of
 `client.on`).
 
-Sign-in works from the first day, through **CODEWRX Player Services**: CODEWRX signs players in to every game with its
-own connection to Discord, so there is nothing to set up, with or without a Game Backend. It is the only browser
+Sign-in works as soon as `enabled` is on (below), through **CODEWRX Player Services**: CODEWRX signs players in to every game with its
+own connection to Discord, so there is nothing else to set up, with or without a Game Backend. It is the only browser
 sign-in: since 3.2.0 every game signs players in through CODEWRX.
 
 CODEWRX game services have one switch: `enabled`, the first field of `src/config/game-backend.json`. Only
-`"enabled": false` turns them off — the App Builder then stamps no game key and syncs no boards, and a codewrx
-template makes no client and shows no sign-in button, so you build your own services. A missing field reads as on.
+`"enabled": true` turns them on — without it the App Builder stamps no game key and syncs no boards, and a codewrx
+template makes no client and shows no sign-in button, so you build your own services. A missing field reads as off.
+The templates ship `"enabled": false`, so a new project shows no sign-in button until you set it to `true` and save.
 
 ## What you set up
 
 | The game uses | The developer sets up |
 |---|---|
-| Sign-in with Discord, a simple leaderboard | Nothing |
+| Sign-in with Discord, a simple leaderboard | Nothing but `"enabled": true` in the settings file |
 | Profiles, custom leaderboards, saves, who can play | A Game Backend: connect Supabase, pick the project, name the game |
 | A shop | The Game Backend plus their Xsolla keys |
 | Multiplayer rooms | The Game Backend plus a game server with their `CODEWRX_API_KEY` |

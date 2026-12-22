@@ -309,6 +309,12 @@ Create `deployment-staging.json` (CI renders this template with SSM values):
         "GAMES_S3_SECRET_ACCESS_KEY": "<from SSM>",
         "GAMES_CLOUDFRONT_DISTRIBUTION_ID": "<from SSM>",
         "ANTHROPIC_API_KEY": "<from SSM>",
+        "LLM_MODEL": "claude-sonnet-5-6",
+        "PREMIUM_MODEL": "claude-opus-5-6",
+        "PREMIUM_MINIMUM_CREDITS": "2500",
+        "PLATINUM_MODEL": "claude-fable-5-2",
+        "PLATINUM_MINIMUM_CREDITS": "2500",
+        "ENHANCE_PROMPT_MODEL": "claude-sonnet-5-6",
         "SUPABASE_URL": "<from SSM>",
         "SUPABASE_ANON_KEY": "<from SSM>",
         "SUPABASE_SERVICE_ROLE_KEY": "<from SSM>",
@@ -357,6 +363,22 @@ Create `deployment-staging.json` (CI renders this template with SSM values):
   }
 }
 ```
+
+#### Changing models on a live deployment
+
+No code change and no new image. Either:
+
+- **Admin (simplest, no restart):** Settings → Admin → AI models. Pick the model for Standard, Premium, Platinum or
+  the prompt enhancer and press Save models. The list comes from Anthropic, so new models appear by themselves. The
+  next message uses the new model. A model picked here wins over its variable until it is set back to "Server
+  setting".
+- **Environment:** change `LLM_MODEL`, `PREMIUM_MODEL`, `PLATINUM_MODEL` or `ENHANCE_PROMPT_MODEL` in the
+  deployment JSON and run the deployment command below again with the same `image`. Container variables are read
+  at start, so this is required.
+
+A new model is billed at the price of its family's closest version until its own price is entered with "Change
+price" in the same section. Only the first model of a new family must be priced before it can be used. Models picked
+in Admin are kept in `S3_BUCKET`, so they survive a deployment.
 
 The four `PLAYER_SERVICES_*` values are optional: unset = Player Services show as not set up, and nothing else
 changes. Leave the four lines out until the store and the Discord application exist. `PLAYER_SERVICES_DISCORD_URL`

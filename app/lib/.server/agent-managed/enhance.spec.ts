@@ -19,6 +19,7 @@ import { setPromptStore, type PromptStore } from '~/lib/.server/prompt/store';
 import type { AuthUser } from '~/lib/.server/supabase/auth';
 import { setManagedClientForTests } from './config';
 import { ENHANCER_SYSTEM, runManagedEnhancement } from './enhance';
+import * as provision from './provision';
 import { createFakeManagedClient, type FakeClient, type Script } from './fake-session.testkit';
 import type { ManagedAgentRecord } from './record';
 
@@ -225,6 +226,20 @@ describe('the prompt enhancer on Managed Agents', () => {
       statusCode: 503,
     });
     expect(fake.sessions.size).toBe(0);
+  });
+
+  it('provisions the Standard agent on demand when LLM_MODEL has just changed', async () => {
+    vi.stubEnv('LLM_MODEL', 'claude-sonnet-5-9');
+
+    const ensure = vi.spyOn(provision, 'ensureManagedAgentRecord').mockResolvedValue(RECORD);
+
+    try {
+      await runManagedEnhancement({ user: USER, message: 'kart game', usageReadDelayMs: 1 }).then(readAll);
+      expect(ensure).toHaveBeenCalledWith(undefined, 'claude-sonnet-5-9');
+      expect(fake.sessions.size).toBe(1);
+    } finally {
+      ensure.mockRestore();
+    }
   });
 
   it('CONTROL: an effort-capable enhancer model is sent with effort medium', async () => {

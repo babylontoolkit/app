@@ -7,6 +7,7 @@
  */
 import { DEFAULT_MODEL } from '~/utils/constants';
 import { env, envFlag, NotConfiguredError } from '~/lib/.server/env';
+import { activeMarketPrices } from '~/lib/.server/billing/market-price-store';
 import { configuredRungModel, getModelTier, nativeProviderRates, providerRates } from '~/lib/.server/billing/rates';
 import {
   ENABLE_EXTENDED_MODELS_ENV_KEY,
@@ -331,13 +332,20 @@ export function getEnhancerModel(context?: unknown, providerOverride?: PlatformP
    */
   const specificKey = enhancerModelEnvKeyFor(provider);
   const specific = env(context, specificKey)?.trim();
-  const configured = specific || env(context, ENHANCER_MODEL_ENV_KEY)?.trim();
+
+  /* Picked in Settings → Admin → AI models: it wins, like a rung's (2026-12-21). */
+  const chosenInAdmin = activeMarketPrices(provider).rungs?.enhancer?.trim();
+  const configured = chosenInAdmin || specific || env(context, ENHANCER_MODEL_ENV_KEY)?.trim();
 
   if (!configured) {
     return getPlatformModel(context, provider);
   }
 
-  const sourceKey = specific ? specificKey : ENHANCER_MODEL_ENV_KEY;
+  const sourceKey = chosenInAdmin
+    ? 'the prompt enhancer model in Admin'
+    : specific
+      ? specificKey
+      : ENHANCER_MODEL_ENV_KEY;
   const priced = providerRates(context)[provider] ?? {};
 
   if (!priced[configured]) {

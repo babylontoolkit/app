@@ -150,8 +150,14 @@ Provenance is readable from the version string — `<upstream base>-btk.<n>`.
 | `1.9.18-btk.8` | SW host-passthrough fetch failures degrade to `Response.error()` instead of escaping `respondWith()` as uncaught rejections — see §"Console noise" below. Published with `btk.11`. |
 | `1.9.18-btk.11` | first release under the new name `@codewrx/nodepod-workspace` (was `@babylonjs-toolkit/nodepod`); carries `btk.8` and the SW localhost-port rule below. |
 | `1.9.18-btk.21` | a closed socket reports its close, so Vite's own restart finishes — see §"A changed `.env` stopped the preview" below. |
+| `1.9.18-btk.22` | requests from preview workers reach the pod. |
+| `1.9.18-btk.24` | `SW_VERSION` 17: a preview page that registers its own service worker is refused, because it would take over the scope and cut every preview off from its pod. |
 
 The version the app uses is the pin in `package.json`.
+
+**An unpublished service worker survives an install (2026-12-21).** `sync:nodepod` keeps a `public/__sw__.js` whose
+`SW_VERSION` is higher than the package's, so no install (the Docker build's included) puts the older one back. The next
+published version replaces it by itself.
 
 **Two `node:` polyfill defects, both of which made shipping a game impossible.** Neither is a
 regression we introduced — both were latent from the day Nodepod was adopted:
@@ -272,8 +278,8 @@ is unknown until the page re-tells it, and forwarding is what keeps previews wor
 **How it ships:** the fix is in the fork's `static/__sw__.js` (with a test) and is published in
 `@codewrx/nodepod-workspace@1.9.18-btk.11`, the app's pin (2026-12). Until then the app carried it as a pnpm patch of
 `btk.7`; that patch and its `pnpm.patchedDependencies` entry are gone, and `btk.11`'s `dist/__sw__.js` is
-byte-identical to what the patch produced. A hand-edited `public/__sw__.js` is not an option —
-`nodepod-assets.spec.ts` compares it to the installed package.
+byte-identical to what the patch produced. Change the fork's `static/__sw__.js` first and raise
+`SW_VERSION`: `nodepod-assets.spec.ts` accepts a `public/__sw__.js` that differs from the package only when it is newer.
 
 Bump the pin the way §"We run a FORK" describes, never with a bare `pnpm install`, and run `pnpm sync:nodepod` after.
 

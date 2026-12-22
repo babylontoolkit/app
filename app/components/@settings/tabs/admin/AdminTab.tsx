@@ -17,6 +17,7 @@ import { toast } from 'react-toastify';
 import { resolveSandboxProviderId, SANDBOX_PROVIDER_TRAITS } from '~/lib/common/sandbox-runtime';
 import { MarketPricesSection } from './MarketPricesSection';
 import { ManagedAgentRow } from './ManagedAgentRow';
+import { ModelsSection } from './ModelsSection';
 import { PaymentsSection } from './PaymentsSection';
 import { PeopleSection } from './PeopleSection';
 import { PublishedGamesSection } from './PublishedGamesSection';
@@ -261,6 +262,9 @@ export function AdminTab() {
    * this tab already loaded survive the round trip.
    */
   const [isManagingInviteList, setIsManagingInviteList] = useState(false);
+
+  /* Remounts the price list after a model change, so its editor cannot promote a copy without that change. */
+  const [modelChanges, setModelChanges] = useState(0);
 
   const load = () => {
     fetch('/api/admin/usage')
@@ -1174,7 +1178,8 @@ export function AdminTab() {
        * Marketplace prices (§4.6). The platform's cost basis — what we believe KIE charges for LLM
        * tokens and media generation. Versioned + promoted here; the env price vars are retired.
        */}
-      <MarketPricesSection />
+      <ModelsSection onSaved={() => setModelChanges((count) => count + 1)} />
+      <MarketPricesSection key={modelChanges} />
 
       {/*
        * The closed beta (closed-beta-whitelist, 2026-12-14). Last, by the owner's choice: it is set once and

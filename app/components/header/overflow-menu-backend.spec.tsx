@@ -10,7 +10,7 @@
  *
  * Since 2026-12-15 the menu has a **Backend** row again, of a different kind: it opens the OPEN project's Game
  * Backend panel (it was a toolbar button until the top bar got crowded), so it is pinned to do exactly that. The
- * workbench's file map is empty here, so the project's gate reads as on (game-services-gate D1); the row while the
+ * workbench's file map is empty here, so the project's gate is not known yet (game-services-gate D3); the row while the
  * gate is off is pinned in `.agents/specs/game-services-gate/tests/panel-gate.spec.tsx`.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';

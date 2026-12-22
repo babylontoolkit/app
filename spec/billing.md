@@ -353,7 +353,7 @@ doc-sync rules applied to money, mirroring the §4.4 template pin:
   money path throws), never from `kieRates`, which runs on every settlement. A selector is never a
   price: naming a model the active list cannot price is a `NotConfiguredError` pointing at the panel,
   never a silent fallback to some other row's rates.
-- **Cache rates are never quoted in the list** — validation refuses the keys. They derive per row
+- **Cache rates are never quoted in the list** (superseded by the per-family rule below) — validation refuses the keys. They derive per row
   (0.1× read / 2.0× 1-hour write, measured on KIE), so a promoted reprice moves the whole row and a
   half-repriced row cannot be expressed.
 - **🔴 …AND THAT RULE IS NOW PER-FAMILY — EXTENDED, NOT BROKEN (2026-08-04, `spec/model-families.md`).**
@@ -361,8 +361,11 @@ doc-sync rules applied to money, mirroring the §4.4 template pin:
   that "derive it" stopped being a correct answer for every family, so the refusal became a policy
   keyed on the model id's family (`model-families.ts` `cacheProfile`), enforced by
   `validateLlmCachePolicy` and consumed by `llmRatesFromList`:
-  - **`claude-*` → `derived`.** Unchanged, byte-identical. `cachedInputPerMTok`/`cacheWritePerMTok`
-    are **REFUSED** on these rows; read/write derive 0.1×/2.0× from the row's own input rate.
+  - **`claude-*` → `derived`.** Writes are always 2.0× input and `cacheWritePerMTok` is **REFUSED**. Since
+    2026-12-21 a row on the ANTHROPIC list may state `cachedInputPerMTok` (no higher than its input price):
+    Anthropic's read discount differs by model (0.1×, 0.05×, 0.025×). A row without one takes the discount of
+    the same model in `MODEL_RATES`, else of the closest version of its family, applied to its own input price.
+    Other gateways' claude rows still refuse it and derive 0.1×.
   - **`gpt-*` → `explicit-pair`.** The row must quote **BOTH** rates, **atomically** — both or
     neither, never one. A row quoting only Cached Input would leave the write derived at 2.0× of an
     input rate KIE does not use for writes, which is the *original* half-priced-row bug surviving
@@ -500,8 +503,8 @@ doc-sync rules applied to money, mirroring the §4.4 template pin:
   - ⚠️ **A row in `MODEL_RATES` is a statement that the platform may SERVE that model**, since it is what
     `getPlatformModel` and the ladder validate a selector against. Anthropic's published rows for Opus
     4.5/4.6/4.7, Sonnet 4.5/4.6 and **Mythos 5** ($10/$50, limited availability) are deliberately ABSENT:
-    absent means `LLM_MODEL=claude-opus-4-7` on Anthropic is a loud config refusal rather than a live model
-    nobody vetted. **"The vendor publishes a price" is not a reason to add a row; "a selector names it" is.**
+    nothing selects them. (Until 2026-12-21 absent also meant `LLM_MODEL=claude-opus-4-7` was refused; a model
+    the environment names is now priced from its family's closest version — `family-price.ts`, SPEC §4.6.1a.) **"The vendor publishes a price" is not a reason to add a row; "a selector names it" is.**
   - ⚠️ **Every "fill case" in the specs had to be re-anchored to a `gpt-*` id.** Four tests used fable-5 as
     the model "Anthropic bakes no row for", so they asserted the under-charge as correct and one CONTROL
     stopped controlling anything. **A fill case must name a model the vendor is structurally incapable of

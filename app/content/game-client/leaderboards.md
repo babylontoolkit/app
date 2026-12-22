@@ -18,7 +18,7 @@ A board lives in one of two homes, and the same calls serve both:
 
 | Board | Where it lives | What it is |
 |---|---|---|
-| Simple | CODEWRX Player Services | Ready from the first day, with nothing to set up: a game made from a starter lists one, `high-score` (*High score*); a game with no list gets the automatic `high-scores`. Always Casual, never reset, at most 5 a game. The player signs in through CODEWRX sign-in. |
+| Simple | CODEWRX Player Services | Ready once `enabled` is `true` in the settings file, with nothing else to set up: a game made from a starter lists one, `high-score` (*High score*); a game with no list gets the automatic `high-scores`. Always Casual, never reset, at most 5 a game. The player signs in through CODEWRX sign-in. |
 | Custom | Your Game Backend | Every rule on this page: Casual or Competitive, seasons and resets, as many as you need. |
 
 Simple boards are listed in the game's settings file as `defaultLeaderboards` (below), or made in the App Builder's
@@ -59,7 +59,7 @@ The rules of the list:
 
 - **At most five.** A longer list is refused whole. Competitive boards, seasons, resets and more than five boards
   are custom boards, in a Game Backend. An entry with `"kind": "competitive"` or a `reset` is refused and says so.
-- **The starters list `high-score`.** A game made from a starter ships `[{ "boardId": "high-score", "name": "High score" }]`: post to `high-score` and it works, or replace it with your own boards.
+- **The starters list `high-score`.** A game made from a starter ships `[{ "boardId": "high-score", "name": "High score" }]`: set `"enabled": true` (the starters ship it `false`), post to `high-score` and it works, or replace it with your own boards.
 - **`high-scores` makes room.** Every new game also gets the automatic `high-scores`. When the list does not name it and it has
   no scores, it is archived, so five listed boards fit. List it to keep it.
 - **Nothing is deleted.** Taking a board out of the list leaves the board and its scores; archive it in

@@ -8,16 +8,17 @@ Toolkit's networking does, with the address and the player's token the client ha
 
 | File | What it does |
 |---|---|
-| `src/config/game-backend.json` | The game's public settings, and the only source of the client's: the game's CODEWRX key (written when the project opens), the `enabled` switch, its default leaderboards, and the Game Backend's settings once you set one up (Backend, beside Media, in the App Builder). |
+| `src/config/game-backend.json` | The game's public settings, and the only source of the client's: the game's CODEWRX key (written once `enabled` is on), the `enabled` switch, its default leaderboards, and the Game Backend's settings once you set one up (Backend, beside Media, in the App Builder). |
 | `src/config/gameClient.ts` | Exports `gameClient`: the game's one client, or `null` while `"enabled": false` turns CODEWRX game services off. Import it wherever the game needs a part. |
 | `src/components/SampleOnlineMenu.tsx` | A sample online menu over the game: sign in, save, post a score, buy a test item, join a room. `app.tsx` loads it only when `gameClient` is not `null`. |
 | `src/three/classes/NetworkGameMode.ts` | The networked sample. With a Game Backend it joins with the client's hand-over; without one, the local game server (`npm run game-server`). |
 | `src/components/PlayerSignIn.tsx` | The default sign-in button and player chip, bottom right, shown on every page but the game while the game signs in with CODEWRX. Signed in, it shows the player's avatar and name; its menu has High scores (the top 5 of the game's first board) and Sign out. |
 | `package.json` | The dependency `@codewrx/discord-game-client`. |
 
-CODEWRX sign-in is on as soon as the App Builder writes the project's game key into `src/config/game-backend.json`
-(`playerServices`), the first time the project opens. Players then sign in through CODEWRX and the sign-in button
-shows, with or without a Game Backend. `"enabled": false`, the first field of the same file, turns CODEWRX game services off: `gameClient` is `null`, the sign-in button and the sample menu are not loaded, and nothing is sent, so you build your own services. A missing `enabled` reads as on. The settings file is
+The template ships with CODEWRX game services off (`"enabled": false`, the first field of `src/config/game-backend.json`).
+Set it to `true` and save the file to use them. Sign-in is then on as soon as the App Builder writes the project's game key into the same file
+(`playerServices`), a moment later. Players then sign in through CODEWRX and the sign-in button
+shows, with or without a Game Backend. While it is `false`, `gameClient` is `null`, the sign-in button and the sample menu are not loaded, and nothing is sent, so you can build your own services. A missing `enabled` reads as off. The settings file is
 the only place the client's settings come from.
 Without a Game Backend the networked sample joins the local game server exactly as before.
 

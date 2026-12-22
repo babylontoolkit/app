@@ -130,6 +130,7 @@ export default defineConfig((config) => {
         '**/.{idea,git,cache,output,temp}/**',
         '**/{karma,rollup,webpack,vite,vitest,jest,ava,babel,nyc,cypress,tsup,build}.config.*',
         '**/tests/preview/**', // Exclude preview tests that require Playwright
+        '../.agents/specs/codewrx-sign-in-starters/tests/*.spec.tsx', // Run by that folder's own config (vitest.workspace.ts)
       ],
     },
   };

@@ -8,15 +8,16 @@ Babylon Toolkit's networking does, with the address and the player's token the c
 
 | File | What it does |
 |---|---|
-| `src/config/game-backend.json` | The game's public settings, and the only source of the client's: the game's CODEWRX key (written when the project opens), the `enabled` switch, its default leaderboards, and the Game Backend's settings once you set one up (Backend, beside Media, in the App Builder). |
+| `src/config/game-backend.json` | The game's public settings, and the only source of the client's: the game's CODEWRX key (written once `enabled` is on), the `enabled` switch, its default leaderboards, and the Game Backend's settings once you set one up (Backend, beside Media, in the App Builder). |
 | `src/config/gameClient.ts` | Exports `gameClient`: the game's one client, or `null` while `"enabled": false` turns CODEWRX game services off. Import it wherever the game needs a part. |
 | `src/components/SampleOnlineMenu.tsx` | A sample online menu over the game: sign in, save, post a score, buy a test item, join a room. `app.tsx` loads it only when `gameClient` is not `null`. |
 | `src/components/PlayerSignIn.tsx` | The default sign-in button and player chip, bottom right, shown on every page but the game while the game signs in with CODEWRX. Signed in, it shows the player's avatar and name; its menu has High scores (the top 5 of the game's first board) and Sign out. |
 | `package.json` | The dependency `@codewrx/discord-game-client`. |
 
-CODEWRX sign-in is on as soon as the App Builder writes the project's game key into `src/config/game-backend.json`
-(`playerServices`), the first time the project opens. Players then sign in through CODEWRX and the sign-in button
-shows, with or without a Game Backend. `"enabled": false`, the first field of the same file, turns CODEWRX game services off: `gameClient` is `null`, the sign-in button and the sample menu are not loaded, and nothing is sent, so you build your own services. A missing `enabled` reads as on. The settings file is
+The template ships with CODEWRX game services off (`"enabled": false`, the first field of `src/config/game-backend.json`).
+Set it to `true` and save the file to use them. Sign-in is then on as soon as the App Builder writes the project's game key into the same file
+(`playerServices`), a moment later. Players then sign in through CODEWRX and the sign-in button
+shows, with or without a Game Backend. While it is `false`, `gameClient` is `null`, the sign-in button and the sample menu are not loaded, and nothing is sent, so you can build your own services. A missing `enabled` reads as off. The settings file is
 the only place the client's settings come from.
 
 
@@ -42,28 +43,25 @@ Each button is one call, and each answer is shown as the sentence the client giv
 | Save | `saves(client).read('sample')`, then `write('sample', data, revision)` with the revision read |
 | Post a score | `leaderboards(client).listBoards()`, then `post(boardId, score)` on the first Casual board |
 | Buy a test item | `shop(client).listProducts()`, then `buy(productId)` on the first item for sale (test mode takes Xsolla's test cards) |
-| Join a room | `multiplayer(client).checkJoin('sample-room')`, then `connection()`, handed to the game (below) |
+| Join a room | `multiplayer(client).checkJoin(…)` on the sample's room, then opens the networked sample, which takes `connection()` (below) |
 
 Replace it with the game's own menu when you are ready; keep the calls.
 
 ## Joining a room with the Babylon Toolkit
 
-The sample menu does not join the game server itself. It takes the connection from the client and hands it to the
-game with a window event, `codewrx-room-handover`, whose `detail` is `{ serverUrl, authToken, gameId, sessionName }`.
-A game mode that plays online listens for it and starts the toolkit's `NetworkRunner` with it:
+The sample menu does not join the game server itself. It checks the room with `multiplayer(client).checkJoin(…)`, then
+opens the starter's networked sample — `navigate('/play', { gameMode: 'NetworkGameMode' })` — and that game mode asks
+the client for the connection and starts the toolkit's `NetworkRunner` with it (AppTemplate
+`src/babylon/classes/NetworkGameMode.ts`; the same in the three.js and Phaser starters):
 
 ```ts
-import { ROOM_HANDOVER_EVENT, type RoomHandover } from '../../components/SampleOnlineMenu';
-
-/** Joins the room the menu handed over, with the toolkit's networking. */
-async function joinHandedOverRoom(event: Event): Promise<void> {
-  const { serverUrl, authToken, gameId, sessionName } = (event as CustomEvent<RoomHandover>).detail;
-  TOOLKIT.ColyseusTransport.ClientModule = await import('@colyseus/sdk');
-  const runner = new TOOLKIT.NetworkRunner(scene);
-  await runner.startGame({ gameMode: TOOLKIT.GameMode.Shared, sessionName, authToken, gameId, config: { serverUrl } });
+const answer = await multiplayer(gameClient).connection();
+if (answer.status === 'ok') {
+  const { serverUrl, authToken, gameId } = answer.value;
+  ColyseusTransport.ClientModule = await import('@colyseus/sdk');
+  const runner = new NetworkRunner(scene);
+  await runner.startGame({ gameMode: GameMode.Shared, sessionName: 'app-template-sample', authToken, gameId, config: { serverUrl } });
 }
-
-window.addEventListener(ROOM_HANDOVER_EVENT, (event: Event) => void joinHandedOverRoom(event));
 ```
 
 The toolkit's networking needs `@colyseus/sdk` (`npm install @colyseus/sdk`). A whole race lobby — the join check,

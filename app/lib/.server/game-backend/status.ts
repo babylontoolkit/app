@@ -416,7 +416,9 @@ export function notSetUpStatus(
 
   return {
     projectId,
-    settings: { ...EMPTY_BACKEND_SETTINGS, services: [], ...playerServicesFieldsOf(playerServices) },
+
+    // The panel only opens while the project's gate is on, and writes these settings into its file: keep it on.
+    settings: { ...EMPTY_BACKEND_SETTINGS, enabled: true, services: [], ...playerServicesFieldsOf(playerServices) },
     supabase: null,
     services: hasPlayerServices
       ? { ...notSetUp, signIn: { state: 'ready' }, leaderboards: { state: 'ready' } }
@@ -553,6 +555,7 @@ export async function readBackendStatus(
   const supabaseUrl = supabaseUrlOf(projectRef);
   const settings = {
     ...EMPTY_BACKEND_SETTINGS,
+    enabled: true,
     gameId,
     supabaseRef: projectRef,
     supabaseUrl,

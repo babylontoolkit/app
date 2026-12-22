@@ -22,6 +22,7 @@ import { syncSkills } from '~/lib/.server/skills/sync';
 import { getSkillStore } from '~/lib/.server/skills/store';
 import { getPlatformConfig } from '~/lib/.server/agent/config';
 import { getMonitor, ALERT_SIGNALS } from '~/lib/.server/monitoring';
+import { ensureMarketPrices } from '~/lib/.server/billing/market-price-store';
 import { provisionAfterSync } from '~/lib/.server/agent-managed/provision-after-sync';
 
 const logger = createScopedLogger('api.admin.prompt');
@@ -175,6 +176,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
        * sync is the only button an admin has to press. Best-effort and hash-skipped — it never fails the
        * sync above, which has already activated; a failure is reported in `managedAgent` and alerted.
        */
+      // Loaded first: it names the models chosen in Admin, which are the agents to provision.
+      await ensureMarketPrices('Anthropic', context);
+
       const managedAgent = await provisionAfterSync(context);
 
       return json({

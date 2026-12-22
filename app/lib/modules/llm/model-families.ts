@@ -48,8 +48,8 @@ export type ModelFamily = (typeof MODEL_FAMILIES)[number];
 /**
  * How the platform prices cached tokens for a family (`spec/billing.md` §"The Marketplace price list").
  *
- *  - `derived`       — Claude: read = 0.1x input, write = 2.0x input (the 1h tier). The price list
- *                      REFUSES an explicit pair for these rows, so a half-repriced row is inexpressible.
+ *  - `derived`       — Claude: write = 2.0x input (the 1h tier); read = the row's own price if the Anthropic
+ *                      list states one, else the closest known version's discount, else 0.1x input.
  *  - `explicit-pair` — GPT: KIE publishes Cached Input AND Cache Writes prices, so the row must quote
  *                      BOTH or neither. Deriving them would be inventing a discount we cannot verify.
  *  - `none`          — Gemini and `chat`: the vendor quotes no cached rate and returns no cached-token

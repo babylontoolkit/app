@@ -21,9 +21,11 @@ import { modelTierEnabled, extendedModelsEnabled, refuseRetiredModelTierEnv } fr
 import type { MarketPriceList } from './market-prices';
 import { BAKED_MARKET_PRICES } from './baked-market-prices';
 import { MODEL_RATES } from './baked-anthropic-prices';
+import { closestPricedModel } from './family-price';
 import { activeMarketPrices, LLM_PRICE_PROVIDERS } from './market-price-store';
 import { FAMILY_POLICY, familyOf } from '~/lib/modules/llm/model-families';
 import {
+  MODEL_SELECTOR_ENV_KEYS,
   PAID_MODEL_TIERS,
   RUNG_MODELS_PRICE_PROVIDER,
   STANDARD_TIER_LABEL,
@@ -158,7 +160,7 @@ export function llmRatesFromList(list: MarketPriceList): Record<string, ModelRat
           ? { cacheReadPerMTok: rate.cachedInputPerMTok, cacheWritePerMTok: rate.cacheWritePerMTok }
           : profile === 'none'
             ? { cacheReadPerMTok: rate.inputPerMTok, cacheWritePerMTok: rate.inputPerMTok }
-            : undefined;
+            : { cacheReadPerMTok: rate.cachedInputPerMTok };
 
       return [model, ratesFromBase(rate.inputPerMTok, rate.outputPerMTok, cache)];
     }),
@@ -229,25 +231,113 @@ function refuseRetiredPriceEnv(context?: unknown): void {
  *
  * A model released after this build ships is one Admin-panel row away, never a code change.
  *
- * ⚠️ One difference, and it is the safe one: `MODEL_RATES` states EXACT cache rates (some models read
- * cache far below the family's 0.1x), while a promoted claude row cannot carry cache keys. So a row
- * the list prices at the SAME input/output as `MODEL_RATES` keeps the exact cache numbers; anything
- * else — a new model, or a repriced one — derives 0.1x / 2x like every other claude row. Deriving can
- * only over-state a deep cache discount, never under-state one.
+ * CACHE READS (2026-12-21): newer models read cache far below the old 0.1x (Sonnet 5.6 at 0.05x), so a flat
+ * 0.1x over-charged every model this build had not heard of. In order: the row's own `cachedInputPerMTok`;
+ * else the DISCOUNT (read ÷ input) this build knows for the model, else for the closest version of its
+ * family, applied to the row's input price — so a repriced row's cache moves with it. Writes are always 2x.
+ *
+ * 🔴 A model NAMED IN THE ENVIRONMENT OR PICKED IN ADMIN needs no row (owner, 2026-12-21): changing the `.env` is the whole
+ * job. One the active list lacks is priced from this build's own table (a list promoted before the model
+ * shipped), else from the closest version of its family — see `unlistedRates`.
  */
 export function anthropicRates(context?: unknown): Record<string, ModelRates> {
   refuseRetiredPriceEnv(context);
 
-  const derived = llmRatesFromList(activeMarketPrices('Anthropic'));
-
-  return Object.fromEntries(
-    Object.entries(derived).map(([model, rates]) => {
-      const exact = MODEL_RATES[model];
-      const same = exact && exact.inputPerMTok === rates.inputPerMTok && exact.outputPerMTok === rates.outputPerMTok;
-
-      return [model, same ? exact : rates];
-    }),
+  const list = activeMarketPrices('Anthropic');
+  const rows = llmRatesFromList(list);
+  const quoted = Object.fromEntries(
+    Object.entries(rows).filter(([model]) => list.llm[model].cachedInputPerMTok !== undefined),
   );
+  const known = { ...MODEL_RATES, ...quoted };
+
+  const listed = Object.fromEntries(
+    Object.entries(rows).map(([model, rates]) => [model, quoted[model] ?? withKnownCacheDiscount(model, rates, known)]),
+  );
+  const table = { ...listed };
+
+  const selected = [...MODEL_SELECTOR_ENV_KEYS.map((key) => env(context, key)), ...Object.values(list.rungs ?? {})];
+
+  for (const selector of selected) {
+    const model = selector?.trim();
+    const rates = model && !table[model] ? unlistedRates(model, listed) : undefined;
+
+    if (model && rates) {
+      table[model] = rates;
+    }
+  }
+
+  return table;
+}
+
+/**
+ * A row that quotes no cache price, given the cache-read discount of the nearest model we know one for.
+ *
+ * @param model - The row's model id.
+ * @param rates - The row's rates, with the default 0.1x cache read.
+ * @param known - Rates whose cache reads are a vendor's or an operator's stated number.
+ * @returns The rates to bill at; unchanged when no version of the family is known.
+ */
+function withKnownCacheDiscount(model: string, rates: ModelRates, known: Record<string, ModelRates>): ModelRates {
+  const source = known[model] ? model : closestPricedModel(model, Object.keys(known));
+
+  if (!source) {
+    return rates;
+  }
+
+  const { inputPerMTok, cacheReadPerMTok } = known[source];
+
+  return { ...rates, cacheReadPerMTok: cacheReadPerMTok * (rates.inputPerMTok / inputPerMTok) };
+}
+
+const priceLogger = createScopedLogger('model-prices');
+
+/** Overridden variables already reported, once per process. */
+const warnedOverrides = new Set<string>();
+
+/** Models already warned about — one warning per model per process, not one per price lookup. */
+const warnedEstimates = new Set<string>();
+
+/**
+ * The model whose price stands in for `model`, or `undefined` when `model` has a price of its own (or none can
+ * stand in).
+ */
+export function borrowedPriceSource(model: string): string | undefined {
+  const priced = Object.keys({ ...MODEL_RATES, ...activeMarketPrices('Anthropic').llm });
+
+  return priced.includes(model) ? undefined : closestPricedModel(model, priced);
+}
+
+/**
+ * Rates for a model the active Anthropic list does not price: this build's published row, else the
+ * closest version of the same family, with a warning so the operator can confirm the real price.
+ *
+ * @param model - The unlisted model id.
+ * @param listed - The active list's rates.
+ * @returns The rates to bill at, or `undefined` when the id is no recognisable Claude model.
+ */
+function unlistedRates(model: string, listed: Record<string, ModelRates>): ModelRates | undefined {
+  if (MODEL_RATES[model]) {
+    return MODEL_RATES[model];
+  }
+
+  const priced = { ...MODEL_RATES, ...listed };
+  const source = closestPricedModel(model, Object.keys(priced));
+
+  if (!source) {
+    return undefined;
+  }
+
+  const { inputPerMTok, outputPerMTok, cacheReadPerMTok } = priced[source];
+
+  if (!warnedEstimates.has(model)) {
+    warnedEstimates.add(model);
+    priceLogger.warn(
+      `"${model}" has no price row, so it is billed at the price of ${source} ($${inputPerMTok}/$${outputPerMTok} per ` +
+        'million tokens). If its real price differs, add its row in Settings → Admin → Marketplace prices.',
+    );
+  }
+
+  return ratesFromBase(inputPerMTok, outputPerMTok, { cacheReadPerMTok });
 }
 
 /**
@@ -326,7 +416,19 @@ export interface ModelTier {
 export function configuredRungModel(id: ModelTierId, context?: unknown): RungModelChoice | undefined {
   const adminRungs = activeMarketPrices(RUNG_MODELS_PRICE_PROVIDER).rungs;
 
-  return chooseRungModel(id, adminRungs, env(context, rungModelEnvKey(id)));
+  const envModel = env(context, rungModelEnvKey(id))?.trim();
+  const choice = chooseRungModel(id, adminRungs, envModel);
+
+  /* Said once: an operator who edits the variable and sees no change must be able to find out why. */
+  if (choice?.source === 'admin' && envModel && envModel !== choice.model && !warnedOverrides.has(id + envModel)) {
+    warnedOverrides.add(id + envModel);
+    priceLogger.warn(
+      `${rungModelEnvKey(id)}="${envModel}" is not used: Settings → Admin → AI models has "${choice.model}" picked. ` +
+        'Choose "Server setting" there to use the variable.',
+    );
+  }
+
+  return choice;
 }
 
 /**
@@ -406,19 +508,10 @@ export function getModelTier(id: PaidModelTierId, context?: unknown): ModelTier 
    * false for the same reason and cost real money — standing. **When you find one false claim in a
    * comment, audit the whole comment, not the sentence.**
    */
-  /*
-   * 🔴 ANY PROVIDER'S LIST MAY PRICE A RUNG (2026-09-29). This read KIE's list alone, so a rung whose
-   * model KIE does not sell — `PLATINUM_MODEL=claude-fable-5-1` — was refused on every deploy,
-   * including ones that never touch KIE. Every list is consulted now, and when several price the model
-   * the MOST EXPENSIVE row wins: this `rates` value is only ever used to gap-fill a provider that does
-   * not price the model itself (`providerRates`' `withTiers`, fill never overwrite), and a gap-fill
-   * must err towards over-charging ourselves, never towards under-billing.
-   */
-  const row = LLM_PRICE_PROVIDERS.map((provider) => activeMarketPrices(provider).llm[model])
-    .filter((candidate): candidate is NonNullable<typeof candidate> => Boolean(candidate))
-    .sort((a, b) => b.outputPerMTok - a.outputPerMTok || b.inputPerMTok - a.inputPerMTok)[0];
+  /* Anthropic is the only LLM provider. A model with no row of its own still has a price (`anthropicRates`). */
+  const rates = anthropicRates(context)[model];
 
-  if (!row) {
+  if (!rates) {
     const priced =
       [...new Set(LLM_PRICE_PROVIDERS.flatMap((provider) => Object.keys(activeMarketPrices(provider).llm)))]
         .sort()
@@ -437,7 +530,7 @@ export function getModelTier(id: PaidModelTierId, context?: unknown): ModelTier 
     id: definition.id,
     label: definition.label,
     model,
-    rates: ratesFromBase(row.inputPerMTok, row.outputPerMTok),
+    rates,
     minimumCredits,
     firstBuildLocked: definition.firstBuildLocked,
   };
@@ -670,7 +763,8 @@ export function nativeProviderRates(context?: unknown): Record<'Anthropic', Reco
 export function ratesFor(model: string, provider: string, context?: unknown): ModelRates {
   const table = providerRates(context)[provider] ?? MODEL_RATES;
 
-  return table[model] ?? mostExpensive(table) ?? MODEL_RATES['claude-opus-5'];
+  /* `unlistedRates` covers a turn still settling on a model the environment no longer names. */
+  return table[model] ?? unlistedRates(model, table) ?? mostExpensive(table) ?? MODEL_RATES['claude-opus-5'];
 }
 
 /**

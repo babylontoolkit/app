@@ -50,6 +50,7 @@ const HAIKU_BARE = 'claude-haiku-4-5';
 
 /** Comet's spelling of the same model — priced on NO gateway the platform serves. */
 const HAIKU_DATED = 'claude-haiku-4-5-20251001';
+const OTHER_VENDOR = 'gpt-5-6-sol';
 
 /** The retired gateways' enhancer selectors — scrubbed, and asserted never to be read. */
 const RETIRED_ENHANCER_KEYS = ['KIE_ENHANCE_PROMPT_MODEL', 'COMET_ENHANCE_PROMPT_MODEL'] as const;
@@ -262,22 +263,19 @@ describe('getEnhancerModel — an unpriced model is refused, never quietly used'
     }
   });
 
-  /*
-   * The 2026-08-11 regression, in its surviving shape: a generic value carrying another gateway's
-   * spelling of the model. The refusal must name the per-gateway key as the fix.
-   */
-  it('refuses another gateway spelling and names ANTHROPIC_ENHANCE_PROMPT_MODEL as the fix', () => {
-    stubEnv({ ENHANCE_PROMPT_MODEL: HAIKU_DATED });
+  /* Another vendor's id. The refusal must name the per-gateway key as the fix. */
+  it('refuses another vendor’s id and names ANTHROPIC_ENHANCE_PROMPT_MODEL as the fix', () => {
+    stubEnv({ ENHANCE_PROMPT_MODEL: OTHER_VENDOR });
 
     try {
       getEnhancerModel({});
-      expect.unreachable('the dated haiku id is unpriced on Anthropic and must be refused');
+      expect.unreachable('another vendor’s id is unpriced on Anthropic and must be refused');
     } catch (error) {
       expect(error).toBeInstanceOf(NotConfiguredError);
 
       const message = (error as Error).message;
 
-      expect(message).toContain(HAIKU_DATED);
+      expect(message).toContain(OTHER_VENDOR);
       expect(message).toContain(ENHANCER_MODEL_ENV_KEY);
       expect(message).toMatch(new RegExp(`Set ${ANTHROPIC_KEY}`));
     }
@@ -290,8 +288,15 @@ describe('getEnhancerModel — an unpriced model is refused, never quietly used'
     expect(getEnhancerModel({})).toBe(HAIKU_BARE);
   });
 
-  it('an explicit providerOverride is validated too — it cannot smuggle an unpriced id', () => {
+  /* Anthropic's own Models API lists Haiku 4.5 under its dated id, so that spelling must work (2026-12-21). */
+  it('accepts the dated id Anthropic lists', () => {
     stubEnv({ ENHANCE_PROMPT_MODEL: HAIKU_DATED });
+
+    expect(getEnhancerModel({})).toBe(HAIKU_DATED);
+  });
+
+  it('an explicit providerOverride is validated too — it cannot smuggle an unpriced id', () => {
+    stubEnv({ ENHANCE_PROMPT_MODEL: OTHER_VENDOR });
 
     expect(() => getEnhancerModel({}, 'Anthropic')).toThrow(NotConfiguredError);
   });

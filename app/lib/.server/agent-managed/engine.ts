@@ -343,14 +343,16 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 }
 
 export async function runManagedGeneration(request: ManagedTurnRequest): Promise<AgentGeneration> {
-  /* 1. Config — throws `NotConfiguredError` when the Anthropic key is missing. */
-  const config = getManagedEngineConfig(request.context);
-
   /*
-   * The price lists, before anything prices anything (the tier ladder and settlement read them
-   * synchronously). Never throws: a failed refresh serves the last-loaded or baked list.
+   * 1. The price lists, before anything reads a price OR A MODEL (both are read synchronously). 🔴 Before the
+   * config: it holds the Standard model, which Admin may have chosen, so the other order ran the first turn after
+   * a restart on the environment's model and moved the chat to it. Never throws: a failed refresh serves the
+   * last-loaded or baked list.
    */
   await Promise.all(LLM_PRICE_PROVIDERS.map((provider) => ensureMarketPrices(provider, request.context)));
+
+  /* Config — throws `NotConfiguredError` when the Anthropic key is missing. */
+  const config = getManagedEngineConfig(request.context);
 
   /* The billing sweep (no-unbilled-usage D3): started lazily at a request doorway. Never throws, never blocks. */
   ensureBillingSweep(request.context);
@@ -429,7 +431,10 @@ export async function runManagedGeneration(request: ManagedTurnRequest): Promise
   record ??= await ensureManagedAgentRecord(request.context, config.model);
 
   if (!record) {
-    throw new NotConfiguredError('The managed agent', NOT_PROVISIONED_HINT);
+    throw new NotConfiguredError(
+      `The managed agent for ${config.model}`,
+      `${NOT_PROVISIONED_HINT} If the model itself is wrong, change it in Settings → Admin → AI models.`,
+    );
   }
 
   const agentRecord = record;

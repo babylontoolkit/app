@@ -26,13 +26,12 @@ import {
   type DraftListResult,
   type PriceListProvider,
 } from './NewModelsSection';
-import { RungModelsCard, type RungEnvironmentDefault, type RungId, type RungModels } from './RungModelsCard';
 
 interface LlmRow {
   inputPerMTok: number;
   outputPerMTok: number;
 
-  /** gpt-* rows only — KIE publishes both, and the pair is atomic (see `market-prices.ts`). */
+  /** The read price is optional on an Anthropic claude-* row; gpt-* rows need both (see `market-prices.ts`). */
   cachedInputPerMTok?: number;
   cacheWritePerMTok?: number;
 }
@@ -56,8 +55,8 @@ interface PriceList {
   media: Record<string, MediaRow>;
   search?: { creditsPerSearch: number };
 
-  /** The Standard / Premium / Platinum models an admin set on the Anthropic list (T12); absent = env vars. */
-  rungs?: RungModels;
+  /** The models picked in AI models (`ModelsSection`), carried through an edit of the prices. */
+  rungs?: Record<string, string>;
 }
 
 /** The route's `catalogueDiff`: how the active list differs from the baked catalogue (plan D7). */
@@ -83,9 +82,6 @@ interface MarketPricesState {
 
   /** Media models the catalogue hides or retires, and their last test render. Optional for an older route. */
   catalogueIssues?: Record<string, CatalogueIssue>;
-
-  /** What each rung falls back to with no Admin rung (env var, then built-in). Anthropic only; optional. */
-  rungEnvironmentDefaults?: Partial<Record<RungId, RungEnvironmentDefault>>;
 }
 
 /**
@@ -584,10 +580,10 @@ export function MarketPricesSection() {
                   <td className="px-3 py-1.5 text-right text-bolt-elements-textSecondary">${row.inputPerMTok}</td>
                   <td className="px-3 py-1.5 text-right text-bolt-elements-textSecondary">${row.outputPerMTok}</td>
                   <td className="px-3 py-1.5 text-right text-bolt-elements-textSecondary">
-                    {row.cachedInputPerMTok === undefined ? 'derived' : `$${row.cachedInputPerMTok}`}
+                    {row.cachedInputPerMTok === undefined ? 'automatic' : `$${row.cachedInputPerMTok}`}
                   </td>
                   <td className="px-3 py-1.5 text-right text-bolt-elements-textSecondary">
-                    {row.cacheWritePerMTok === undefined ? 'derived' : `$${row.cacheWritePerMTok}`}
+                    {row.cacheWritePerMTok === undefined ? 'automatic' : `$${row.cacheWritePerMTok}`}
                   </td>
                 </tr>
               ))}
@@ -595,9 +591,10 @@ export function MarketPricesSection() {
           </table>
           <div className="px-3 py-1.5 text-[11px] text-bolt-elements-textTertiary border-t border-bolt-elements-borderColor space-y-1">
             <div>
-              Only Claude models are listed: every agent turn runs on Anthropic Managed Agents. Cache prices for a{' '}
-              <strong>claude-*</strong> row are derived (0.1× input for reads, 2.0× input for 1-hour writes) — quoting
-              them is refused.
+              Only Claude models are listed: every agent turn runs on Anthropic Managed Agents. An automatic
+              cached-input price uses the discount of the closest known version of that model. If Anthropic publishes a
+              different one, add <code>&quot;cachedInputPerMTok&quot;: 0.1</code> (your number) to the model&apos;s row.
+              Cache writes are always 2× input.
             </div>
             <div>
               Rows are keyed by the <strong>API model id</strong> (dashes: <code>claude-fable-5-2</code>), never by the
@@ -713,15 +710,6 @@ export function MarketPricesSection() {
 
       {editing && (
         <div className="mt-2 flex flex-col gap-2">
-          {provider === 'Anthropic' && (
-            <RungModelsCard
-              draft={draft}
-              onDraftChange={setDraft}
-              activeRungs={state.active.list.rungs}
-              environmentDefaults={state.rungEnvironmentDefaults}
-              disabled={busy}
-            />
-          )}
           <textarea
             className="w-full h-64 font-mono text-xs p-2 rounded-md border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 text-bolt-elements-textPrimary"
             value={draft}

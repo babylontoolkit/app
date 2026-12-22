@@ -642,11 +642,12 @@ function DangerZone({ projectId, status, reloadStatus }: BackendSectionProps) {
       return;
     }
 
-    // The file keeps the game's CODEWRX key and sign-in: they belong to the project, not to the backend it leaves.
+    // The file keeps the game's CODEWRX key, sign-in and switch: they belong to the project, not to the backend it leaves.
     const playerServices = answer.value?.playerServices ?? status.playerServices;
 
     await saveProjectBackendSettings({
       ...EMPTY_BACKEND_SETTINGS,
+      enabled: true,
       services: [],
       ...playerServicesFieldsOf(playerServices),
     });

@@ -90,26 +90,33 @@ describe('validation — the promotion wall', () => {
   });
 
   /*
-   * The family rule is a property of the LIST, not of a vendor: a promoted claude row derives its cache
-   * rates (0.1x read / 2.0x the 1h write) and the pair is REFUSED on the way in. Asserted against an
-   * Anthropic row rather than assumed from the KIE tests, because "the rule follows the model family,
-   * not the marketplace" is exactly the thing a per-provider store makes it easy to get wrong.
+   * Anthropic's cache-read discount differs by model, so its own list may state one (2026-12-21) — or a new
+   * model's cache price could only be corrected in code. Writes are always 2x and stay refused.
    */
-  it('refuses quoted cache rates on an Anthropic claude row, exactly as on KIE', () => {
-    const list: MarketPriceList = {
-      ...BAKED_ANTHROPIC_PRICES,
-      llm: {
-        ...BAKED_ANTHROPIC_PRICES.llm,
-        [DEFAULT_MODEL]: { ...BAKED_ANTHROPIC_PRICES.llm[DEFAULT_MODEL], cachedInputPerMTok: 0.16 },
-      },
-    };
+  const claudeRow = (extra: Record<string, unknown>) => ({
+    ...BAKED_ANTHROPIC_PRICES,
+    llm: {
+      ...BAKED_ANTHROPIC_PRICES.llm,
+      [DEFAULT_MODEL]: { ...BAKED_ANTHROPIC_PRICES.llm[DEFAULT_MODEL], ...extra },
+    },
+  });
+  const errorsFor = (list: unknown, provider: string) => {
+    const result = validateMarketPriceList(list, provider);
 
-    expect((validateMarketPriceList(list, 'Anthropic') as { errors?: string[] }).errors?.join() ?? '').toMatch(
-      /cache rates derive/i,
-    );
+    return result.ok ? '' : result.errors.join();
+  };
 
-    /* Control: the same list without the quote is accepted, so the refusal is about the cache key. */
-    expect(validateMarketPriceList(BAKED_ANTHROPIC_PRICES, 'Anthropic').ok).toBe(true);
+  it('accepts a cache-read price on an Anthropic claude row, and only there', () => {
+    expect(errorsFor(claudeRow({ cachedInputPerMTok: 0.1 }), 'Anthropic')).toBe('');
+    expect(errorsFor(claudeRow({ cachedInputPerMTok: 0.1 }), 'KIE')).toMatch(/cache rates derive/i);
+  });
+
+  it.each([0, -1, '0.1', 10])('refuses a cache-read price of %j', (cachedInputPerMTok) => {
+    expect(errorsFor(claudeRow({ cachedInputPerMTok }), 'Anthropic')).toMatch(/no higher than inputPerMTok/);
+  });
+
+  it('refuses a cache-write price on an Anthropic claude row', () => {
+    expect(errorsFor(claudeRow({ cacheWritePerMTok: 2.5 }), 'Anthropic')).toMatch(/always 2x input/);
   });
 
   /*
@@ -136,11 +143,14 @@ describe('validation — the promotion wall', () => {
       'claude-fable-5-1',
       'claude-fable-5-2',
       'claude-haiku-4-5',
+      'claude-haiku-5-5',
       'claude-opus-4-8',
       'claude-opus-5',
       'claude-opus-5-5',
+      'claude-opus-5-6',
       'claude-sonnet-5',
       'claude-sonnet-5-5',
+      'claude-sonnet-5-6',
     ]);
 
     /* Every row must be a family the validator recognises, or the list cannot be promoted at all. */

@@ -15,6 +15,10 @@ import type { Dirent } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { env } from '~/lib/.server/env';
+import { installXmlReader } from './xml-reader';
+
+// Before any AWS client is made: the live server lacks the XML reader the AWS SDK expects. CloudFront's uses it too.
+installXmlReader();
 
 export interface StoredObject {
   key: string;

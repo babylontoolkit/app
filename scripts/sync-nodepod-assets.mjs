@@ -12,6 +12,9 @@
  * service worker from one version against a runtime from another, which would fail as previews that
  * mysteriously 404 rather than as an error anyone could trace.
  *
+ * It never goes BACKWARDS: a service worker in `public/` with a higher `SW_VERSION` than the package's is a fix the
+ * fork has not published yet, so it is kept. The first package that catches up replaces it.
+ *
  * Run via `pnpm sync:nodepod` (wired into `prepare`, so an install refreshes it).
  */
 import { copyFile, mkdir, readFile } from 'node:fs/promises';
@@ -39,6 +42,33 @@ export function nodepodDistDir() {
   return dirname(entry);
 }
 
+/** The line a service worker states its version on: `const SW_VERSION = 17;`. */
+const SW_VERSION_PATTERN = /^const SW_VERSION = (\d+);/m;
+
+/**
+ * Read the version a service worker states.
+ * @param {Buffer | string} source The file's content.
+ * @returns {number | null} The version, or `null` for a file that states none (the worker bundle).
+ */
+function serviceWorkerVersion(source) {
+  const match = SW_VERSION_PATTERN.exec(source.toString());
+
+  return match === null ? null : Number(match[1]);
+}
+
+/**
+ * Whether the copy in `public/` is a newer service worker than the installed package's.
+ * @param {Buffer | string} published The copy in `public/`.
+ * @param {Buffer | string} installed The package's file.
+ * @returns {boolean} False whenever either file states no version.
+ */
+export function isPublishedNewer(published, installed) {
+  const publishedVersion = serviceWorkerVersion(published);
+  const installedVersion = serviceWorkerVersion(installed);
+
+  return publishedVersion !== null && installedVersion !== null && publishedVersion > installedVersion;
+}
+
 async function main() {
   const dist = nodepodDistDir();
   await mkdir(PUBLIC_DIR, { recursive: true });
@@ -51,6 +81,13 @@ async function main() {
     const bytes = await readFile(from).catch(() => {
       throw new Error(`Nodepod asset missing: ${from}. Did the package layout change?`);
     });
+
+    const published = await readFile(to).catch(() => null);
+
+    if (published !== null && isPublishedNewer(published, bytes)) {
+      console.log(`✓ ${asset} kept: public/ is newer than the installed package`);
+      continue;
+    }
 
     await copyFile(from, to);
     console.log(`✓ ${asset} → public/ (${bytes.length} bytes)`);
