@@ -355,12 +355,19 @@ export interface BridgeBlenderServeInfo {
   port: number;
 }
 
+/** One installed Unity Editor (never its path). */
+export interface UnityEditorInfo {
+  version: string; // e.g. "6000.7.1f1"
+  web: boolean; // it has the Web Build Support module
+}
+
 /** What the helper says about itself and the computer on each poll. Names only, never a full path. */
 export interface BridgeHello {
   protocol: number; // BRIDGE_PROTOCOL_VERSION
   helperVersion: string;
   os: 'darwin' | 'win32' | 'linux';
   unityCli?: { path: string; version: string };
+  unityEditors?: UnityEditorInfo[]; // newest first; absent = unknown (an older helper, or Unity could not list them)
   blender?: BridgeBlenderInfo; // version is the number, e.g. "5.3.1"
   projectsDir: string; // BASENAME only of the folder new Unity projects go to — never a full path
   unityProjects: BridgeUnityProject[]; // every Unity project the helper knows, wherever it is

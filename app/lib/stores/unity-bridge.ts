@@ -410,7 +410,8 @@ export async function answerConsent(approved: boolean): Promise<void> {
 }
 
 /** Shown when the helper found no engine on the computer. */
-export const UNREAL_NOT_FOUND_LINE = 'not found — add --unreal <path> to the install command';
+export const UNREAL_NOT_FOUND_LINE =
+  'not found — install 5.9 or newer from the Epic Games Launcher; if it is in an unusual folder, add --unreal <path> to the install command';
 
 /**
  * The launcher fix for an engine installed without the Wasm target platform: it still opens and edits

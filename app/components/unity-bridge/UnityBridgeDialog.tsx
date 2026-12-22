@@ -13,7 +13,7 @@
  *     place can be named in the chat. The code is minted when the install view shows and re-minted ~30 s before it
  *     expires; while open, the status is polled every 3 s and the dialog switches to the running view when the
  *     helper comes online.
- *   - Online → what the helper reports: Unity CLI, one `Unreal Engine` row per engine found (an unusable engine
+ *   - Online → what the helper reports: Unity CLI, Unity Editor (when known), one `Unreal Engine` row per engine found (an unusable engine
  *     shows its reason as an error, a missing Wasm platform the launcher fix as a warning), Blender, computer and the
  *     open game's own companion project; one sentence saying that the AI can work in any project on the computer (no
  *     list of projects: it read as a limit, owner 2026-12-13) — and the per-computer
@@ -37,6 +37,8 @@ import { useStore } from '@nanostores/react';
 import { toast } from 'react-toastify';
 import { Dialog, DialogButton, DialogClose, DialogRoot, DialogTitle } from '~/components/ui/Dialog';
 import { installCommand, serverOriginFor } from '~/lib/bridge/install-command';
+import type { BridgeBlenderInfo } from '~/lib/bridge/protocol';
+import { describeUnity } from '~/lib/bridge/unity-editors';
 import { bridgeDevicesStatusStore, refreshBridgeReadiness } from '~/lib/stores/bridge-readiness';
 import {
   bridgeDialogStore,
@@ -190,6 +192,17 @@ const STATUS_ICON: Record<StatusTone, string> = {
   missing: 'i-ph:x-circle text-bolt-elements-icon-error mt-0.5',
 };
 
+/** The Blender row: the bridge installs Blender itself, so a missing one is never the user's to fix. */
+function blenderText(blender: BridgeBlenderInfo | undefined): string {
+  if (!blender) {
+    return 'not installed — the AI installs it when it is first needed, or when you ask';
+  }
+
+  return blender.usable === false
+    ? `${blender.version} — ${blender.reason ?? 'too old'}; ask the AI to update it`
+    : blender.version;
+}
+
 /**
  * One line of the online status list. `warning` and `error` add a sentence under the value, in the dialog's
  * existing warning and muted error styles.
@@ -307,11 +320,16 @@ function OnlineView({ status, refresh }: { status: BridgeStatusView; refresh: ()
   return (
     <div className="space-y-3">
       <ul className="space-y-1.5" aria-label="Desktop Client Bridge status">
-        <StatusRow
-          label="Unity CLI"
-          value={hello?.unityCli?.version ?? 'not found'}
-          ok={Boolean(hello?.unityCli?.version)}
-        />
+        {describeUnity(hello).map((row) => (
+          <StatusRow
+            key={row.label}
+            label={row.label}
+            value={row.value}
+            ok={row.tone !== 'missing'}
+            tone={row.tone}
+            warning={row.warning}
+          />
+        ))}
         {describeUnrealEngines(hello).map((row) => (
           <StatusRow
             key={row.key}
@@ -325,8 +343,8 @@ function OnlineView({ status, refresh }: { status: BridgeStatusView; refresh: ()
         ))}
         <StatusRow
           label="Blender"
-          value={hello?.blender?.version ?? 'not found — add --blender <path> to the install command'}
-          ok={Boolean(hello?.blender?.version)}
+          value={blenderText(hello?.blender)}
+          ok={Boolean(hello?.blender) && hello?.blender?.usable !== false}
         />
         <StatusRow label="Computer" value={device?.name ?? '—'} ok={Boolean(device?.name)} />
         {gameCompanion && (

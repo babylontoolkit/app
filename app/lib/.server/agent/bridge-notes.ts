@@ -35,6 +35,7 @@ import {
   type BridgeUnrealProject,
   type UnrealEngineInfo,
 } from '~/lib/bridge/protocol';
+import { unityStateLine } from '~/lib/bridge/unity-editors';
 import {
   launcherVersion,
   MIN_UNREAL_VERSION,
@@ -493,7 +494,7 @@ function companionNote({ bridgeTurn, gamePlatform, companion, companionName }: B
 function connectedNote({ device, hello }: BridgeTurnNotesInput['bridgeTurn'], listsUnreal: boolean): string {
   const sentences = [
     `Connected to "${device?.name ?? 'your computer'}".`,
-    `Unity CLI ${hello?.unityCli?.version ?? 'not found'}.`,
+    unityStateLine(hello),
     blenderStateLine(hello),
     scriptsStateLine(device, hello),
     NAME_THE_PROJECT_NOTE,

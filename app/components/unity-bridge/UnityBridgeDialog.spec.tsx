@@ -234,7 +234,7 @@ describe('UnityBridgeDialog — online', () => {
     const rows = screen.getAllByTestId('bridge-status-row').map((row) => row.textContent);
     expect(rows).toEqual([
       'Unity CLI1.4.0',
-      'Unreal Enginenot found — add --unreal <path> to the install command',
+      'Unreal Enginenot found — install 5.9 or newer from the Epic Games Launcher; if it is in an unusual folder, add --unreal <path> to the install command',
       'Blender5.1.2',
       'ComputerStudio Mac',
     ]);
@@ -252,8 +252,43 @@ describe('UnityBridgeDialog — online', () => {
     openWith(online(hello({ unityCli: undefined, blender: undefined })));
 
     const rows = screen.getAllByTestId('bridge-status-row').map((row) => row.textContent);
-    expect(rows).toContain('Unity CLInot found');
-    expect(rows).toContain('Blendernot found — add --blender <path> to the install command');
+    expect(rows.find((row) => row?.startsWith('Unity CLInot found'))).toContain(
+      'curl -fsSL https://unity.com/install.sh | UNITY_CLI_CHANNEL=beta bash',
+    );
+    expect(rows).toContain('Blendernot installed — the AI installs it when it is first needed, or when you ask');
+  });
+
+  it('lists the Unity Editors, and which of them build for the web', () => {
+    openWith(
+      online(
+        hello({
+          unityEditors: [
+            { version: '6000.7.1f1', web: true },
+            { version: '6000.5.10f1', web: false },
+          ],
+        }),
+      ),
+    );
+
+    const rows = screen.getAllByTestId('bridge-status-row').map((row) => row.textContent);
+    expect(rows).toContain('Unity Editor6000.7.1f1 (web builds), 6000.5.10f1');
+    expect(screen.queryByTestId('bridge-status-warning')).toBeNull();
+  });
+
+  it('no editor is an error row; an editor without Web Build Support is a warning with the fix', () => {
+    openWith(online(hello({ unityEditors: [] })));
+    expect(screen.getAllByTestId('bridge-status-row')[1].textContent).toContain('Unity Editornone installed');
+
+    cleanup();
+    openWith(online(hello({ unityEditors: [{ version: '6000.5.10f1', web: false }] })));
+    expect(screen.getByTestId('bridge-status-warning').textContent).toContain('Web Build Support');
+  });
+
+  it('a Blender that is too old names the reason', () => {
+    openWith(online(hello({ blender: { version: '4.2.1', usable: false, managed: false, reason: 'older than 5.3' } })));
+
+    const rows = screen.getAllByTestId('bridge-status-row').map((row) => row.textContent);
+    expect(rows).toContain('Blender4.2.1 — older than 5.3; ask the AI to update it');
   });
 
   it('--no-scripts on the helper shows one muted line and DISABLES the checkbox (control: absent/enabled otherwise)', () => {

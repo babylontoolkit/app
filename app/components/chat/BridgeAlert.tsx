@@ -11,7 +11,7 @@
  *    project the note names that project instead: it cannot be changed until the computer is back;
  *  - ThreeJS, online, but its Blender is missing or too old → "Blender will be installed (or updated) by the
  *    agent when it's first needed." with **Dismiss**;
- *  - BabylonJS, online, but no Unity on the computer → "Unity isn't installed on this computer — …" with
+ *  - BabylonJS, online, but no Unity CLI or Editor on the computer → "Unity isn't ready on this computer — …" with
  *    **Dismiss** (Unity is the user's to install, never the bridge's).
  *
  * A dismissal lasts the browser session (`sessionStorage`, per message). The bridge is read once when the
@@ -41,7 +41,7 @@ export const BRIDGE_ALERT_MESSAGES: Record<BridgeAlertKind, string> = {
   'unity-offline':
     "Desktop Client Bridge isn't connected — Unity content creation is off; scenes will be built in code.",
   'unity-missing':
-    "Unity isn't installed on this computer — Unity content creation is off; scenes will be built in code.",
+    "Unity isn't ready on this computer — Unity content creation is off; scenes will be built in code. The bridge dialog (the cube icon) shows what is missing.",
 };
 
 /** The offline note of a game whose companion project is out of reach. */
@@ -95,7 +95,7 @@ export function bridgeAlertKind(
       return 'unity-offline';
     }
 
-    return readiness.unityCli ? null : 'unity-missing';
+    return readiness.unityCli && !readiness.unityEditorMissing ? null : 'unity-missing';
   }
 
   return null;

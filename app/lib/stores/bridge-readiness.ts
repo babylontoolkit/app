@@ -4,7 +4,7 @@
  *
  * A Unity Engine or Unreal Engine game IS a build of a companion project on the user's computer, so creating
  * one needs the bridge: the server's bridge flag on, one of the user's paired helpers online, and that helper
- * reporting the engine. A Generic Engine game needs the bridge too (owner, 2026-12-15), the flag on and a helper
+ * reporting the engine (for Unity, its command-line tool and an editor). A Generic Engine game needs the bridge too (owner, 2026-12-15), the flag on and a helper
  * online, but no engine: it has no companion project. ThreeJS, BabylonJS and Phaser never need it — the bridge
  * adds Blender and Unity content, and without it their scenes are built in code (the `BridgeAlert` says so).
  *
@@ -24,7 +24,8 @@ import type { GamePlatformId } from '~/types/game-registry';
 export const BRIDGE_REQUIREMENT_REASONS = {
   setUp: 'Requires the Desktop Client Bridge — set it up to build companion projects',
   disabled: 'The Desktop Client Bridge is turned off on this server',
-  unity: "Unity isn't installed on this computer — install Unity and sign in",
+  unity: "Unity isn't ready on this computer — it needs a Unity Editor and Unity's command-line tool",
+  unityEditor: 'No Unity Editor on this computer — install one from the Unity Hub, with Web Build Support',
   unreal: 'No Unreal Engine 5.9+ found — install it from the Epic Games Launcher',
 } as const;
 
@@ -53,6 +54,9 @@ export interface BridgeReadiness {
   /** True when the online helper reports a Unity CLI. */
   unityCli: boolean;
 
+  /** True when the online helper reports a Unity CLI and no Unity Editor. Never true while the editors are unknown. */
+  unityEditorMissing?: boolean;
+
   /** True when the online helper reports at least one usable Unreal Engine (5.9 or newer). */
   usableUnrealEngine: boolean;
 
@@ -66,6 +70,7 @@ export interface BridgeReadiness {
  */
 export interface BridgeReadinessHello {
   unityCli?: { version?: string } | null;
+  unityEditors?: ReadonlyArray<unknown> | null;
   unrealEngines?: ReadonlyArray<{ usable?: boolean }> | null;
   blender?: { version?: string; usable?: boolean } | null;
 }
@@ -136,6 +141,10 @@ export function platformRequirement(platform: GamePlatformId, readiness: BridgeR
     return BRIDGE_REQUIREMENT_REASONS.unity;
   }
 
+  if (engine === 'unity' && readiness.unityEditorMissing) {
+    return BRIDGE_REQUIREMENT_REASONS.unityEditor;
+  }
+
   if (engine === 'unreal' && !readiness.usableUnrealEngine) {
     return BRIDGE_REQUIREMENT_REASONS.unreal;
   }
@@ -160,6 +169,7 @@ export function readinessFromHello(online: boolean, hello: BridgeReadinessHello 
     enabled: true,
     online: true,
     unityCli: Boolean(hello.unityCli?.version),
+    unityEditorMissing: Boolean(hello.unityCli?.version) && hello.unityEditors?.length === 0,
     usableUnrealEngine: (hello.unrealEngines ?? []).some((engine) => engine.usable === true),
     blender: blenderVersion ? { version: blenderVersion, usable: hello.blender?.usable === true } : null,
   };

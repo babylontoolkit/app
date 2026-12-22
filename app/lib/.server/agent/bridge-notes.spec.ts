@@ -158,8 +158,22 @@ describe('bridgeTurnNotes', () => {
       finishedJobs: [],
     });
 
-    expect(note).toContain('Unity CLI not found. Blender not found; call blender_setup install.');
+    expect(note).toContain('Unity CLI not found: before any Unity work the user installs');
+    expect(note).toContain('Blender not found; call blender_setup install.');
     expect(note).toContain('Unity projects: none yet.\nUnreal projects: none yet.\nBlender projects: none yet.');
+  });
+
+  it('names the Unity Editors, so the AI knows what it can build with', () => {
+    const [note] = bridgeTurnNotes({
+      bridgeTurn: {
+        state: 'online',
+        device: { name: 'Studio Mac' },
+        hello: hello({ unityEditors: [{ version: '6000.7.1f1', web: true }] }),
+      },
+      finishedJobs: [],
+    });
+
+    expect(note).toContain('Unity CLI 1.4.0. Unity Editors: 6000.7.1f1 (web builds). Blender');
   });
 
   it('a hello of an older helper, without the new fields, never throws', () => {
