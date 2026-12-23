@@ -142,6 +142,22 @@ describe('createBridgeTools', () => {
     );
   });
 
+  it.each([
+    [{}, { kind: 'unreal.package' }, 'unreal_package'],
+    [{ release: true }, { kind: 'unreal.package', release: true }, 'unreal_package release'],
+    [{ mobile: 'true' }, { kind: 'unreal.package', mobile: true }, 'unreal_package mobile'],
+    [{ release: false, mobile: 'false' }, { kind: 'unreal.package' }, 'unreal_package'],
+  ])('unreal_package %o packages the kind it asks for', async (args, op, label) => {
+    await call('unreal_package', args);
+
+    expect(runBridgeOperation.mock.calls[0].slice(0, 2)).toEqual([op, label]);
+  });
+
+  it.each(['release', 'mobile'])('unreal_package answers a sentence for a %s that is not a boolean', async (option) => {
+    expect(await call('unreal_package', { [option]: 'maybe' })).toBe(`unreal_package ${option} must be true or false.`);
+    expect(runBridgeOperation).not.toHaveBeenCalled();
+  });
+
   it('unity_capture defaults to the game view at 1024x576', async () => {
     await call('unity_capture', {});
 

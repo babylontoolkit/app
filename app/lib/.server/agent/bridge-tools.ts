@@ -226,7 +226,7 @@ export const BRIDGE_TOOL_DESCRIPTIONS = Object.freeze({
   unreal_editor: `Check, start, stop, switch or take over the Unreal Editor (with its MCP server) of a project. ${WORKS_IN_PROJECT} start opens it with window "hidden" (the default: nothing on screen, and every editor tool and capture still works) or "visible" (only when the user asks to watch, or when the hidden editor is not available). switch restarts an editor the bridge started in the other window, saving its levels first. takeover (asks the user first) drives a project the user already has open in their own editor, by name: the bridge never closes it — the user saves and closes it, then the bridge reopens it visible with MCP. Say in one line which way you are running Unreal when you start. A cold start takes minutes — wait on the job before calling editor tools.`,
   unreal_tools: `List the tools of a project's Unreal Editor: each tool's exact name, what it does, its parameters and whether it reads, writes or executes. Always list the tools first — the tools differ between engine versions, so never guess a name. Filter with toolset. ${WORKS_IN_PROJECT}`,
   unreal_call: `Call one Unreal Editor tool by its exact name, as unreal_tools lists it, with its arguments as a JSON object. ${WORKS_IN_PROJECT} Deleting, overwriting, renaming or moving asks the user first; tools that execute code need Allow scripts (the cube icon in the chat box); file-system, shell, plugin and config tools never run. Save the levels you changed before packaging. Ask for captures at an explicit size of at most 640×360 (SceneCaptureToolset.Capture) — a larger image does not fit the relay and is refused.`,
-  unreal_package: `Package an Unreal project for the web (Wasm). ${WORKS_IN_PROJECT} Every level under Content/ is cooked, so save every level you changed in the editor first. Takes many minutes — wait on the job. Refused when the engine has no Wasm platform; then tell the user the launcher fix it names.`,
+  unreal_package: `Package an Unreal project for the web (Wasm). ${WORKS_IN_PROJECT} Every level under Content/ is cooked, so save every level you changed in the editor first. Without options it makes a quick test package for computers. To publish, set release true; set mobile true only when the user wants the game on iOS and Android phones and tablets too — if it is about to be published and they have not said, ask them once. The result's Devices line says what the package runs on: always pass it on to the user. Takes many minutes — wait on the job. Refused when the engine has no Wasm platform; then tell the user the launcher fix it names.`,
   unreal_serve: `Start, stop or check the local server that serves an Unreal project's packaged web export, so the web app can load the game from it while developing. ${WORKS_IN_PROJECT}`,
 });
 
@@ -241,6 +241,10 @@ export const UNREAL_ARGUMENT_DESCRIPTIONS = Object.freeze({
     'For build_level: true to replace a level that already exists with mode "replace" (true or false; asks the user first).',
   source: 'For run_script: the Python source of the script; it uses the unreal editor API.',
   timeoutSeconds: 'For run_script: timeout in seconds (default 600, 10 to 3600).',
+  release:
+    'true to make the package to publish: a smaller, faster Shipping build, for computers (default false: a test build).',
+  mobile:
+    'true to make a package to publish that also runs on iOS and Android phones and tablets (Shipping, with a second set of textures). It takes longer to package and more space on the host; players download no more. Default false.',
   window: 'For start and switch: "hidden" (the default for start: nothing on screen) or "visible".',
   takeoverName: 'For takeover: the name of the open project, as the bridge status lists it.',
   takeoverPath:
@@ -320,6 +324,31 @@ function buildLevelRequest(scene: unknown, overwrite: unknown): BridgeRequest {
   const level = typeof sceneObject.level === 'string' ? ` ${sceneObject.level}` : '';
 
   return { op, label: `unreal_project build_level${level}`.slice(0, 160) };
+}
+
+/**
+ * The `unreal_package` request. A false option is the default, so it is left out of the operation.
+ * @param release - Whether to make the package to publish (a boolean or its string spelling).
+ * @param mobile - Whether the package also runs on phones and tablets (a boolean or its string spelling).
+ * @returns The operation and its label, or the sentence for an option that is not a boolean.
+ */
+function unrealPackageRequest(release: unknown, mobile: unknown): BridgeRequest {
+  const forRelease = booleanArg(release);
+
+  if (forRelease === null) {
+    return 'unreal_package release must be true or false.';
+  }
+
+  const forMobile = booleanArg(mobile);
+
+  if (forMobile === null) {
+    return 'unreal_package mobile must be true or false.';
+  }
+
+  return {
+    op: { kind: 'unreal.package', ...(forRelease ? { release: true } : {}), ...(forMobile ? { mobile: true } : {}) },
+    label: `unreal_package${forRelease ? ' release' : ''}${forMobile ? ' mobile' : ''}`,
+  };
 }
 
 /**
@@ -1082,9 +1111,18 @@ export function createBridgeTools(ctx: Omit<BridgeRunContext, 'toolCallId'>): Re
 
     unreal_package: tool({
       description: BRIDGE_TOOL_DESCRIPTIONS.unreal_package,
-      parameters: z.object({ project: projectArgument() }),
-      execute: async ({ project }, options) =>
-        asText(await run({ kind: 'unreal.package' }, 'unreal_package', options, requestedProject(project))),
+      parameters: z.object({
+        release: booleanish().describe(UNREAL_ARGUMENT_DESCRIPTIONS.release),
+        mobile: booleanish().describe(UNREAL_ARGUMENT_DESCRIPTIONS.mobile),
+        project: projectArgument(),
+      }),
+      execute: async ({ release, mobile, project }, options) => {
+        const request = unrealPackageRequest(release, mobile);
+
+        return typeof request === 'string'
+          ? request
+          : asText(await run(request.op, request.label, options, requestedProject(project)));
+      },
     }),
 
     unreal_serve: tool({

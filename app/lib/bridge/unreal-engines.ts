@@ -9,7 +9,7 @@
  * This module is client-safe: it imports nothing outside `app/lib/bridge/`.
  */
 import { findKnownProject } from './companions';
-import type { BridgeHello, UnrealEngineInfo } from './protocol';
+import { BRIDGE_UPDATE_HELPER_MESSAGE, type BridgeHello, type UnrealEngineInfo } from './protocol';
 
 /** The oldest Unreal Engine with Unreal MCP and the ToolsetRegistry toolsets. */
 export const MIN_UNREAL_VERSION = '5.9';
@@ -39,6 +39,14 @@ export function noUsableUnrealEngineSentence(computerName: string): string {
     `install UE ${MIN_UNREAL_VERSION}+ from the Epic Games Launcher.`
   );
 }
+
+/**
+ * The refusal of `unreal.package` with `release` or `mobile` on a Desktop Agent that does not know them: it would
+ * ignore both and make the quick test package, so nothing is packaged instead.
+ */
+export const UNREAL_PACKAGE_OPTIONS_MISSING =
+  'The Desktop Agent on this computer is too old to package with release or mobile, so nothing was packaged. ' +
+  `${BRIDGE_UPDATE_HELPER_MESSAGE} Without them, unreal_package still makes the quick test package for computers.`;
 
 /**
  * An engine version as the Epic Games Launcher shows it: `major.minor` (`5.9.0` → `5.9`).

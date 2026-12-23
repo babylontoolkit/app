@@ -8,7 +8,12 @@
  * the dialog wraps it. `MAX_UNREAL_PATH_CHARS` bounds it (`isAbsoluteProjectPath`).
  */
 import { ENGINE_LABELS, type CompanionEngine } from './companions';
-import { type BridgeOperation, type BridgeUnrealOpenEditor, type UnrealEditorOperation } from './protocol';
+import {
+  type BridgeOperation,
+  type BridgeUnrealOpenEditor,
+  type UnrealEditorOperation,
+  type UnrealPackageOperation,
+} from './protocol';
 import { normalizeUnityCommand } from './unity-command-names';
 
 /** A consent prompt is read, not scrolled: cap the rendering (the full op still runs as sent). */
@@ -91,6 +96,19 @@ export function consentTarget(operation: BridgeOperation, deviceName: string): s
 }
 
 /**
+ * Which kind of web package an `unreal.package` makes, as the operation text ends.
+ * @param op - The operation.
+ * @returns For example ` (to publish, with phones and tablets)`; empty for the quick test package.
+ */
+function packageKindText({ release, mobile }: UnrealPackageOperation): string {
+  if (mobile) {
+    return ' (to publish, with phones and tablets)';
+  }
+
+  return release ? ' (to publish)' : '';
+}
+
+/**
  * The exact operation a consent prompt shows: the command line, the script's first line or the editor tool call
  * with its arguments — never the tool label.
  * @param op - The operation about to run.
@@ -112,7 +130,7 @@ export function describeOperation(op: BridgeOperation, openEditors?: BridgeUnrea
     case 'unreal.tools':
       return cap(`list the tools of ${unrealEditorText(op.target?.project)}${op.toolset ? ` (${op.toolset})` : ''}`);
     case 'unreal.package':
-      return `package ${op.target ? projectText('unreal', op.target.project) : 'the Unreal project'} for the web`;
+      return `package ${op.target ? projectText('unreal', op.target.project) : 'the Unreal project'} for the web${packageKindText(op)}`;
     case 'unreal.serve':
       return `${op.action} the Unreal web export server`;
     case 'unity.cli':

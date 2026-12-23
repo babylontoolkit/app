@@ -203,7 +203,11 @@ export const MANAGED_BRIDGE_TOOLS: readonly BetaManagedAgentsCustomToolParams[] 
     arguments: { type: 'object', description: "The tool's arguments as a JSON object." },
     ...PROJECT_ARGUMENT,
   }),
-  bridgeTool('unreal_package', PROJECT_ARGUMENT),
+  bridgeTool('unreal_package', {
+    release: bool(UNREAL_ARGUMENT_DESCRIPTIONS.release),
+    mobile: bool(UNREAL_ARGUMENT_DESCRIPTIONS.mobile),
+    ...PROJECT_ARGUMENT,
+  }),
   bridgeTool('unreal_serve', { action: str('"status" (default), "start" or "stop".'), ...PROJECT_ARGUMENT }),
   bridgeTool('bridge_job', {
     action: str('"status" (default), "wait" or "cancel".'),

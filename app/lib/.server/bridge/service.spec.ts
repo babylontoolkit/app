@@ -23,6 +23,7 @@ import {
   BRIDGE_PROTOCOL_VERSION,
   BRIDGE_SYNC_WAIT_MS,
   BRIDGE_UPDATE_HELPER_MESSAGE,
+  type BridgeHello,
   type BridgeOperation,
 } from '~/lib/bridge/protocol';
 import { isLongOperation } from '~/lib/bridge/pricing';
@@ -40,6 +41,7 @@ import {
   resolveBridgeTurn,
   runBridgeOperation,
   settleDropped,
+  unrealEngineRefusal,
   type BridgeRunContext,
   type BridgeToolOutcome,
   type BridgeUiEvent,
@@ -748,5 +750,45 @@ describe('resolveBridgeTurn (D54 — no project link)', () => {
     const result = await turn();
     expect(result.state).toBe('offline');
     expect(result.device?.id).toBe('dev_mine');
+  });
+});
+
+describe('unrealEngineRefusal — packaging to publish needs a Desktop Agent that knows the options', () => {
+  const hello = (fields: Partial<BridgeHello> = {}): BridgeHello => ({
+    protocol: BRIDGE_PROTOCOL_VERSION,
+    helperVersion: '3.3.1',
+    os: 'darwin',
+    projectsDir: 'Unity',
+    unityProjects: [],
+    scriptsDisabledLocally: false,
+    unrealEngines: [
+      {
+        root: 'UE_5.9',
+        version: '5.9.0',
+        association: '5.9',
+        usable: true,
+        hasWasmPlatform: true,
+        hasMcpPlugin: true,
+        hasToolsets: true,
+      },
+    ],
+    ...fields,
+  });
+
+  it.each([{ release: true }, { mobile: true }])('an older helper is refused %o, with how to update it', (options) => {
+    const refusal = unrealEngineRefusal({ kind: 'unreal.package', ...options }, hello(), 'Studio Mac');
+
+    expect(refusal).toContain('nothing was packaged');
+    expect(refusal).toContain(BRIDGE_UPDATE_HELPER_MESSAGE);
+  });
+
+  it('an older helper still makes the quick package', () => {
+    expect(unrealEngineRefusal({ kind: 'unreal.package' }, hello(), 'Studio Mac')).toBeNull();
+  });
+
+  it('a helper that reports the options packages with both', () => {
+    const op = { kind: 'unreal.package', release: true, mobile: true } as const;
+
+    expect(unrealEngineRefusal(op, hello({ unrealPackageOptions: true }), 'Studio Mac')).toBeNull();
   });
 });

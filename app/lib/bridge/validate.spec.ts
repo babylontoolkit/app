@@ -420,6 +420,21 @@ const TARGET_CASES: Array<[string, Record<string, unknown>, string | null]> = [
   ['unity.list without a target', { kind: 'unity.list' }, MISSING],
   ['devserver.status without a target', { kind: 'devserver.status' }, MISSING],
   ['unreal.package without a target', { kind: 'unreal.package' }, MISSING],
+  [
+    'unreal.package to publish, with mobile',
+    { kind: 'unreal.package', release: true, mobile: true, ...inProject('unreal') },
+    null,
+  ],
+  [
+    'unreal.package with a release that is not a boolean',
+    { kind: 'unreal.package', release: 'yes', ...inProject('unreal') },
+    'unreal_package release must be true or false.',
+  ],
+  [
+    'unreal.package with mobile that is not a boolean',
+    { kind: 'unreal.package', mobile: 1, ...inProject('unreal') },
+    'unreal_package mobile must be true or false.',
+  ],
   ['unreal.project status without a target', { kind: 'unreal.project', action: 'status' }, MISSING],
   ['blender.serve without a target', { kind: 'blender.serve', action: 'start' }, MISSING],
   ['blender.script without a target', SCRIPT, MISSING],

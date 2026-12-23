@@ -200,7 +200,8 @@ export type UnrealEditorOperation =
  * - `unreal.editor`: start hidden or visible, switch the window, or take over a user-opened editor by name.
  * - `unreal.tools`: list the editor's MCP tools, optionally one toolset.
  * - `unreal.call`: call one editor tool by its exact name; the helper classifies it again from its live listing.
- * - `unreal.package`: package the target project for the web (Wasm).
+ * - `unreal.package`: package the target project for the web (Wasm) — a quick Development build for computers; with
+ *   `release` a Shipping build to publish, and with `mobile` a Shipping build that also has phone and tablet textures.
  */
 export type UnrealOperation =
   | (TargetedOperation & {
@@ -215,8 +216,15 @@ export type UnrealOperation =
   | UnrealEditorOperation
   | UnrealToolsOperation
   | UnrealCallOperation
-  | (TargetedOperation & { kind: 'unreal.package' })
+  | UnrealPackageOperation
   | (TargetedOperation & { kind: 'unreal.serve'; action: UnrealServeAction });
+
+/** Packages the target project for the web. A helper that does not report `unrealPackageOptions` ignores both options. */
+export type UnrealPackageOperation = TargetedOperation & {
+  kind: 'unreal.package';
+  release?: boolean;
+  mobile?: boolean;
+};
 
 /** Lists the tools of the target project's editor. */
 export type UnrealToolsOperation = TargetedOperation & { kind: 'unreal.tools'; toolset?: string };
@@ -376,6 +384,7 @@ export interface BridgeHello {
   unrealProjects?: BridgeUnrealProject[]; // every Unreal project the helper knows, wherever it is
   unrealOpenEditors?: BridgeUnrealOpenEditor[]; // every engine process with an Unreal project open, by name
   unrealHiddenEditor?: boolean; // whether the hidden editor runs on this computer (D2)
+  unrealPackageOptions?: boolean; // it packages with `release` and `mobile`; absent = an older helper, which ignores them
   blenderProjects?: BridgeBlenderProject[]; // every Blender project the helper knows, wherever it is
 }
 

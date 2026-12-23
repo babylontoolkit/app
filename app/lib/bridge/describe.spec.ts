@@ -117,6 +117,21 @@ describe('describeOperation — a project opened by its path or created in a fol
   });
 });
 
+describe('describeOperation — an Unreal web package says which kind it is', () => {
+  const target = { engine: 'unreal', project: 'Arena' } as const;
+
+  it.each([
+    [{ kind: 'unreal.package', target }, 'package Unreal project Arena for the web'],
+    [{ kind: 'unreal.package', target, release: true }, 'package Unreal project Arena for the web (to publish)'],
+    [
+      { kind: 'unreal.package', target, mobile: true },
+      'package Unreal project Arena for the web (to publish, with phones and tablets)',
+    ],
+  ] as const)('%o → %s', (operation, text) => {
+    expect(describeOperation(operation)).toBe(text);
+  });
+});
+
 describe('describeOperation — the place the user approves is never cut', () => {
   const FOLDER = `/Users/me/${'Games-and-more/'.repeat(60)}Other`;
 

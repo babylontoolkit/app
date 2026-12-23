@@ -25,6 +25,7 @@ import {
   type BridgeTarget,
   type UnrealEditorOperation,
   type UnrealOperation,
+  type UnrealPackageOperation,
   type UnrealRunScriptOperation,
 } from './protocol';
 import { isUnityCommandName, UNITY_COMMAND_MESSAGES } from './unity-command-names';
@@ -499,6 +500,23 @@ function validateUnrealCall(op: Extract<UnrealOperation, { kind: 'unreal.call' }
 }
 
 /**
+ * Checks an `unreal.package` operation: `release` and `mobile` are booleans when present.
+ * @param op - The operation.
+ * @returns A sentence for the model, or null when valid.
+ */
+function validateUnrealPackage(op: UnrealPackageOperation): string | null {
+  if (op.release !== undefined && typeof op.release !== 'boolean') {
+    return 'unreal_package release must be true or false.';
+  }
+
+  if (op.mobile !== undefined && typeof op.mobile !== 'boolean') {
+    return 'unreal_package mobile must be true or false.';
+  }
+
+  return null;
+}
+
+/**
  * Checks one of the Unreal operations (unreal-engine-control T5/T7) — the helper's `policy.js` rules, with the
  * same sentences. The server also refuses a `..` segment in an adopt path and an oversized argument object.
  * @param op - The operation.
@@ -518,6 +536,8 @@ function validateUnrealOperation(op: UnrealOperation): string | null {
       return validateUnrealCall(op);
     case 'unreal.serve':
       return UNREAL_SERVE_ACTIONS.has(op.action) ? null : 'unreal_serve action must be start, stop or status.';
+    case 'unreal.package':
+      return validateUnrealPackage(op);
     default:
       return null;
   }

@@ -57,6 +57,7 @@ import {
   launcherVersion,
   noUsableUnrealEngineSentence,
   unrealEngineFor,
+  UNREAL_PACKAGE_OPTIONS_MISSING,
   WASM_MISSING_WARNING,
 } from '~/lib/bridge/unreal-engines';
 import {
@@ -811,7 +812,8 @@ const CATALOG_LISTING_LABEL = 'unreal_tools (listing the editor tools first)';
 
 /**
  * Refuses an Unreal operation the device's engines cannot run, before any job: creating a companion project with
- * no usable engine, and packaging on an engine without the Wasm platform (`WASM_MISSING_WARNING`).
+ * no usable engine, packaging on an engine without the Wasm platform (`WASM_MISSING_WARNING`), and packaging with
+ * `release` or `mobile` on a helper that would ignore them (`UNREAL_PACKAGE_OPTIONS_MISSING`).
  * @param op - An `unreal.*` operation.
  * @param hello - The device's latest hello.
  * @param computerName - The paired computer's name, for the "no engine" sentence.
@@ -836,6 +838,10 @@ export function unrealEngineRefusal(
 
   if (op.kind === 'unreal.package' && !engine.hasWasmPlatform) {
     return `The Desktop Client Bridge refused this: ${WASM_MISSING_WARNING(launcherVersion(engine.version))} Nothing was packaged.`;
+  }
+
+  if (op.kind === 'unreal.package' && (op.release || op.mobile) && !hello?.unrealPackageOptions) {
+    return `The Desktop Client Bridge refused this: ${UNREAL_PACKAGE_OPTIONS_MISSING}`;
   }
 
   return null;
