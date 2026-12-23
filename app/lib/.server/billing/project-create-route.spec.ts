@@ -28,6 +28,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FsObjectStore } from '~/lib/.server/storage/store';
 import { setObjectStore } from '~/lib/.server/storage';
+import { saveLastKnownGood } from '~/lib/.server/templates/last-known-good';
+import { platformOrDefault } from '~/lib/registry/platforms';
 import { FsChatIndex, setChatIndex } from '~/lib/.server/projects/chat-index';
 import { FsProjectStore, setProjectStore } from '~/lib/.server/projects/store';
 import { FsLedger, setLedger, type Ledger } from './ledger';
@@ -124,7 +126,13 @@ beforeEach(async () => {
   /*
    * Both storage seams, or the DELETE path writes into the developer's real `.data/`.
    */
-  setObjectStore(new FsObjectStore(path.join(tmp, 'objects')));
+  const objects = new FsObjectStore(path.join(tmp, 'objects'));
+  setObjectStore(objects);
+
+  // A create is refused before the quote unless its platform's starter is stored.
+  await saveLastKnownGood(objects, platformOrDefault('babylonjs').starter_repo, [
+    { name: 'package.json', path: 'package.json', content: '{}' },
+  ]);
   setChatIndex(new FsChatIndex(path.join(tmp, 'index')));
 });
 

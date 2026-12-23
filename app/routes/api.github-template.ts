@@ -8,15 +8,16 @@
  * (`X-Template-Source: pinned | live | last-known-good`) is how anyone answers "which bytes did this
  * project actually get".
  *
- * The default is now the PINNED snapshot, not live `main` (§4.4 pin-and-cache): a snapshot is fetched
- * once, stored under its commit SHA, and served from storage until an admin deliberately promotes a
- * newer one. Creation therefore has no runtime GitHub dependency, and a bad push to `main` cannot reach
- * users without someone choosing it.
+ * It serves the PINNED snapshot, never live `main` (§4.4 pin-and-cache): an admin's Promote or
+ * `pnpm templates:load` stores a snapshot, and it is served until one of them stores a newer one. Creation
+ * therefore has no runtime GitHub dependency, and a bad push to `main` cannot reach users without someone
+ * choosing it. A starter nobody has stored is a 503, on every platform alike: nothing downloads by itself.
+ * GitHub is contacted here only when `TEMPLATE_PINNING_ENABLED=false`.
  *
  * **Only the four game platform starters** (`game-registry.json` `platforms`): any other repo is a 400
  * before storage or GitHub is touched, and every snapshot is validated against ITS platform's
  * framework folder — a ThreeTemplate snapshot needs `src/three/`, never `src/babylon/`. Each repo
- * keeps its own pin, last-known-good copy and auto-pin, because every key below is repo-keyed.
+ * keeps its own pin and last-known-good copy, because every key below is repo-keyed.
  *
  * ⚠️ **Verified callers only** (SPEC §5, `spec/spend-holes.md`). `repo` is caller-chosen and the live
  * path spends on the PLATFORM GitHub token and writes up to three objects to our storage per request —
@@ -33,10 +34,14 @@ import { requireVerifiedUser } from '~/lib/.server/supabase/auth';
 import { requireOwnedProject } from '~/lib/.server/projects/ownership';
 import { isTemplateProject } from '~/lib/.server/billing/project-account';
 import { getObjectStore } from '~/lib/.server/storage';
-import { getTemplateGitHubToken, isTemplatePinningEnabled } from '~/lib/.server/templates/config';
+import {
+  getTemplateGitHubToken,
+  isTemplatePinningEnabled,
+  starterNotLoadedMessage,
+} from '~/lib/.server/templates/config';
 import { fetchTemplateFiles, resolveTemplateRef } from '~/lib/.server/templates/fetch';
 import { loadLastKnownGood, saveLastKnownGood, validateTemplateFiles } from '~/lib/.server/templates/last-known-good';
-import { decideTemplateSource, loadSnapshot, readPin, saveSnapshot, writePin } from '~/lib/.server/templates/pin';
+import { decideTemplateSource, loadSnapshot, readPin } from '~/lib/.server/templates/pin';
 import { findPlatformByRepo, LEGACY_GAME_PLATFORM } from '~/lib/registry/platforms';
 
 export async function loader({ request, context }: { request: Request; context: any }) {
@@ -114,11 +119,25 @@ export async function loader({ request, context }: { request: Request; context: 
     const cached = await loadLastKnownGood(store, repo);
 
     if (cached) {
-      console.warn(`Serving last-known-good template for ${repo} at client request (broken mount).`);
+      const reason = preferFallback ? 'at client request (broken mount)' : 'because no pinned snapshot is stored';
+      console.warn(`Serving last-known-good template for ${repo} ${reason}.`);
+
       return json(cached, { headers: { 'X-Template-Source': 'last-known-good' } });
     }
 
-    // No snapshot to fall back to — fall through to a live fetch below rather than fail creation.
+    // No older copy to fall back to: the pinned bytes are still better than no project at all.
+    if (pin && pinnedFiles) {
+      return json(pinnedFiles, { headers: { 'X-Template-Source': 'pinned', 'X-Template-Sha': pin.sha } });
+    }
+
+    if (pinningEnabled) {
+      console.error(`No starter is stored for ${repo}. ${starterNotLoadedMessage(platform)}`);
+
+      return json(
+        { error: 'The starter template is not loaded', details: starterNotLoadedMessage(platform) },
+        { status: 503 },
+      );
+    }
   }
 
   try {
@@ -145,30 +164,9 @@ export async function loader({ request, context }: { request: Request; context: 
       throw new Error(`Template fetch produced an unmountable result (${check.reason}) and no snapshot exists.`);
     }
 
-    /*
-     * Persist. Both writes are best-effort: a store error must never fail an otherwise-good creation —
-     * the user gets their project, and the next request simply fetches live again.
-     */
+    // Best-effort: a store error must never fail an otherwise-good creation. No pin is written — pinning is off.
     try {
       await saveLastKnownGood(store, repo, files);
-
-      if (source.kind === 'live' && source.pinAfter) {
-        /*
-         * Bootstrap the pin (§4.4). From here on this repo mounts from storage until someone promotes,
-         * so live `main` stops being able to reach users unreviewed. `pinnedBy: 'auto'` marks it as the
-         * one pin nobody chose — an admin can see it was never actually reviewed.
-         */
-        await saveSnapshot(store, repo, resolved.sha, files);
-        await writePin(store, {
-          repo,
-          sha: resolved.sha,
-          ref: resolved.ref,
-          pinnedAt: new Date().toISOString(),
-          pinnedBy: 'auto',
-          fileCount: files.length,
-        });
-        console.warn(`Pinned ${repo} to ${resolved.sha.slice(0, 8)} (${resolved.ref}) — first fetch.`);
-      }
     } catch (storeError) {
       console.warn(`Failed to persist template snapshot for ${repo}:`, storeError);
     }

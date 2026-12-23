@@ -1,8 +1,13 @@
 /**
  * Load a game platform's starter from a LOCAL folder into the template store, pinned (SPEC §4.4).
  *
- *   node scripts/load-starter-snapshot.ts <platform> <folder>
- *   node scripts/load-starter-snapshot.ts threejs ../StarterProjects/ThreeTemplate
+ *   pnpm templates:load                     # every platform, from ../StarterProjects/<repo name>
+ *   pnpm templates:load unity               # one platform, from ../StarterProjects/UnityTemplate
+ *   pnpm templates:load threejs <folder>    # one platform, from any folder
+ *
+ * It is the local twin of the admin console's Promote, and either can follow the other: both re-point the
+ * same pin, so the last one run wins. Promote takes what is pushed to GitHub; this takes what is on disk,
+ * uncommitted changes included.
  *
  * Run from AgentWorkspace with plain Node 24 (its built-in TypeScript type stripping — no tsx, no
  * build step). It reads the folder the way a GitHub zipball would arrive (leaving out `node_modules`,
@@ -16,8 +21,8 @@
  * Running it twice is safe: the snapshot id is a hash of the file list, so identical bytes land on
  * the identical snapshot key, and the pin is simply re-pointed at it.
  *
- * This exists for starters that are not on GitHub yet (ThreeTemplate, UnrealTemplate, UnityTemplate):
- * the platform reports them available (`/api/registry`) only once a snapshot is stored.
+ * Every platform except BabylonJS and ThreeJS is reported available (`/api/registry`) only once a snapshot
+ * of its starter is stored, so an emptied `.data` needs this (or a Promote) before they can be picked.
  */
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -26,6 +31,7 @@ import nodeModule from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { TemplatePin } from '~/lib/.server/templates/pin';
+import type { GamePlatform } from '~/types/game-registry';
 import type { TemplateFile } from '~/types/template';
 
 /** AgentWorkspace — the dev server's working directory, so `.data/storage` resolves to the same store. */
@@ -33,6 +39,12 @@ const WORKSPACE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 
 /** Where the `~/` import alias points (tsconfig `paths`). */
 const APP_DIR = path.join(WORKSPACE_ROOT, 'app');
+
+/** Where the starters are checked out, beside AgentWorkspace: one folder per platform, named like its repo. */
+const STARTERS_ROOT = path.resolve(WORKSPACE_ROOT, '..', 'StarterProjects');
+
+/** The platform argument that loads every starter; also what no argument at all means. */
+const ALL_PLATFORMS = 'all';
 
 /** Extensions tried, in order, for an extension-less app import (the bundler resolution the app is written for). */
 const IMPORT_EXTENSIONS = ['.ts', '.tsx', '/index.ts'];
@@ -185,11 +197,11 @@ function snapshotIdFor(files: TemplateFile[]): string {
  * @param platformIds - The valid platform ids, listed in the usage line.
  */
 function exitWithUsage(message: string, platformIds: string[]): never {
-  console.error(`${message}\nUsage: node scripts/load-starter-snapshot.ts <${platformIds.join('|')}> <folder>`);
+  console.error(`${message}\nUsage: pnpm templates:load [${[ALL_PLATFORMS, ...platformIds].join('|')}] [folder]`);
   process.exit(1);
 }
 
-/** Read, validate and store the starter named on the command line. */
+/** Read, validate and store the starter named on the command line, or every starter when none is named. */
 async function main(): Promise<void> {
   // The folder argument is relative to where the command was typed, not to the workspace root.
   const invocationDirectory = process.cwd();
@@ -205,40 +217,16 @@ async function main(): Promise<void> {
   const objectStores = await import('~/lib/.server/storage/store');
   const { platformDataDir } = await import('~/lib/.server/platform-dir');
 
-  const [platformId, folderArgument] = process.argv.slice(2);
+  const [platformId = ALL_PLATFORMS, folderArgument] = process.argv.slice(2);
   const platformIds = GAME_PLATFORMS.map((platform) => platform.id);
-  const platform = findPlatform(platformId);
+  const namedPlatform = findPlatform(platformId);
 
-  if (!platform) {
-    exitWithUsage(`Unknown game platform: ${platformId ?? '(none)'}`, platformIds);
+  if (platformId !== ALL_PLATFORMS && !namedPlatform) {
+    exitWithUsage(`Unknown game platform: ${platformId}`, platformIds);
   }
 
-  if (!folderArgument) {
-    exitWithUsage('A starter folder is required.', platformIds);
-  }
-
-  const folder = path.resolve(invocationDirectory, folderArgument);
-  const relativePaths = await listStarterPaths(folder);
-
-  const files: TemplateFile[] = await Promise.all(
-    relativePaths.map(async (relativePath) => {
-      const bytes = await fs.readFile(path.join(folder, relativePath));
-      const isBinary = isBinaryPath(relativePath);
-
-      return {
-        name: path.posix.basename(relativePath),
-        path: relativePath,
-        content: isBinary ? bytes.toString('base64') : bytes.toString('utf8'),
-        isBinary,
-      };
-    }),
-  );
-
-  const check = validateTemplateFiles(files, platform);
-
-  if (!check.ok) {
-    console.error(`Refused: ${folder} is not a valid ${platform.label} starter (${check.reason}).`);
-    process.exit(1);
+  if (!namedPlatform && folderArgument) {
+    exitWithUsage('A folder holds one starter, so name its platform.', platformIds);
   }
 
   // The same choice `getObjectStore` makes, without its logger (which reads Vite's `import.meta.env`).
@@ -246,28 +234,72 @@ async function main(): Promise<void> {
   const store = s3
     ? new objectStores.S3ObjectStore(s3)
     : new objectStores.FsObjectStore(path.join(platformDataDir(), 'storage'));
-  const repo = platform.starter_repo;
-  const sha = snapshotIdFor(files);
-  const pin: LocalFolderPin = {
-    repo,
-    sha,
-    ref: `local-folder:${path.basename(folder)}`,
-    pinnedAt: new Date().toISOString(),
-    pinnedBy: 'local-folder',
-    fileCount: files.length,
-  };
-
-  await saveSnapshot(store, repo, sha, files);
-  await saveLastKnownGood(store, repo, files);
-  await store.put(pinKey(repo), new TextEncoder().encode(JSON.stringify(pin, null, 2)), 'application/json');
-
-  const binaryCount = files.filter((file) => file.isBinary).length;
   const where = s3 ? `s3://${s3.bucket}` : path.join(platformDataDir(), 'storage');
 
-  console.info(
-    `Pinned ${platform.label} (${repo}) to ${sha}: ${files.length - binaryCount} text + ${binaryCount} binary files ` +
-      `from ${folder} → ${where}`,
-  );
+  /**
+   * Read, validate and store one platform's starter. Nothing is written unless the starter is valid.
+   * @param platform - The platform row.
+   * @param folder - The starter's folder.
+   */
+  async function loadStarter(platform: GamePlatform, folder: string): Promise<void> {
+    const relativePaths = await listStarterPaths(folder);
+
+    const files: TemplateFile[] = await Promise.all(
+      relativePaths.map(async (relativePath) => {
+        const bytes = await fs.readFile(path.join(folder, relativePath));
+        const isBinary = isBinaryPath(relativePath);
+
+        return {
+          name: path.posix.basename(relativePath),
+          path: relativePath,
+          content: isBinary ? bytes.toString('base64') : bytes.toString('utf8'),
+          isBinary,
+        };
+      }),
+    );
+
+    const check = validateTemplateFiles(files, platform);
+
+    if (!check.ok) {
+      throw new Error(`${folder} is not a valid ${platform.label} starter (${check.reason}).`);
+    }
+
+    const repo = platform.starter_repo;
+    const sha = snapshotIdFor(files);
+    const pin: LocalFolderPin = {
+      repo,
+      sha,
+      ref: `local-folder:${path.basename(folder)}`,
+      pinnedAt: new Date().toISOString(),
+      pinnedBy: 'local-folder',
+      fileCount: files.length,
+    };
+
+    await saveSnapshot(store, repo, sha, files);
+    await saveLastKnownGood(store, repo, files);
+    await store.put(pinKey(repo), new TextEncoder().encode(JSON.stringify(pin, null, 2)), 'application/json');
+
+    const binaryCount = files.filter((file) => file.isBinary).length;
+
+    console.info(
+      `Pinned ${platform.label} (${repo}) to ${sha}: ${files.length - binaryCount} text + ${binaryCount} binary files ` +
+        `from ${folder} → ${where}`,
+    );
+  }
+
+  // One bad starter never stops the others; the exit code still reports it.
+  for (const platform of namedPlatform ? [namedPlatform] : GAME_PLATFORMS) {
+    const folder = folderArgument
+      ? path.resolve(invocationDirectory, folderArgument)
+      : path.join(STARTERS_ROOT, path.posix.basename(platform.starter_repo));
+
+    try {
+      await loadStarter(platform, folder);
+    } catch (error) {
+      console.error(`Refused ${platform.label}: ${(error as Error).message}`);
+      process.exitCode = 1;
+    }
+  }
 }
 
 await main();

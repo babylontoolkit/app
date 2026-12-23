@@ -50,20 +50,17 @@ describe('decideTemplateSource', () => {
     });
   });
 
-  it('bootstraps a pin on the very first fetch, so pinning is not inert until an admin acts', () => {
-    expect(decideTemplateSource(base)).toEqual({ kind: 'live', pinAfter: true });
+  /*
+   * No platform downloads its starter by itself (owner, 2026-12-22): Promote or `pnpm templates:load` puts it
+   * in the store. A live fetch here would hand out an unreviewed `main` at the moment nobody is looking.
+   */
+  it('never fetches live when nothing is pinned', () => {
+    expect(decideTemplateSource(base)).toEqual({ kind: 'last-known-good' });
   });
 
-  /*
-   * The one that would quietly undo the whole feature. A pin whose object was deleted (a bucket
-   * lifecycle rule, a botched cleanup) must not re-pin to today's `main`: that is precisely the
-   * unreviewed jump to live the pin exists to prevent, performed automatically, at the moment nobody
-   * is looking.
-   */
-  it('falls back to live WITHOUT re-pinning when the pinned snapshot is missing', () => {
+  it('never fetches live when the pinned snapshot is missing', () => {
     expect(decideTemplateSource({ ...base, pin: PIN, pinnedSnapshotExists: false })).toEqual({
-      kind: 'live',
-      pinAfter: false,
+      kind: 'last-known-good',
     });
   });
 
@@ -81,14 +78,13 @@ describe('decideTemplateSource', () => {
   });
 
   it('tracks live main when pinning is disabled, and never pins behind the operator’s back', () => {
-    expect(decideTemplateSource({ ...base, pinningEnabled: false })).toEqual({ kind: 'live', pinAfter: false });
+    expect(decideTemplateSource({ ...base, pinningEnabled: false })).toEqual({ kind: 'live' });
     expect(decideTemplateSource({ ...base, pinningEnabled: false, pin: PIN, pinnedSnapshotExists: true })).toEqual({
       kind: 'live',
-      pinAfter: false,
     });
   });
 
-  it('is exhaustive: every input combination resolves, and only a bootstrap ever auto-pins', () => {
+  it('is exhaustive: every input combination resolves, and live is reachable only with pinning off', () => {
     const bools = [true, false];
     const seen: string[] = [];
 
@@ -99,13 +95,9 @@ describe('decideTemplateSource', () => {
             const source = decideTemplateSource({ pin, pinnedSnapshotExists, preferFallback, pinningEnabled });
             expect(['pinned', 'live', 'last-known-good']).toContain(source.kind);
 
-            // An automatic pin may ONLY happen on a clean bootstrap: enabled, no pin, not a fallback.
-            if (source.kind === 'live' && source.pinAfter) {
-              expect({ pin, preferFallback, pinningEnabled }).toEqual({
-                pin: null,
-                preferFallback: false,
-                pinningEnabled: true,
-              });
+            // GitHub is contacted ONLY when the operator turned pinning off.
+            if (source.kind === 'live') {
+              expect({ preferFallback, pinningEnabled }).toEqual({ preferFallback: false, pinningEnabled: false });
             }
 
             // A pinned answer must never be reachable without an existing pin AND its bytes.

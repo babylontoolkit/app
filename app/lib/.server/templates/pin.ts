@@ -53,7 +53,7 @@ export interface TemplatePin {
   /** When this pin was set (ISO). */
   pinnedAt: string;
 
-  /** 'auto' for the bootstrap pin, or the admin action that set it. Never a secret. */
+  /** What set the pin. `auto` is only found on old pins: nothing sets a pin by itself any more. Never a secret. */
   pinnedBy: 'auto' | 'promote' | 'rollback' | 'local-folder';
 
   fileCount: number;
@@ -72,15 +72,14 @@ export interface PinnedSource {
   sha: string;
 }
 
-/** Serve the last-known-good snapshot (client reported a broken mount, or a live fetch is unusable). */
+/** Serve the last-known-good snapshot (client reported a broken mount, or no pinned snapshot is stored). */
 export interface LastKnownGoodSource {
   kind: 'last-known-good';
 }
 
-/** Fetch from GitHub. `pinAfter` bootstraps the very first pin, so pinning is not inert until an admin acts. */
+/** Fetch from GitHub. Only ever chosen when the operator turned pinning off. */
 export interface LiveSource {
   kind: 'live';
-  pinAfter: boolean;
 }
 
 export type TemplateSource = PinnedSource | LastKnownGoodSource | LiveSource;
@@ -112,24 +111,19 @@ export function decideTemplateSource(input: TemplateSourceInput): TemplateSource
 
   if (!input.pinningEnabled) {
     // Explicitly opted out: track live `main`, and do not quietly create a pin behind their back.
-    return { kind: 'live', pinAfter: false };
+    return { kind: 'live' };
+  }
+
+  if (input.pin && input.pinnedSnapshotExists) {
+    return { kind: 'pinned', sha: input.pin.sha };
   }
 
   /*
-   * A pin whose snapshot is GONE (bucket lifecycle rule, a botched cleanup) must not fail creation — but
-   * it must not silently re-pin to today's `main` either, because that is exactly the unreviewed jump to
-   * live the pin exists to prevent. Serve live for this request; leave the pin alone for an admin to see.
+   * Nothing pinned is stored: never loaded, or the snapshot is GONE (bucket lifecycle rule, a botched cleanup).
+   * No platform downloads its starter by itself (owner, 2026-12-22): an admin's Promote or
+   * `pnpm templates:load` puts it in the store, and until then only an older good copy can be served.
    */
-  if (input.pin) {
-    return input.pinnedSnapshotExists ? { kind: 'pinned', sha: input.pin.sha } : { kind: 'live', pinAfter: false };
-  }
-
-  /*
-   * No pin yet — the bootstrap. Fetch live and pin the result: there is nothing older to protect, and
-   * live `main` is what this request would have got anyway. From here on the pin holds until promoted,
-   * so creation stops depending on GitHub being up.
-   */
-  return { kind: 'live', pinAfter: true };
+  return { kind: 'last-known-good' };
 }
 
 export async function readPin(store: ObjectStore, repo: string): Promise<TemplatePin | null> {

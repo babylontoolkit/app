@@ -1019,7 +1019,8 @@ export function AdminTab() {
                       </>
                     ) : (
                       <div className="text-sm text-bolt-elements-textSecondary">
-                        No pin yet — the next new {platformPin.label} project fetches live and pins the result.
+                        Not loaded, so new {platformPin.label} projects are off. Promote it, or run{' '}
+                        <span className="font-mono">pnpm templates:load {platformPin.platform}</span>.
                       </div>
                     )}
                   </div>

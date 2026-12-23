@@ -43,7 +43,7 @@ import type { GamePlatformId } from '~/types/game-registry';
 export const GAME_PLATFORM_STORAGE_KEY = 'bt_game_platform';
 
 /** The one-line reason a Coming soon platform cannot be picked. */
-export const COMING_SOON_REASON = "Its starter isn't published yet.";
+export const COMING_SOON_REASON = "Its starter isn't loaded yet.";
 
 /**
  * Why a platform cannot be picked: its starter is not served yet (`coming-soon`), the Desktop Client Bridge
@@ -300,7 +300,10 @@ export function reconcileGamePlatformAvailability(
 
   gamePlatformAvailabilityStore.set(availability);
 
-  if (!isGamePlatformAvailable(chosenGamePlatformStore.get(), availability)) {
+  const chosen = chosenGamePlatformStore.get();
+
+  // The default can be unloaded too. There is nothing to fall back to then: the pill shows it as blocked.
+  if (chosen !== defaultPlatform && !isGamePlatformAvailable(chosen, availability)) {
     fallBackToDefault(storage);
   }
 }

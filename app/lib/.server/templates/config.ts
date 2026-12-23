@@ -9,6 +9,7 @@
  * A rate/flag is config, never a hardcoded constant (CLAUDE.md conventions).
  */
 import { env } from '~/lib/.server/env';
+import type { GamePlatform } from '~/types/game-registry';
 import { resolveGitHubToken } from './fetch';
 
 export function isTemplatePinningEnabled(context?: unknown): boolean {
@@ -16,6 +17,15 @@ export function isTemplatePinningEnabled(context?: unknown): boolean {
 
   // Unset = on. Only an explicit, deliberate "false"/"0"/"off" opts out.
   return !/^(false|0|off|no)$/i.test((value ?? '').trim());
+}
+
+/**
+ * What to do about a platform whose starter nobody has stored yet, said the same way wherever it is refused.
+ * @param platform - The platform row.
+ * @returns One sentence naming both ways to load it.
+ */
+export function starterNotLoadedMessage(platform: GamePlatform): string {
+  return `The ${platform.label} starter is not loaded. An admin can load it with Promote (Settings > Admin > Starter templates) or \`pnpm templates:load ${platform.id}\`.`;
 }
 
 /**

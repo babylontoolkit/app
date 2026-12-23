@@ -1,19 +1,11 @@
 /**
  * Last-known-good template snapshot (SPEC §4.4 — reliability hardening).
  *
- * New Project fetches its platform's starter (AppTemplate, ThreeTemplate, UnrealTemplate, UnityTemplate) LIVE from GitHub at creation time (`api.github-template`,
- * default-branch zipball — see §4.4's "Divergence" note). That live fetch is a single point of failure:
- * GitHub is down, a rate-limit 403, a network blip, or — subtler — a fetch that *succeeds* but returns
- * something structurally unmountable (submodule vendoring failed → no `src/babylon`; a truncated zip).
- * Any of these would fail project creation outright.
+ * New Project serves its platform's stored starter (`api.github-template`). This is the copy behind it: what
+ * the route serves when the client reports the pinned starter broken at runtime, or when a pin's snapshot is
+ * gone. `pnpm templates:load` writes one beside every pin, and so does a live fetch when pinning is off, where
+ * it also covers a fetch that fails or comes back unmountable (submodule vendoring failed, a truncated zip).
  *
- * This module turns that hard failure into graceful degradation: every SUCCESSFUL, VALID fetch is
- * persisted to object storage, and when a later fetch fails or comes back unmountable, the most recent
- * good snapshot is served instead. The user gets a slightly-older-but-working starter rather than a
- * dead New Project button.
- *
- * This is NOT the pin-and-cache design §4.4 specifies (deliberate promotion, `toolkit_version` pinned
- * to a SHA/release, rollback) — it is the small, high-value safety net beneath the live-`main` default.
  * The snapshot is a byte-faithful wire copy of the `TemplateFile[]` the route already returns (base64
  * for binaries), so it round-trips through the WebContainer identically to a live fetch.
  */

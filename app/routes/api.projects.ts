@@ -27,8 +27,10 @@ import { denyWithoutPositiveBalance } from '~/lib/.server/billing/project-accoun
 import { debitProjectCreate, quoteProjectCreate } from '~/lib/.server/billing/project-create-service';
 import { createScopedLogger } from '~/utils/logger';
 import { bridgePlatformRefusal, bridgeRequiredResponse } from '~/lib/.server/bridge/creation-gate';
-import { configuredDefaultPlatform } from '~/lib/.server/templates/registry';
-import { isGamePlatformId } from '~/lib/registry/platforms';
+import { getObjectStore } from '~/lib/.server/storage';
+import { isTemplatePinningEnabled, starterNotLoadedMessage } from '~/lib/.server/templates/config';
+import { configuredDefaultPlatform, isStarterStored } from '~/lib/.server/templates/registry';
+import { isGamePlatformId, platformOrDefault } from '~/lib/registry/platforms';
 import { IMPORT_ORIGIN, IMPORT_TEMPLATE_ID } from '~/lib/registry/import-origin';
 import type { GamePlatformId } from '~/types/game-registry';
 
@@ -107,6 +109,23 @@ export async function action({ request, context }: ActionFunctionArgs) {
 
     if (bridgeReason) {
       return bridgeRequiredResponse(bridgeReason);
+    }
+
+    /*
+     * No platform downloads its starter by itself, so one nobody has stored cannot become a project. Refused
+     * before the quote: finding out at the template fetch would be after the user had paid.
+     */
+    const platformRow = platformOrDefault(platform);
+
+    if (
+      !isImport &&
+      isTemplatePinningEnabled(context) &&
+      !(await isStarterStored(getObjectStore(context), platformRow.starter_repo))
+    ) {
+      return json(
+        { error: true, message: starterNotLoadedMessage(platformRow), statusCode: 409, isRetryable: false },
+        { status: 409 },
+      );
     }
 
     /*

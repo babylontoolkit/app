@@ -9,8 +9,7 @@
  * The classification is worth stating plainly because the route's name hides it: **`/api/starter-template`
  * does not call GitHub.** Since §4.4 pin-and-cache the starter is a SHA-addressed snapshot in object
  * storage, promoted from the Admin panel, so this request is browser → our own server → storage. Its
- * realistic failures are therefore SESSION and SERVER failures, and only the un-pinned/missing-snapshot
- * fall-through reaches GitHub at all.
+ * realistic failures are therefore SESSION and SERVER failures, or a starter nobody has loaded.
  *
  * Two audiences, one string: a first sentence the user can act on, and a parenthetical `detail` that
  * says exactly what broke so the owner can debug from a screenshot without a server log.
@@ -117,8 +116,8 @@ export function describeStarterFetchFailure(options: {
   if (status >= 500) {
     /*
      * The server reaches this only after the pin AND the last-known-good snapshot have both come up
-     * empty — i.e. it fell through to a live GitHub fetch and that failed too. Worth naming, because
-     * the fix is an admin action (promote a template pin), not anything the user can do.
+     * empty. Worth naming, because the fix is an admin action (load the starter), not anything the user
+     * can do.
      */
     return {
       message:

@@ -78,8 +78,8 @@ export interface CreatedProject {
  * Get the starter's bytes into the browser — the first of the two steps that may fail a creation.
  *
  * ⚠️ **Despite the route's inherited name, this does NOT call GitHub.** Since §4.4 pin-and-cache the
- * starter is a SHA-addressed snapshot in object storage that an admin promotes; this is a request to
- * our OWN server, and only an un-pinned repo with no last-known-good snapshot falls through to GitHub.
+ * starter is a SHA-addressed snapshot in object storage that an admin promotes or loads; this is a request
+ * to our OWN server, which refuses a starter nobody has stored rather than downloading it.
  * So its failures are overwhelmingly session/server failures, and each is reported as itself rather
  * than as a generic "template" problem (`creation-errors.ts`).
  * @param platform - The game platform whose starter to fetch (its `starter_repo`).
