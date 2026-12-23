@@ -30,7 +30,7 @@
  * build enables without a reload.
  *
  * Removed on purpose (D55): the devices list, the Jobs panel (captures open `UnityCapturePopup`), and the
- * Local scenes section (scenes are served from the Unity dev server, never copied — D60). The consent prompt is a separate dialog and is unchanged.
+ * Local scenes section. The consent prompt is a separate dialog and is unchanged.
  */
 import { useEffect, useRef, useState } from 'react';
 import { useStore } from '@nanostores/react';

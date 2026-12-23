@@ -337,10 +337,8 @@ describe('createBridgeTools', () => {
 });
 
 /**
- * D60 — exported scenes are NEVER copied into the web project (they can be gigabytes); they are served from
- * the Unity Exporter dev server while developing and from the user's own hosting once published. The
- * `import_local_scene` tool, its `local-scene-call` relay and the client import were DELETED, not hidden —
- * dead code that copies gigabytes into a repo is how it comes back.
+ * The `import_local_scene` tool, its `local-scene-call` relay and the client import were deleted, not hidden (D60).
+ * Users may keep exported scenes in the project (2026-12-22), but they put them there themselves: no tool copies them.
  */
 describe('import_local_scene is gone (D60)', () => {
   const read = (rel: string) => readFileSync(join(process.cwd(), rel), 'utf8');

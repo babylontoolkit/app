@@ -309,7 +309,7 @@ const PLATFORM_PLAY_CONTRACTS: Record<Exclude<GamePlatformId, 'babylonjs'>, stri
       'the computer is connected: before modelling make sure Blender is usable (blender_setup status, then install or ' +
       "update), work in this game's Blender companion (the bridge note names it), export GLBs to its export/ with " +
       'blender_run_script, serve them with blender_serve and set VITE_SCENE_BASE_URL in .env to the serve URL while ' +
-      'developing — never copy GLBs into the app. With no bridge, say once that Blender content creation is off (the ' +
+      "developing, unless the user wants the GLBs in the app's public/ folder. With no bridge, say once that Blender content creation is off (the " +
       'cube icon in the chat box connects it) and build the scene in code.',
   ],
   phaser: [

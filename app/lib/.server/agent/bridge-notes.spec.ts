@@ -225,9 +225,10 @@ describe('bridgeTurnNotes', () => {
     expect(scene).toContain('"Kart": http://localhost:8889 serves exported scenes');
     expect(scene).toContain('Scenes: Level.gltf.');
 
-    // D60 — scenes stay on the dev server / the user's hosting; never copied into the web project.
-    expect(scene).toContain('NEVER copy exported scene files into the web project');
-    expect(scene).toContain('ask for the URL where they host the exported scene folder');
+    // Where exported scenes live is the user's choice (2026-12-22); a published game never reaches this server.
+    expect(scene).toContain("unless the user keeps them in the project's public/scenes/");
+    expect(scene).toContain('A published game cannot reach this server');
+    expect(scene).not.toMatch(/never copy/i);
     expect(scene).not.toContain('import_local_scene');
     expect(notes[0]).toContain('Blender not found');
   });

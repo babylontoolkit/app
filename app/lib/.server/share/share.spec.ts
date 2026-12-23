@@ -126,9 +126,9 @@ describe('localhost-url warning', () => {
     expect(hits[0].level).toBe('warning');
     expect(hits[0].path).toBe('src/scripts/Mode.ts');
 
-    // D60: the fix is hosting the exported scene and pointing sceneUrl at it — never importing it.
+    // The fix is the project's own public/scenes or the user's hosting (2026-12-22); there is no import tool to name.
     expect(hits[0].message).toBe(
-      "Your game loads a scene from a local development server (http://localhost…), which a shared game cannot reach. Upload the exported scene folder to your own hosting (for example an S3 bucket, a CDN or FTP) and point the game's sceneUrl at that address before sharing. Found in src/scripts/Mode.ts.",
+      "Your game loads a scene from a local development server (http://localhost…), which a shared game cannot reach. Before sharing, put the exported scenes in the project's public/scenes folder, or upload them to your own hosting (for example an S3 bucket, a CDN or FTP), and point the game's sceneUrl there. Found in src/scripts/Mode.ts.",
     );
     expect(hits[0].message).not.toMatch(/import|Unity icon|→ Import/i);
   });

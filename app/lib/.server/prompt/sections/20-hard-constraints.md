@@ -215,7 +215,7 @@ navigate('/play', { gameMode: 'YourModeClassName', sceneUrl: 'optional/scene.glt
   module.** Importing Babylon from UI code drags the entire Babylon runtime into the main bundle and
   destroys load time. Babylon imports belong inside the lazy `/play` chunk only.
 - Game code in `src/scripts/` uses `GameManager.NavigateTo`.
-- A `sceneUrl` may point at a **local dev server** (e.g. `http://localhost:8888/scenes/Level01.gltf`, the Unity exporter's server) while developing. **Never copy exported scene files into the web project** (scenes can be gigabytes). Local URLs never work in a published game — before the user publishes, ask for the URL where they host the exported scene folder (S3 bucket, CDN or FTP) and point `sceneUrl` at it.
+- A `sceneUrl` may point at a **local dev server** (e.g. `http://localhost:8888/scenes/Level01.gltf`, the Unity exporter's server) while developing. **Where exported scenes live is the user's choice**: that server (the default), the project's own `public/scenes/` folder, or their own hosting. Local URLs never work in a published game — before the user publishes, the scenes must be in `public/scenes/` (the published build carries them, within its size limit) or hosted by the user (S3 bucket, CDN or FTP) with `sceneUrl` pointing there. Ask which they want.
 - The frontend around this is fully redesignable — a landing page, a track/car select screen, an
   options menu, a "Start Race" button that computes mode + scene from the user's choices, or even a
   landing page with no play button at all. **The `navigate('/play', …)` call itself is the one thing

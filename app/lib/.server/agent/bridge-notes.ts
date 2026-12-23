@@ -396,7 +396,7 @@ export function threeBlenderNote(hello: BridgeHello | undefined): string {
     : 'Before modelling, make Blender usable: call blender_setup install (update when the bridge installed an older one) and wait on the job.';
   const workflow =
     "Save .blend sources in this game's Blender project, export GLBs to export/ (outputs such as export/Tree.glb), serve them with blender_serve " +
-    'start and set VITE_SCENE_BASE_URL in .env to the serve URL while developing — never copy GLBs into the app.';
+    "start and set VITE_SCENE_BASE_URL in .env to the serve URL while developing, unless the user wants the GLBs in the app's public/ folder.";
 
   return `# Blender for this ThreeJS game
 
@@ -534,7 +534,7 @@ function sceneServersNote(hello: BridgeHello | undefined): string {
     return '';
   }
 
-  return `# Local scene server\n\n${servers.join('\n')}\nScenes are served from here while developing — NEVER copy exported scene files into the web project. Before the user publishes, ask for the URL where they host the exported scene folder (S3 bucket, CDN or FTP) and point sceneUrl at it.`;
+  return `# Local scene server\n\n${servers.join('\n')}\nLoad scenes from here while developing, unless the user keeps them in the project's public/scenes/. A published game cannot reach this server: before the user publishes, the scenes must be in public/scenes/ or in a folder they host (S3 bucket, CDN or FTP) with sceneUrl pointing there — ask which they want.`;
 }
 
 /**

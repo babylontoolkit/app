@@ -68,11 +68,11 @@ const DEBUG_OVERLAY_ON = /(showDebugLayer|showRenderStats|showPhysicsViewer|show
 const NETWORK_CAPABLE = /\b(Colyseus|NetworkManager|createRoom|joinOrCreate|multiplayer\s*[:=]\s*true)\b/;
 
 /**
- * D60 — exported scenes are never copied into the web project (they can be gigabytes); the user hosts
- * them and the game's `sceneUrl` points there. The dialog shows only the message, so the path is appended.
+ * Exported scenes live where the user wants them (SPEC §4.17): a published game reaches them in its own build
+ * (`public/scenes/`) or on the user's hosting, never on a local server. The dialog shows only the message, so the path is appended.
  */
 export const LOCALHOST_URL_WARNING =
-  "Your game loads a scene from a local development server (http://localhost…), which a shared game cannot reach. Upload the exported scene folder to your own hosting (for example an S3 bucket, a CDN or FTP) and point the game's sceneUrl at that address before sharing.";
+  "Your game loads a scene from a local development server (http://localhost…), which a shared game cannot reach. Before sharing, put the exported scenes in the project's public/scenes folder, or upload them to your own hosting (for example an S3 bucket, a CDN or FTP), and point the game's sceneUrl there.";
 
 /**
  * A published game runs on strangers' machines — a local dev-server URL points at THEIR computer, not the author's (§4.8).
