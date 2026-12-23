@@ -152,6 +152,7 @@ Provenance is readable from the version string — `<upstream base>-btk.<n>`.
 | `1.9.18-btk.21` | a closed socket reports its close, so Vite's own restart finishes — see §"A changed `.env` stopped the preview" below. |
 | `1.9.18-btk.22` | requests from preview workers reach the pod. |
 | `1.9.18-btk.24` | `SW_VERSION` 17: a preview page that registers its own service worker is refused, because it would take over the scope and cut every preview off from its pod. |
+| `1.9.18-btk.25` | a server inside the pod (a Vite proxy, for example) reaches a server on the user's own computer when nothing in the pod listens on that port — the server there must allow CORS; and the `package-lock.json` an install writes keeps nested versions, so `npm ci` accepts it. |
 
 The version the app uses is the pin in `package.json`.
 
