@@ -17,11 +17,20 @@ import type { LocalDirectoryHandle, LocalPermission } from './types';
 const DB_NAME = 'btk-local-projects';
 const STORE = 'parents';
 
+/**
+ * VS Code's built-in browser, by its user agent (`… Code/1.151.1 Chrome/… Electron/… Safari/…`). It has the folder
+ * picker and shows it, then refuses write access without asking: folder access is not among the permissions it can
+ * grant (read in VS Code 1.151.1). The page only sees the same `AbortError` as a cancel, so it must be known up front.
+ * Both names are required, because another Electron app may well allow it.
+ */
+const VSCODE_BROWSER = /\bCode(?:[ -]+Insiders)?\/\d.*\bElectron\/\d/;
+
 /** Is the File System Access API — with WRITE access to a picked folder — available here? */
 export function isLocalFolderSupported(): boolean {
   return (
     typeof window !== 'undefined' &&
-    typeof (window as { showDirectoryPicker?: unknown }).showDirectoryPicker === 'function'
+    typeof (window as { showDirectoryPicker?: unknown }).showDirectoryPicker === 'function' &&
+    !VSCODE_BROWSER.test(window.navigator?.userAgent ?? '')
   );
 }
 
@@ -136,7 +145,7 @@ export async function requestFolderPermission(handle: LocalDirectoryHandle): Pro
  * The picker. User gesture only. It opens in Documents the first time (later, where the last folder was).
  * @returns The folder, or `undefined` when the picker ended without one. That is not only a cancel: Chrome ends it
  *   the same way when it refuses the folder picked (a home or system folder itself) and when the edit-files
- *   prompt is declined, and a page cannot tell these apart.
+ *   prompt is declined, by the user or by a browser that never asks. A page cannot tell these apart.
  */
 export async function pickParentFolder(): Promise<LocalDirectoryHandle | undefined> {
   const picker = (

@@ -27,7 +27,7 @@
  *   - `unknown` — the account is not answerable yet, so neither is its folder: cover with a spinner, and
  *     after the time limit say so and offer *Cancel*. It never passes: whatever opened then would have no folder.
  *   - `unavailable` does NOT pass: projects are files on the user's computer, so a browser that cannot
- *     write to a folder (Safari, Firefox, phones) cannot build. It gets one screen that says so and what
+ *     write to a folder (Safari, Firefox, phones, VS Code's browser) cannot build. It gets one screen that says so and what
  *     still works there.
  *
  * A folder is always required. *Cancel* abandons the workspace and leaves the user where they were.

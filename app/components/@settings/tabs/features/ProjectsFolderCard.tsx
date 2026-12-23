@@ -23,12 +23,14 @@ import {
   reconnectProjectsFolder,
   type LocalProjectState,
 } from '~/lib/local-project';
+import { SUPPORTED_BROWSERS } from '~/lib/local-project/status';
 
 /** Shown when the picker ended without a folder while none is chosen. */
 export const NOT_CHOSEN_TEXT =
   'No folder was chosen. If you picked one and your browser said it cannot open it, the browser keeps that folder ' +
   'off limits (your home folder or a system folder, for example). Make a new folder for your projects, such as ' +
-  'one in Documents, and choose that.';
+  'one in Documents, and choose that. If this page is open inside another app, such as a code editor, open it in ' +
+  `${SUPPORTED_BROWSERS} instead.`;
 
 const ACTION_LABEL = { choose: 'Choose a folder…', reconnect: 'Reconnect', change: 'Change folder…' } as const;
 

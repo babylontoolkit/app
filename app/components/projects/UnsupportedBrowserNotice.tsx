@@ -1,6 +1,6 @@
 /**
- * The one screen a browser gets that cannot write to a folder (Safari, Firefox, phones): why it cannot build,
- * what to use instead, and what still works here (SPEC §4.5.4d). Shown by the dashboard and by the gate in
+ * The one screen a browser gets that cannot write to a folder (Safari, Firefox, phones, VS Code's built-in browser):
+ * why it cannot build, what to use instead, and what still works here (SPEC §4.5.4d). Shown by the dashboard and by the gate in
  * front of every project, so a user reads the same explanation wherever they meet it.
  */
 import { unsupportedBrowserCopy } from '~/lib/local-project/folder-gate';

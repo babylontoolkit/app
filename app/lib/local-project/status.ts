@@ -23,7 +23,7 @@ export interface ProjectMirrorStatus {
 }
 
 export type LocalProjectState =
-  | { kind: 'unavailable' } // this browser cannot write to a picked folder (Safari, Firefox, phones), so projects cannot be built here
+  | { kind: 'unavailable' } // this browser cannot write to a picked folder (Safari, Firefox, phones, VS Code's browser), so projects cannot be built here
 
   /** Supported, and no projects folder has been chosen for this account. */
   | { kind: 'unset' }

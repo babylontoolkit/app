@@ -140,9 +140,9 @@ export default function SavingProjects() {
 
           <Question q="Which browsers work?">
             <p>
-              To build, use {SUPPORTED_BROWSERS} on a computer. Safari, Firefox and phones cannot save to a folder on
-              your computer, so you cannot build there. You can still play games, browse the gallery and manage your
-              account.
+              To build, use {SUPPORTED_BROWSERS} on a computer. Safari, Firefox, phones and the browser built into VS
+              Code cannot save to a folder on your computer, so you cannot build there. You can still play games, browse
+              the gallery and manage your account.
             </p>
           </Question>
 
