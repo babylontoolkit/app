@@ -208,30 +208,113 @@ export function fetchBackendProjects(): Promise<BackendCallResult<BackendProject
 const SETTINGS_FILE = `${WORK_DIR}/${PROJECT_BACKEND_SETTINGS_PATH}`;
 
 /**
- * The open project's committed backend settings (`src/config/game-backend.json`), read from the workspace.
- * @returns The settings; a missing or malformed file reads as empty settings.
+ * Whether a project is the one open in this page's workspace. Any other project is read and written in its folder.
+ * @param projectId - The project id.
+ * @returns True for the open project.
  */
-export async function readOpenProjectBackendSettings(): Promise<ProjectBackendSettings> {
+async function isOpenInWorkspace(projectId: string): Promise<boolean> {
+  const { projectId: openProjectId } = await import('~/lib/persistence');
+
+  return openProjectId.get() === projectId;
+}
+
+/**
+ * The settings file's text in the open workspace.
+ * @returns The text, or `null` when the file is missing or has not arrived yet.
+ */
+async function readWorkspaceSettingsText(): Promise<string | null> {
   // Loaded on use: the workbench store starts the sandbox when imported, which a page without a project never needs.
   const { workbenchStore } = await import('~/lib/stores/workbench');
   const file = workbenchStore.files.get()[SETTINGS_FILE];
 
-  return parseProjectBackendSettings(file?.type === 'file' && !file.isBinary ? file.content : null);
+  return file?.type === 'file' && !file.isBinary ? file.content : null;
 }
 
 /**
- * Writes the open project's backend settings and saves them to its folder (D38).
+ * A project's committed backend settings (`src/config/game-backend.json`): from the workspace when the project is open
+ * in this page, else straight from its folder on this computer, which starts no workspace.
+ * @param projectId - The project id.
+ * @returns The settings; a missing or malformed file reads as empty settings.
+ * @throws When the project is not open and its folder cannot be reached: "could not look" is never "no settings".
+ */
+export async function readProjectBackendSettings(projectId: string): Promise<ProjectBackendSettings> {
+  const isOpen = await isOpenInWorkspace(projectId);
+  const workspaceText = isOpen ? await readWorkspaceSettingsText() : null;
+
+  if (workspaceText !== null) {
+    return parseProjectBackendSettings(workspaceText);
+  }
+
+  const { findLocalProjectFolder, FOLDER_NOT_OPEN_MESSAGE } = await import('~/lib/local-project');
+  const folder = await findLocalProjectFolder(projectId);
+
+  if (!folder && !isOpen) {
+    throw new Error(FOLDER_NOT_OPEN_MESSAGE);
+  }
+
+  return parseProjectBackendSettings(await folder?.readText(PROJECT_BACKEND_SETTINGS_PATH));
+}
+
+/**
+ * Writes a project's backend settings (D38): through the workspace when the project is open in this page, else
+ * straight into its folder on this computer. A project open in another tab picks the change up from its folder.
  *
  * Settings built from a status (which never carries the game's simple leaderboards) leave `defaultLeaderboards` `null`;
  * the file's own list is then kept, so no panel action erases boards the developer listed. Pass a list, `[]`
  * included, to change it.
+ * @param projectId - The project id.
  * @param settings - The settings, as the status answered them.
+ * @throws When the file cannot be written.
  */
-export async function saveProjectBackendSettings(settings: ProjectBackendSettings): Promise<void> {
-  const { workbenchStore } = await import('~/lib/stores/workbench');
+export async function saveProjectBackendSettings(projectId: string, settings: ProjectBackendSettings): Promise<void> {
   const defaultLeaderboards =
-    settings.defaultLeaderboards ?? (await readOpenProjectBackendSettings()).defaultLeaderboards;
+    settings.defaultLeaderboards ?? (await readProjectBackendSettings(projectId)).defaultLeaderboards;
+  const settingsText = formatProjectBackendSettings({ ...settings, defaultLeaderboards });
 
-  await workbenchStore.createFile(SETTINGS_FILE, formatProjectBackendSettings({ ...settings, defaultLeaderboards }));
-  await workbenchStore.saveFile(SETTINGS_FILE);
+  if (await isOpenInWorkspace(projectId)) {
+    const { workbenchStore } = await import('~/lib/stores/workbench');
+
+    await workbenchStore.createFile(SETTINGS_FILE, settingsText);
+    await workbenchStore.saveFile(SETTINGS_FILE);
+
+    return;
+  }
+
+  const { findLocalProjectFolder, FOLDER_NOT_OPEN_MESSAGE } = await import('~/lib/local-project');
+  const { queueProjectWrite } = await import('~/lib/local-project/write-queue');
+  const folder = await findLocalProjectFolder(projectId);
+
+  if (!folder) {
+    throw new Error(FOLDER_NOT_OPEN_MESSAGE);
+  }
+
+  await queueProjectWrite(folder, () => folder.writeFile(PROJECT_BACKEND_SETTINGS_PATH, settingsText));
+}
+
+/**
+ * Saves the settings after a panel action the server already carried out, so a file that cannot be written is said
+ * on screen instead of leaving the panel busy.
+ * @param projectId - The project id.
+ * @param settings - The settings to write.
+ * @returns What to show, or `null` when the file was written.
+ */
+export async function savePanelSettings(
+  projectId: string,
+  settings: ProjectBackendSettings,
+): Promise<BackendCallRefusal | null> {
+  try {
+    await saveProjectBackendSettings(projectId, settings);
+
+    return null;
+  } catch (error) {
+    const cause = error instanceof Error ? error.message : String(error);
+
+    return {
+      ok: false,
+      httpStatus: 0,
+      reason: 'settings_not_saved',
+      message: `The change was made, but ${PROJECT_BACKEND_SETTINGS_PATH} could not be saved. ${cause}`,
+      details: {},
+    };
+  }
 }

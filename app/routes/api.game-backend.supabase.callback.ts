@@ -5,12 +5,13 @@
  *
  * The `state` must match the one in `cwx_sb_oauth`, or nothing is kept. Any refusal (a declined approval, a
  * mismatched or expired state, a refused code) returns the developer to `returnTo` with
- * `?supabaseAccess=denied|failed`, never to a JSON page. No token ever appears in a URL or a log.
+ * `?supabaseAccess=denied|failed`, never to a JSON page. `returnTo` is the page that closes the window the approval
+ * runs in, and so is the fallback when the state is lost. No token ever appears in a URL or a log.
  */
 import { type LoaderFunctionArgs } from '@remix-run/cloudflare';
 import { requireVerifiedUser } from '~/lib/.server/supabase/auth';
 import { errorResponse } from '~/lib/.server/http';
-import { DEFAULT_REDIRECT } from '~/lib/auth/safe-redirect';
+import { SUPABASE_CONNECTED_PATH, SUPABASE_OUTCOME_PARAMETER } from '~/lib/game-backend/supabase-connect-window';
 import { accountLabelFromOrganizations, ManagementApi } from '~/lib/.server/game-backend/management-api';
 import {
   clearOAuthPending,
@@ -24,9 +25,6 @@ import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('game-backend.access');
 
-/** The query parameter the return page reads when the connection did not happen. */
-const OUTCOME_PARAMETER = 'supabaseAccess';
-
 /**
  * A redirect to a same-site path, carrying `Set-Cookie` headers.
  * @param path - The same-site path (already passed through `safeRedirect`).
@@ -36,7 +34,7 @@ const OUTCOME_PARAMETER = 'supabaseAccess';
  */
 function redirectTo(path: string, cookies: string[], outcome?: 'denied' | 'failed'): Response {
   const headers = new Headers();
-  const location = outcome ? `${path}${path.includes('?') ? '&' : '?'}${OUTCOME_PARAMETER}=${outcome}` : path;
+  const location = outcome ? `${path}${path.includes('?') ? '&' : '?'}${SUPABASE_OUTCOME_PARAMETER}=${outcome}` : path;
 
   headers.set('Location', location);
 
@@ -54,7 +52,7 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
 
     const url = new URL(request.url);
     const pending = await readOAuthPending(request, context);
-    const returnTo = pending?.returnTo ?? DEFAULT_REDIRECT;
+    const returnTo = pending?.returnTo ?? SUPABASE_CONNECTED_PATH;
     const code = url.searchParams.get('code');
     const state = url.searchParams.get('state');
 

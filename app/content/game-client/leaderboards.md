@@ -117,8 +117,8 @@ the game server confirms.*). The game server sends those scores to the Game Back
 ### Competitive boards: send the match result to your game server
 
 After a match, the game (or the room's code on the server) sends each player's result to the game server, which checks
-that the player was in that match and passes the score on to the Game Backend. The game's entry on the game server
-needs a score key, which the **Game Services** panel's Leaderboards section gives you.
+that the player was in that match and passes the score on to the Game Backend. There is nothing to set up for this
+beyond the game server's `CODEWRX_API_KEY`.
 
 ```ts
 const response = await fetch(`${gameServerUrl}/game-server/scores/confirm`, {
@@ -134,7 +134,7 @@ The body is `{ gameId, sessionName, boardId, score, metadata? }`, with the playe
 |---|---|
 | 202 `{ ok: true, queued: true }` | Accepted. The score waits on the game server until the Game Backend takes it, and counts once however often it is sent. |
 | 403 `notInMatch` | The player did not join that session of the game in the last 24 hours. |
-| 409 `noScoreKey` | The game server has no score key for this game. |
+| 409 `noScoreKey` | The player has no Game Backend this game server serves. |
 | 401 `signInRequired` | No valid access token for this game's backend. |
 
 A dedicated server can report results itself, without a player's token — see "Checked scores" in the game server's

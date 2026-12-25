@@ -104,7 +104,7 @@ export const TAB_DESCRIPTIONS: Record<TabType, string> = {
   gitlab: 'Connect and manage GitLab integration',
   netlify: 'Configure Netlify deployment settings',
   vercel: 'Manage Vercel projects and deployments',
-  supabase: 'The projects that have a Game Backend',
+  supabase: "Set up your games' online services",
   'event-logs': 'View system events and logs',
   mcp: 'Configure MCP (Model Context Protocol) servers',
   assets: 'Browse the asset store and manage your uploaded models, textures, and audio',

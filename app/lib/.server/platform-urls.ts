@@ -13,6 +13,14 @@ import { env } from '~/lib/.server/env';
 /** Hosts that mean "this machine", where a production build is only being tried out. */
 const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
 
+/**
+ * Whether an address is on this machine, where nothing on the internet can call it.
+ * @param address - A full address, such as `http://localhost:7773`.
+ */
+export function isLoopbackUrl(address: string): boolean {
+  return LOOPBACK_HOSTNAMES.has(new URL(address).hostname);
+}
+
 /** Whether this server runs in production. Anything but exactly `production` is development. */
 export function isProductionServer(context?: unknown): boolean {
   return (env(context, 'NODE_ENV') ?? process.env.NODE_ENV) === 'production';

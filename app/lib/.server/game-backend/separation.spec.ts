@@ -5,11 +5,13 @@
  * against the PLATFORM Supabase (accounts, credits, projects). A client that posts our own project ref
  * as its "game backend" must be treated as having NO backend, not as a connected one.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isPlatformBackend, platformProjectRef, sanitizeGameBackend } from './separation';
 
 const ctx = (url?: string) => ({ cloudflare: { env: url ? { SUPABASE_URL: url } : {} } });
 
+// The developer's own `.env.local` is loaded into the test run; each test here names its platform project itself.
+beforeEach(() => vi.stubEnv('SUPABASE_URL', ''));
 afterEach(() => vi.unstubAllEnvs());
 
 describe('platform project ref', () => {

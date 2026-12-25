@@ -407,8 +407,7 @@ declare
   deleted_rows bigint;
   report jsonb := '{}'::jsonb;
   plain_tables constant text[] := array[
-    'player_game_data', 'invite_entries', 'saves', 'scores', 'hidden_players', 'board_seasons', 'boards',
-    'score_keys'
+    'player_game_data', 'invite_entries', 'saves', 'scores', 'hidden_players', 'board_seasons', 'boards'
   ];
   late_tables constant text[] := array['checkouts', 'unmatched_orders', 'payment_status'];
 begin

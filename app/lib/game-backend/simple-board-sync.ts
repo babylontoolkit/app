@@ -12,7 +12,7 @@
  */
 import { atom } from 'nanostores';
 import type { SimpleBoardSyncAnswer } from '~/routes/api.projects.$projectId.player-services';
-import { readOpenProjectBackendSettings, saveProjectBackendSettings } from './backend-api';
+import { readProjectBackendSettings, saveProjectBackendSettings } from './backend-api';
 import { callPlayerServicesRoute } from './player-services-api';
 import { isGameServicesEnabled, type ProjectBackendSettings } from './project-settings';
 import {
@@ -136,7 +136,7 @@ export async function syncListedSimpleBoards(projectId: string, options: { force
  */
 async function runSync(projectId: string, force: boolean): Promise<void> {
   try {
-    const settings = await readOpenProjectBackendSettings();
+    const settings = await readProjectBackendSettings(projectId);
 
     if (!isGameServicesEnabled(settings)) {
       return;
@@ -212,7 +212,7 @@ export async function removePanelBoardFromFile(projectId: string, boardId: strin
  */
 async function rewriteListedBoards(projectId: string, change: (list: unknown[]) => unknown[] | null): Promise<void> {
   try {
-    const settings = await readOpenProjectBackendSettings();
+    const settings = await readProjectBackendSettings(projectId);
 
     if (settings.defaultLeaderboards === null) {
       return;
@@ -224,7 +224,7 @@ async function rewriteListedBoards(projectId: string, change: (list: unknown[]) 
       return;
     }
 
-    await saveProjectBackendSettings({ ...settings, defaultLeaderboards: list });
+    await saveProjectBackendSettings(projectId, { ...settings, defaultLeaderboards: list });
     lastSentLists.set(projectId, JSON.stringify(list));
 
     const current = simpleBoardSyncStore.get();

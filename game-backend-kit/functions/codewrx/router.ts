@@ -3,7 +3,7 @@
  * `/functions/v1/codewrx/<route>`; the router matches the part after `/codewrx`.
  *
  * `verify_jwt` is off, so every route checks its own caller: admin routes compare `x-codewrx-admin-key`
- * here, player routes check the player's token in their handler, `/scores/relay` checks the game's score key
+ * here, player routes check the player's token in their handler, `/scores/relay` checks the game server's pass
  * in its handler, `/xsolla/:gameId` checks Xsolla's signature in its handler, `/activity/sign-in` trusts
  * only the Discord code, and `/sign-in/codewrx` trusts only a statement CODEWRX signed. Browser-facing routes
  * (`/activity/*`, `/sign-in/*`, `/account/*`, `/shop/*`) allow any origin; the others send no CORS headers.

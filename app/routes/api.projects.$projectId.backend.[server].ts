@@ -63,7 +63,7 @@ interface ServerActionBody {
  * - `not_linked`: a 3.0 server whose key belongs to another account (or a key that names other backends);
  * - `key_missing`: a 3.0 server with no `CODEWRX_API_KEY`, or one codewrx refused (plan ended);
  * - `waiting`: a 3.0 server that has not heard back from codewrx yet;
- * - `older`: a server below 3.0, which needs its config file entry.
+ * - `older`: a server below 3.0, which has to be updated.
  */
 export type GameServerReadiness = 'ready' | 'not_linked' | 'key_missing' | 'waiting' | 'older';
 

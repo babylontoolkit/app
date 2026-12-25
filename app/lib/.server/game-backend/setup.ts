@@ -16,6 +16,7 @@ import { getGameBackendStore, hashBackendKey, type GameBackendRecord } from './b
 import { BackendRefusal, functionUrlOf, sqlLiteral, supabaseUrlOf, type BackendRequest } from './backend-request';
 import { ADMIN_KEY_HEADER, ADMIN_KEY_VAULT_NAME } from './function-admin';
 import { KIT_FUNCTION_FILES, KIT_SQL_FILES, KIT_VERSION } from './kit-manifest';
+import { deliverLocalPass } from './local-pass';
 import { BACKEND_KEY_BYTES } from './pass-issuer';
 import { loadPassPrivateKey } from './signed-pass';
 import {
@@ -531,7 +532,8 @@ async function installAccessTokenHook(
 }
 
 /**
- * Step 13: asks the function for a pass once now. A failure is logged and left to the cron job.
+ * Step 13: asks the function for a pass once now. A failure is logged and left to the cron job. An App Builder on
+ * this computer cannot be asked, so it stores the pass itself (`local-pass.ts`).
  * @param backend - The guarded request.
  * @param input - The checked input.
  * @param adminKey - The admin key.
@@ -581,6 +583,7 @@ export async function applySetup(
   await installAccessTokenHook(backend, input, survey, answers.other_access_token_hook);
   await backend.api.runSql(input.supabaseRef, scheduleSql());
   await refreshPassNow(backend, input, adminKey);
+  await deliverLocalPass(backend, input.supabaseRef, context);
 
   const project = await getProjectStore(context).update(backend.project.id, { gameBackendRef: input.supabaseRef });
 

@@ -15,7 +15,8 @@
  * `link-copy` (T10) gives a duplicate the original's backend: it needs only the signed-in owner of both projects.
  *
  * Every `BackendStatus` also carries the project's CODEWRX Player Services (codewrx-player-services D14): reading
- * the status is what makes a project's game key the first time.
+ * the status is what makes a project's game key the first time. On an App Builder running on the developer's own
+ * computer, reading it also keeps the backend's pass fresh (`local-pass.ts`).
  */
 import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from '@remix-run/cloudflare';
 import {
@@ -30,6 +31,7 @@ import {
   type BackendRouteArgs,
 } from '~/lib/.server/game-backend/backend-request';
 import { getGameBackendStore } from '~/lib/.server/game-backend/backends';
+import { deliverLocalPass } from '~/lib/.server/game-backend/local-pass';
 import { payingPlayerReaderOf, readBackendPlanState } from '~/lib/.server/game-backend/notices';
 import { applySetup, planSetup } from '~/lib/.server/game-backend/setup';
 import { notSetUpStatus, readBackendStatus, readPlayerServicesStatus } from '~/lib/.server/game-backend/status';
@@ -89,6 +91,8 @@ export async function loader(args: LoaderFunctionArgs) {
 
     const backend = await requireBackendRequest(owned, 'view');
     const gameId = new URL(args.request.url).searchParams.get('gameId');
+
+    await deliverLocalPass(backend, project.gameBackendRef, args.context);
 
     return withAccessCookie(json(await readBackendStatus(backend, args.context, { gameId })), backend);
   } catch (error) {

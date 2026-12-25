@@ -22,7 +22,7 @@
  * The board actions carry the names and bodies of the Game Backend's leaderboards route
  * (`api.projects.$projectId.backend.leaderboards.ts`) and answer the same shapes, so the panel's cards work on
  * either home. A simple board is always Casual and never resets, a game has at most five that are not archived,
- * and seasons and score keys need a Game Backend.
+ * and seasons need a Game Backend.
  *
  * `game-services` records the project's gate as the App Builder read it from `src/config/game-backend.json`
  * (`"enabled"`): a game whose gate is off is left out of `GET /api/game-backend/projects`. It takes a strict boolean
@@ -259,8 +259,7 @@ async function answerAction(ownerRequest: OwnerRequest, body: PlayerServicesActi
     case 'sync-boards':
       return syncBoards(await requireStoreGame(ownerRequest), body);
     case 'new-season':
-    case 'score-key':
-      throw new BackendRefusal(400, 'needs_game_backend', 'Seasons and score keys need a Game Backend.');
+      throw new BackendRefusal(400, 'needs_game_backend', 'Seasons need a Game Backend.');
     default:
       throw new BackendRefusal(400, 'action_unknown', 'That action is not known.');
   }
@@ -434,10 +433,10 @@ async function requireStoreGame(ownerRequest: OwnerRequest): Promise<StoreGame> 
 /**
  * Every simple board of the game: shown, hidden and archived.
  * @param storeGame - The game in the store.
- * @returns The list. A simple board has no score key, so `scoreKeyCreatedAt` is always `null`.
+ * @returns The list.
  */
 async function listBoards(storeGame: StoreGame): Promise<LeaderboardsList> {
-  return { boards: await readBoardViews(storeGame), scoreKeyCreatedAt: null };
+  return { boards: await readBoardViews(storeGame) };
 }
 
 /**

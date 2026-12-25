@@ -452,7 +452,7 @@ export function readTopScores(config: PlayerServicesConfig, input: ReadTopScores
  * Lists every simple board of a game for its developer: shown, hidden and archived.
  * @param config - The Player Services settings.
  * @param gameKey - The game.
- * @returns `{ boards, scoreKeyCreatedAt }` as the kit's `board_list` answers it.
+ * @returns `{ boards }` as the kit's `board_list` answers it.
  */
 export function listOwnerBoards(config: PlayerServicesConfig, gameKey: string): Promise<StoreResult<unknown>> {
   return callStore(config, OVERLAY_SCHEMA, 'board_list', { game_id: gameKey });

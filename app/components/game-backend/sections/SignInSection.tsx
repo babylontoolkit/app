@@ -14,7 +14,7 @@
  */
 import { useId, useState, type FormEvent } from 'react';
 import { toast } from 'react-toastify';
-import { postSignInAction, saveProjectBackendSettings, type BackendCallRefusal } from '~/lib/game-backend/backend-api';
+import { postSignInAction, savePanelSettings, type BackendCallRefusal } from '~/lib/game-backend/backend-api';
 import { postPlayerServicesSetting } from '~/lib/game-backend/player-services-api';
 import type { PlayerServicesStatus, SetupQuestion } from '~/lib/game-backend/project-settings';
 import { classNames } from '~/utils/classNames';
@@ -112,8 +112,16 @@ function DiscordSignIn({ projectId, status, reloadStatus }: BackendSectionProps)
     if (answer.ok) {
       setClientSecret('');
       setQuestion(null);
-      await saveProjectBackendSettings(answer.value.settings);
+
+      const saveRefusal = await savePanelSettings(projectId, answer.value.settings);
+
       await reloadStatus();
+
+      if (saveRefusal) {
+        setRefusal(saveRefusal);
+        return;
+      }
+
       toast.success("The Discord Activity's application is saved.");
     } else if (answer.reason === 'setup_question') {
       setQuestion(((answer.details.questions as SetupQuestion[] | undefined) ?? [])[0] ?? null);

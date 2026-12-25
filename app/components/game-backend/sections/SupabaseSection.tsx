@@ -5,7 +5,7 @@
  * The access token never reaches the page after it is pasted: the server keeps it in an HttpOnly cookie. After a
  * setup the panel writes the project's public settings to `src/config/game-backend.json` and saves it.
  */
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type MouseEvent } from 'react';
 import { useStore } from '@nanostores/react';
 import {
   applyBackendSetup,
@@ -14,12 +14,18 @@ import {
   fetchSupabaseConnection,
   planBackendSetup,
   postBackendAction,
-  saveProjectBackendSettings,
+  savePanelSettings,
   supabaseAuthorizeUrl,
   type BackendCallRefusal,
   type SupabaseConnection,
 } from '~/lib/game-backend/backend-api';
 import { isValidGameId, suggestGameId } from '~/lib/game-backend/game-id';
+import {
+  listenForSupabaseConnect,
+  openSupabaseConnectWindow,
+  SUPABASE_CONNECTED_PATH,
+  type SupabaseConnectOutcome,
+} from '~/lib/game-backend/supabase-connect-window';
 import {
   EMPTY_BACKEND_SETTINGS,
   playerServicesFieldsOf,
@@ -51,6 +57,12 @@ const FREE_PLAN_PROJECT_LIMIT = 2;
 
 /** The name of a shared project that is not in this computer's projects folder. */
 export const MISSING_PROJECT_NAME = 'A project not on this computer';
+
+/** What the panel says when the Supabase window closed without a connection. */
+export const CONNECT_PROBLEM_TEXTS: Readonly<Record<Exclude<SupabaseConnectOutcome, 'connected'>, string>> = {
+  denied: 'Supabase was not connected because the request was cancelled. You can try again.',
+  failed: 'Supabase could not finish connecting. Try again.',
+};
 
 /** What each step kind says. */
 const STEP_KIND_WORDS: Readonly<Record<SetupStep['kind'], { words: string; icon: string }>> = {
@@ -154,8 +166,8 @@ interface SupabaseConnectProps {
 }
 
 /**
- * Connects this browser session to a Supabase account: Supabase's approval page when the App Builder has an OAuth
- * app, and a pasted personal access token always.
+ * Connects this browser session to a Supabase account: Supabase's approval page, in its own window, when the App
+ * Builder has an OAuth app, and a pasted personal access token when it has none.
  * @param props - The current connection and what to do when it changes.
  * @returns The controls.
  */
@@ -164,6 +176,50 @@ export function SupabaseConnect({ connection, onChange }: SupabaseConnectProps) 
   const [token, setToken] = useState('');
   const [isBusy, setIsBusy] = useState(false);
   const [refusal, setRefusal] = useState<BackendCallRefusal | null>(null);
+  const [connectProblem, setConnectProblem] = useState<string | null>(null);
+
+  // The listener outlives a render, so it calls the newest `onChange`.
+  const latestOnChange = useRef(onChange);
+  latestOnChange.current = onChange;
+
+  useEffect(() => {
+    let isCurrent = true;
+
+    const stopListening = listenForSupabaseConnect((outcome) => {
+      if (outcome !== 'connected') {
+        setConnectProblem(CONNECT_PROBLEM_TEXTS[outcome]);
+        return;
+      }
+
+      void fetchSupabaseConnection().then((answer) => {
+        if (!isCurrent) {
+          return;
+        }
+
+        if (answer.ok) {
+          setConnectProblem(answer.value.connected ? null : CONNECT_PROBLEM_TEXTS.failed);
+          latestOnChange.current(answer.value);
+        } else {
+          setRefusal(answer);
+        }
+      });
+    });
+
+    return () => {
+      isCurrent = false;
+      stopListening();
+    };
+  }, []);
+
+  /** Opens the window; when the browser blocks it, the link itself opens a new tab instead. */
+  const connectInWindow = (event: MouseEvent<HTMLAnchorElement>) => {
+    setConnectProblem(null);
+    setRefusal(null);
+
+    if (openSupabaseConnectWindow(event.currentTarget.href)) {
+      event.preventDefault();
+    }
+  };
 
   const connectWithToken = async () => {
     setIsBusy(true);
@@ -207,8 +263,6 @@ export function SupabaseConnect({ connection, onChange }: SupabaseConnectProps) 
     );
   }
 
-  const returnTo = `${window.location.pathname}?backend=supabase`;
-
   return (
     <div className={classNames(PANEL_CARD, 'flex flex-col gap-3')}>
       <h3 className={PANEL_HEADING}>Connect your Supabase account</h3>
@@ -217,45 +271,58 @@ export function SupabaseConnect({ connection, onChange }: SupabaseConnectProps) 
       </p>
       {connection?.oauthAvailable && (
         <div>
-          <a href={supabaseAuthorizeUrl(returnTo)} className={PANEL_PRIMARY_BUTTON}>
+          <a
+            href={supabaseAuthorizeUrl(SUPABASE_CONNECTED_PATH)}
+            target="_blank"
+            rel="noreferrer"
+            className={PANEL_PRIMARY_BUTTON}
+            onClick={connectInWindow}
+          >
             <span className="i-ph:database" aria-hidden="true" />
             Connect with Supabase
           </a>
         </div>
       )}
-      <form
-        className="flex flex-col gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void connectWithToken();
-        }}
-      >
-        <label htmlFor={tokenFieldId} className="text-sm text-bolt-elements-textPrimary">
-          {connection?.oauthAvailable ? 'Or paste a personal access token' : 'Paste a Supabase personal access token'}
-        </label>
-        <div className="flex gap-2">
-          <input
-            id={tokenFieldId}
-            type="password"
-            autoComplete="off"
-            className={PANEL_INPUT}
-            value={token}
-            onChange={(event) => setToken(event.target.value)}
-            placeholder="sbp_…"
-          />
-          <button type="submit" className={PANEL_PRIMARY_BUTTON} disabled={isBusy || token.trim().length === 0}>
-            Connect
-          </button>
-        </div>
-        <a
-          className="text-xs text-bolt-elements-textSecondary underline self-start"
-          href="https://supabase.com/dashboard/account/tokens"
-          target="_blank"
-          rel="noreferrer"
+      {connection?.oauthAvailable === false && (
+        <form
+          className="flex flex-col gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void connectWithToken();
+          }}
         >
-          Make a token in Supabase
-        </a>
-      </form>
+          <label htmlFor={tokenFieldId} className="text-sm text-bolt-elements-textPrimary">
+            Paste a Supabase personal access token
+          </label>
+          <div className="flex gap-2">
+            <input
+              id={tokenFieldId}
+              type="password"
+              autoComplete="off"
+              className={PANEL_INPUT}
+              value={token}
+              onChange={(event) => setToken(event.target.value)}
+              placeholder="sbp_…"
+            />
+            <button type="submit" className={PANEL_PRIMARY_BUTTON} disabled={isBusy || token.trim().length === 0}>
+              Connect
+            </button>
+          </div>
+          <a
+            className="text-xs text-bolt-elements-textSecondary underline self-start"
+            href="https://supabase.com/dashboard/account/tokens"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Make a token in Supabase
+          </a>
+        </form>
+      )}
+      {connectProblem && (
+        <p role="alert" className="text-sm text-amber-700 dark:text-amber-300">
+          {connectProblem}
+        </p>
+      )}
       {refusal && <RefusalMessage refusal={refusal} />}
     </div>
   );
@@ -469,9 +536,9 @@ interface SetupFormProps extends BackendSectionProps {
  * @param props - The section props and the connection.
  * @returns The form.
  */
-function SetupForm({ projectId, status, reloadStatus, connection, onAccessLost }: SetupFormProps) {
+function SetupForm({ projectId, projectName, status, reloadStatus, connection, onAccessLost }: SetupFormProps) {
   const facts = useStore(projectFacts);
-  const projectTitle = facts?.projectId === projectId ? (facts.name ?? '') : '';
+  const projectTitle = (facts?.projectId === projectId ? facts.name : projectName) ?? '';
   const isSetUp = status.supabase !== null;
   const isGameIdFixed = isSetUp && status.settings.gameId !== null;
   const projectChoices = connection.projects ?? [];
@@ -523,8 +590,10 @@ function SetupForm({ projectId, status, reloadStatus, connection, onAccessLost }
     });
 
     if (answer.ok) {
-      await saveProjectBackendSettings(answer.value.settings);
+      const saveRefusal = await savePanelSettings(projectId, answer.value.settings);
+
       setPlan(null);
+      setRefusal(saveRefusal);
       await reloadStatus();
     } else if (answer.reason === 'setup_question' && plan) {
       setPlan({ ...plan, questions: (answer.details.questions as SetupQuestion[] | undefined) ?? plan.questions });
@@ -645,12 +714,14 @@ function DangerZone({ projectId, status, reloadStatus }: BackendSectionProps) {
     // The file keeps the game's CODEWRX key, sign-in and switch: they belong to the project, not to the backend it leaves.
     const playerServices = answer.value?.playerServices ?? status.playerServices;
 
-    await saveProjectBackendSettings({
+    const saveRefusal = await savePanelSettings(projectId, {
       ...EMPTY_BACKEND_SETTINGS,
       enabled: true,
       services: [],
       ...playerServicesFieldsOf(playerServices),
     });
+
+    setRefusal(saveRefusal);
     await reloadStatus();
   };
 

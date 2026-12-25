@@ -1,5 +1,5 @@
 /**
- * One project's leaderboards, their scores and the game's score key (supabase-game-backend T22, D19, D47).
+ * One project's leaderboards and their scores (supabase-game-backend T22, D19).
  *
  *   GET  /api/projects/:id/backend/leaderboards?gameId=<id>                                  → LeaderboardsList
  *   POST { action: 'save', gameId, create, board: BoardForm }                                → BoardView
@@ -9,16 +9,12 @@
  *   POST { action: 'entries', gameId, boardId, season?, page? }                               → BoardEntriesPage
  *   POST { action: 'remove-score', gameId, scoreId, reason? }                                 → { removed }
  *   POST { action: 'hide-player' | 'unhide-player', gameId, discordId }                       → { hidden }
- *   POST { action: 'score-key', gameId }                                                      → { scoreKey }
  *
  * GET and `entries` are views; every other POST is a change (a signed-in owner, Supabase access and an active plan).
  * Everything runs through the kit's service functions in the project's own Supabase (`codewrx_private.board_*`,
- * `score_remove`, `player_hide`, `player_unhide`, `score_key_create`), on the game ID from the project's settings,
+ * `score_remove`, `player_hide`, `player_unhide`), on the game ID from the project's settings,
  * and nothing of it is kept here (D16). The Management API hides the kit's own refusals, so this route checks every
  * field itself first and reads a board through the game's own rows, so one game can never touch another's.
- *
- * The score key is answered once, by `score-key`, and never again: Supabase keeps only its SHA-256. Making a new
- * one replaces the old one, which stops working at once.
  *
  * A new board may not take the ID of one of the game's simple leaderboards, which live in CODEWRX Player Services
  * (400 `board_id_taken`, codewrx-player-services D22). The owner route of the simple boards
@@ -109,12 +105,9 @@ export interface BoardView extends BoardForm {
   entries: number;
 }
 
-/** The GET answer: every board of the game, and when its score key was made. */
+/** The GET answer: every board of the game. */
 export interface LeaderboardsList {
   boards: BoardView[];
-
-  /** When the game's score key was made (ISO), or `null` when it has none. */
-  scoreKeyCreatedAt: string | null;
 }
 
 /** The answer of `import`: what happened to each board sent. */
@@ -161,11 +154,6 @@ export interface BoardEntriesPage {
   pageSize: number;
 }
 
-/** The answer of `score-key`: the new key, the only time it is ever shown. */
-export interface ScoreKeyAnswer {
-  scoreKey: string;
-}
-
 /** The body of a POST. */
 interface LeaderboardsActionBody {
   action?: unknown;
@@ -186,7 +174,7 @@ interface LeaderboardsActionBody {
 type KitRecord = Record<string, unknown>;
 
 /**
- * GET: every board of the game, read live, and when its score key was made.
+ * GET: every board of the game, read live.
  */
 export async function loader(args: LoaderFunctionArgs) {
   try {
@@ -261,16 +249,13 @@ async function answerAction(
       return json(await setPlayerHidden(backend, gameId, body.discordId, true));
     case 'unhide-player':
       return json(await setPlayerHidden(backend, gameId, body.discordId, false));
-    case 'score-key':
-      // The key is in this one answer only: no cache may keep it.
-      return json(await makeScoreKey(backend, gameId), { headers: { 'Cache-Control': 'no-store' } });
     default:
       throw new BackendRefusal(400, 'action_unknown', 'That action is not known.');
   }
 }
 
 /**
- * Reads every board of the game and when its score key was made, live from the project's Supabase.
+ * Reads every board of the game, live from the project's Supabase.
  * @param backend - The guarded request.
  * @param gameId - The checked game ID.
  * @returns The list.
@@ -282,10 +267,7 @@ async function readBoardList(backend: BackendRequest, gameId: string): Promise<L
   const answer = await runKitCall(backend, `codewrx_private.board_list(${sqlLiteral(gameId)})`);
   const boards = Array.isArray(answer?.boards) ? (answer.boards as KitRecord[]) : [];
 
-  return {
-    boards: boards.map(boardViewOf),
-    scoreKeyCreatedAt: typeof answer?.scoreKeyCreatedAt === 'string' ? answer.scoreKeyCreatedAt : null,
-  };
+  return { boards: boards.map(boardViewOf) };
 }
 
 /**
@@ -576,24 +558,6 @@ async function setPlayerHidden(
   await runKitCall(backend, `codewrx_private.${functionName}(${sqlLiteral(gameId)}, ${sqlLiteral(discordId)})`);
 
   return { hidden: isHidden };
-}
-
-/**
- * Makes the game's score key, replacing the old one. Only its SHA-256 stays in Supabase; the key itself is in
- * this answer and nowhere else, and is never logged.
- * @param backend - The guarded request.
- * @param gameId - The checked game ID.
- * @returns The new key.
- * @throws BackendRefusal (502 `score_key_failed`) when the kit answers no key.
- */
-async function makeScoreKey(backend: BackendRequest, gameId: string): Promise<ScoreKeyAnswer> {
-  const answer = await runKitCall(backend, `codewrx_private.score_key_create(${sqlLiteral(gameId)})`);
-
-  if (typeof answer?.scoreKey !== 'string' || answer.scoreKey.length === 0) {
-    throw new BackendRefusal(502, 'score_key_failed', 'Supabase made no score key. Please try again.');
-  }
-
-  return { scoreKey: answer.scoreKey };
 }
 
 /**

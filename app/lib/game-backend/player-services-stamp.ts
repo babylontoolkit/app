@@ -87,10 +87,11 @@ export function stampedSettings(
 /**
  * Writes the open project's settings file when it does not name the Player Services the server answered. A file
  * whose gate was turned off while the key was being asked for is left as it is.
+ * @param projectId - The open project's id.
  * @param status - The project's Player Services.
  * @returns Whether the file was written.
  */
-export async function writeStampedSettings(status: PlayerServicesStatus): Promise<boolean> {
+export async function writeStampedSettings(projectId: string, status: PlayerServicesStatus): Promise<boolean> {
   const fileText = settingsTextOf(workbenchStore.files.get());
   const current = parseProjectBackendSettings(fileText);
 
@@ -104,7 +105,7 @@ export async function writeStampedSettings(status: PlayerServicesStatus): Promis
     return false;
   }
 
-  await saveProjectBackendSettings(settings);
+  await saveProjectBackendSettings(projectId, settings);
 
   return true;
 }
@@ -122,7 +123,7 @@ async function stampProject(projectId: string): Promise<void> {
   }
 
   // A file that cannot be written is left as it is; the stamp is asked for again on the next page load.
-  await writeStampedSettings(answer.value).catch(() => undefined);
+  await writeStampedSettings(projectId, answer.value).catch(() => undefined);
 }
 
 /**

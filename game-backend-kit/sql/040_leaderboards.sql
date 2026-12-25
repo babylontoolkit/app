@@ -7,7 +7,7 @@
 --
 -- Two kinds of board (D19): a Casual board takes scores from the game itself through `codewrx.post_score`; a
 -- Competitive board refuses that (`competitive_board`) and takes only confirmed scores, which the game server
--- relays through the function route `POST /scores/relay` (checked with the game's score key) into
+-- relays through the function route `POST /scores/relay` (checked with the server's codewrx pass) into
 -- `codewrx_private.record_confirmed_score`. A confirmed score carries a `dedupe_id`, unique per board, so the same
 -- result counts once: every confirmed result keeps a row, and a result that did not become the live score is kept
 -- as a retired row (`removed_reason` `replaced` or `not_better`) so its `dedupe_id` stays known.
@@ -86,12 +86,6 @@ create table if not exists codewrx_private.hidden_players (
   primary key (game_id, discord_id)
 );
 
-create table if not exists codewrx_private.score_keys (
-  game_id text primary key references codewrx_private.games on delete cascade,
-  key_hash text not null,
-  created_at timestamptz not null default now()
-);
-
 -- How many scores a player posted in the current minute of one game (`post_score`'s rate limit). One row per
 -- player and game; it goes with the account.
 create table if not exists codewrx_private.score_post_rate (
@@ -106,7 +100,6 @@ alter table codewrx_private.boards enable row level security;
 alter table codewrx_private.board_seasons enable row level security;
 alter table codewrx_private.scores enable row level security;
 alter table codewrx_private.hidden_players enable row level security;
-alter table codewrx_private.score_keys enable row level security;
 alter table codewrx_private.score_post_rate enable row level security;
 
 -- ── Helpers ────────────────────────────────────────────────────────────────────────────────────────────
@@ -683,21 +676,6 @@ $$;
 
 -- ── The score relay (service; `POST /scores/relay`) ────────────────────────────────────────────────────
 
--- Whether `key_hash` (hex SHA-256 of the key the caller sent) is the game's score key. `false` for a game
--- without one.
-create or replace function codewrx_private.score_key_matches(game_id text, key_hash text)
-returns boolean
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select exists (
-    select 1 from codewrx_private.score_keys as stored
-     where stored.game_id = score_key_matches.game_id and stored.key_hash = lower(score_key_matches.key_hash)
-  );
-$$;
-
 -- Records a score the game server confirmed, on a Casual or Competitive board. Answers `{ counted, rank }`;
 -- a `dedupe_id` the board already has answers `{ counted: false }` and changes nothing. The player may never have
 -- signed in (the score is kept by Discord id).
@@ -888,8 +866,8 @@ begin
 end;
 $$;
 
--- Every board of a game, by name, as the panel sees it with its count of live scores this season, and when
--- the game's score key was made (`null` when it has none): `{ boards: [...], scoreKeyCreatedAt }`.
+-- Every board of a game, by name, as the panel sees it with its count of live scores this season:
+-- `{ boards: [...] }`.
 create or replace function codewrx_private.board_list(game_id text)
 returns jsonb
 language plpgsql
@@ -917,10 +895,7 @@ begin
                        and entry.season = board.current_season and entry.removed_at is null)));
   end loop;
 
-  return jsonb_build_object(
-    'boards', boards,
-    'scoreKeyCreatedAt', (select stored.created_at from codewrx_private.score_keys as stored
-                           where stored.game_id = board_list.game_id));
+  return jsonb_build_object('boards', boards);
 end;
 $$;
 
@@ -1098,38 +1073,19 @@ begin
 end;
 $$;
 
--- Makes the game's score key, replacing the old one (which stops working). Answers `{ scoreKey }` — the only
--- time the key is ever shown: 32 random bytes as base64url. Only `encode(sha256(key), 'hex')` is stored.
--- The bytes are the SHA-256 of three `gen_random_uuid()`s (366 random bits from the server's strong random
--- source), so no extension is needed.
-create or replace function codewrx_private.score_key_create(game_id text)
-returns jsonb
-language plpgsql
-volatile
-security definer
-set search_path = ''
-as $$
-declare
-  key_bytes bytea := sha256(uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()));
-  score_key text := rtrim(translate(encode(key_bytes, 'base64'), '+/', '-_'), '=');
-begin
-  perform codewrx_private.require_game(score_key_create.game_id);
+-- ── Removed in kit version 10 ──────────────────────────────────────────────────────────────────────────
 
-  insert into codewrx_private.score_keys (game_id, key_hash, created_at)
-  values (score_key_create.game_id, encode(sha256(convert_to(score_key, 'UTF8')), 'hex'), now())
-  on conflict on constraint score_keys_pkey do update
-    set key_hash = excluded.key_hash, created_at = excluded.created_at;
-
-  return jsonb_build_object('scoreKey', score_key);
-end;
-$$;
+-- The per-game score keys of game servers older than 3.0. A game server proves itself with its codewrx pass.
+drop function if exists codewrx_private.score_key_create(text);
+drop function if exists codewrx_private.score_key_matches(text, text);
+drop table if exists codewrx_private.score_keys;
 
 -- ── Grants ─────────────────────────────────────────────────────────────────────────────────────────────
 revoke all on codewrx_private.boards, codewrx_private.board_seasons, codewrx_private.scores,
-  codewrx_private.hidden_players, codewrx_private.score_keys, codewrx_private.score_post_rate
+  codewrx_private.hidden_players, codewrx_private.score_post_rate
   from public, anon, authenticated;
 grant all on codewrx_private.boards, codewrx_private.board_seasons, codewrx_private.scores,
-  codewrx_private.hidden_players, codewrx_private.score_keys, codewrx_private.score_post_rate
+  codewrx_private.hidden_players, codewrx_private.score_post_rate
   to service_role;
 
 revoke execute on all functions in schema codewrx_private from public, anon, authenticated;

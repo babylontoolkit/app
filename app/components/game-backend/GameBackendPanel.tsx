@@ -5,15 +5,18 @@
  * It is an app overlay: no frame loop and no timers. It reads the status once when it opens and again after each
  * change. The workbench under it is never unmounted, so the preview keeps running. It knows one project only —
  * there is no game picker — and every request it makes carries that project's id.
+ *
+ * `BackendPanelContent` is the panel without its window: Settings → Game Backends shows it for a project that is not
+ * open, which starts no workspace.
  */
 import { useStore } from '@nanostores/react';
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import {
   fetchBackendStatus,
-  readOpenProjectBackendSettings,
+  readProjectBackendSettings,
   type BackendCallRefusal,
 } from '~/lib/game-backend/backend-api';
-import { EMPTY_BACKEND_SETTINGS, type BackendStatus } from '~/lib/game-backend/project-settings';
+import type { BackendStatus } from '~/lib/game-backend/project-settings';
 import { backendPanelStore, closeBackendPanel, openBackendPanel } from '~/lib/stores/game-backend-panel';
 import { classNames } from '~/utils/classNames';
 import { NotReadySection, SECTION_COMPONENTS } from './section-components';
@@ -73,8 +76,11 @@ export function viewOfRefusal(refusal: BackendCallRefusal): PanelView {
 
 /** The props of `GameBackendPanel`. */
 export interface GameBackendPanelProps {
-  /** The open project's id: the only project this panel reads or changes. */
+  /** The project's id: the only project this panel reads or changes. */
   projectId: string;
+
+  /** The project's name, when it is not the open project. */
+  projectName?: string;
 }
 
 /**
@@ -86,9 +92,20 @@ function useBackendStatus(projectId: string): [PanelView, () => Promise<void>] {
   const [view, setView] = useState<PanelView>({ kind: 'loading' });
 
   const reload = useCallback(async () => {
-    // A settings file that cannot be read is a project without a game ID yet, never a failed panel.
-    const settings = await readOpenProjectBackendSettings().catch(() => EMPTY_BACKEND_SETTINGS);
-    const answer = await fetchBackendStatus(projectId, settings.gameId);
+    let gameId: string | null;
+
+    try {
+      gameId = (await readProjectBackendSettings(projectId)).gameId;
+    } catch (error) {
+      // The folder could not be reached. Guessing "no game ID" would offer to set the game up under a new one.
+      const message = error instanceof Error ? error.message : STATUS_FAILED_TEXT;
+
+      setView({ kind: 'failed', refusal: { ok: false, httpStatus: 0, reason: null, message, details: {} } });
+
+      return;
+    }
+
+    const answer = await fetchBackendStatus(projectId, gameId);
 
     setView(answer.ok ? { kind: 'status', status: answer.value } : viewOfRefusal(answer));
   }, [projectId]);
@@ -105,7 +122,12 @@ function useBackendStatus(projectId: string): [PanelView, () => Promise<void>] {
  * @param props - The view, the section and the project.
  * @returns The body.
  */
-function PanelBody({ view, projectId, reload }: { view: PanelView; projectId: string; reload: () => Promise<void> }) {
+function PanelBody({
+  view,
+  projectId,
+  projectName,
+  reload,
+}: GameBackendPanelProps & { view: PanelView; reload: () => Promise<void> }) {
   const panel = useStore(backendPanelStore);
   const sectionId = panel?.section ?? 'overview';
 
@@ -140,7 +162,7 @@ function PanelBody({ view, projectId, reload }: { view: PanelView; projectId: st
     case 'status': {
       const Section = SECTION_COMPONENTS[sectionId] ?? NotReadySection;
 
-      return <Section projectId={projectId} status={view.status} reloadStatus={reload} />;
+      return <Section projectId={projectId} projectName={projectName} status={view.status} reloadStatus={reload} />;
     }
   }
 }
@@ -162,17 +184,88 @@ function Notice({ icon, text }: { icon: string; text: string }) {
 }
 
 /**
- * The panel: sections down the left on wider screens, a select menu and full screen on phones.
+ * The panel's sections and the one in front: a list down the left on wider screens, a select menu on phones.
+ * @param props - The project's id and name.
+ * @returns The content, without a window around it.
+ */
+export function BackendPanelContent({ projectId, projectName }: GameBackendPanelProps) {
+  const panel = useStore(backendPanelStore);
+  const [view, reload] = useBackendStatus(projectId);
+  const menuId = useId();
+  const sectionId = panel?.section ?? 'overview';
+
+  return (
+    <>
+      <div className="border-b border-bolt-elements-borderColor px-4 py-2 md:hidden">
+        <label htmlFor={menuId} className="sr-only">
+          Section
+        </label>
+        <select
+          id={menuId}
+          value={sectionId}
+          onChange={(event) => {
+            if (isBackendSectionId(event.target.value)) {
+              openBackendPanel(projectId, event.target.value);
+            }
+          }}
+          className="w-full rounded-md border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 px-3 py-2 text-sm text-bolt-elements-textPrimary"
+        >
+          {BACKEND_SECTIONS.map((section) => (
+            <option key={section.id} value={section.id}>
+              {section.label}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="flex min-h-0 flex-1">
+        <nav
+          aria-label="Game Services sections"
+          className="hidden w-56 shrink-0 border-r border-bolt-elements-borderColor p-2 md:block"
+        >
+          <ul className="flex flex-col gap-0.5">
+            {BACKEND_SECTIONS.map((section) => {
+              const isCurrent = section.id === sectionId;
+
+              return (
+                <li key={section.id}>
+                  <button
+                    type="button"
+                    aria-current={isCurrent ? 'page' : undefined}
+                    onClick={() => openBackendPanel(projectId, section.id)}
+                    className={classNames(
+                      'flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm transition-colors',
+                      isCurrent
+                        ? 'bg-bolt-elements-background-depth-3 font-medium text-bolt-elements-textPrimary'
+                        : 'text-bolt-elements-textSecondary hover:bg-bolt-elements-background-depth-2 hover:text-bolt-elements-textPrimary',
+                    )}
+                  >
+                    <span className={classNames(section.icon, 'text-base')} aria-hidden="true" />
+                    {section.label}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+
+        <main className="min-w-0 flex-1 overflow-y-auto p-4 md:p-6" aria-label={sectionLabel(sectionId)}>
+          <h3 className="mb-4 text-base font-semibold text-bolt-elements-textPrimary">{sectionLabel(sectionId)}</h3>
+          <PanelBody view={view} projectId={projectId} projectName={projectName} reload={reload} />
+        </main>
+      </div>
+    </>
+  );
+}
+
+/**
+ * The panel over the workspace; full screen on phones.
  * @param props - The open project's id.
  * @returns The overlay.
  */
-export function GameBackendPanel({ projectId }: GameBackendPanelProps) {
-  const panel = useStore(backendPanelStore);
-  const [view, reload] = useBackendStatus(projectId);
+export function GameBackendPanel({ projectId, projectName }: GameBackendPanelProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
-  const menuId = useId();
-  const sectionId = panel?.section ?? 'overview';
 
   useEffect(() => dialogRef.current?.focus(), []);
 
@@ -209,64 +302,7 @@ export function GameBackendPanel({ projectId }: GameBackendPanelProps) {
           </button>
         </header>
 
-        <div className="border-b border-bolt-elements-borderColor px-4 py-2 md:hidden">
-          <label htmlFor={menuId} className="sr-only">
-            Section
-          </label>
-          <select
-            id={menuId}
-            value={sectionId}
-            onChange={(event) => {
-              if (isBackendSectionId(event.target.value)) {
-                openBackendPanel(projectId, event.target.value);
-              }
-            }}
-            className="w-full rounded-md border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 px-3 py-2 text-sm text-bolt-elements-textPrimary"
-          >
-            {BACKEND_SECTIONS.map((section) => (
-              <option key={section.id} value={section.id}>
-                {section.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="flex min-h-0 flex-1">
-          <nav
-            aria-label="Game Services sections"
-            className="hidden w-56 shrink-0 border-r border-bolt-elements-borderColor p-2 md:block"
-          >
-            <ul className="flex flex-col gap-0.5">
-              {BACKEND_SECTIONS.map((section) => {
-                const isCurrent = section.id === sectionId;
-
-                return (
-                  <li key={section.id}>
-                    <button
-                      type="button"
-                      aria-current={isCurrent ? 'page' : undefined}
-                      onClick={() => openBackendPanel(projectId, section.id)}
-                      className={classNames(
-                        'flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm transition-colors',
-                        isCurrent
-                          ? 'bg-bolt-elements-background-depth-3 font-medium text-bolt-elements-textPrimary'
-                          : 'text-bolt-elements-textSecondary hover:bg-bolt-elements-background-depth-2 hover:text-bolt-elements-textPrimary',
-                      )}
-                    >
-                      <span className={classNames(section.icon, 'text-base')} aria-hidden="true" />
-                      {section.label}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          </nav>
-
-          <main className="min-w-0 flex-1 overflow-y-auto p-4 md:p-6" aria-label={sectionLabel(sectionId)}>
-            <h3 className="mb-4 text-base font-semibold text-bolt-elements-textPrimary">{sectionLabel(sectionId)}</h3>
-            <PanelBody view={view} projectId={projectId} reload={reload} />
-          </main>
-        </div>
+        <BackendPanelContent projectId={projectId} projectName={projectName} />
       </div>
     </div>
   );

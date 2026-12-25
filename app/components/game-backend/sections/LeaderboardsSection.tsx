@@ -9,8 +9,7 @@
  *
  * A board is Casual (the game posts its own scores) or Competitive (only scores the game server confirms count);
  * the form says what each means in plain words. Nothing here is kept: every list and page is asked for again.
- * A game server 3.0 or later posts confirmed scores with its codewrx pass (codewrx-api-key D14); the score key,
- * made in the Game server section, is only for game servers older than 3.0.
+ * The game server posts confirmed scores with its codewrx pass (codewrx-api-key D14).
  *
  * A status that carries no Player Services (they could not be read) shows the section as it was before they
  * existed, and sends nothing to the Player Services route.
@@ -222,8 +221,7 @@ export type LeaderboardsRequest =
   | { action: 'new-season'; boardId: string }
   | { action: 'entries'; boardId: string; season: number | null; page: number }
   | { action: 'remove-score'; scoreId: number; reason: string }
-  | { action: 'hide-player' | 'unhide-player'; discordId: string }
-  | { action: 'score-key' };
+  | { action: 'hide-player' | 'unhide-player'; discordId: string };
 
 /** The result of checking the board form. */
 export type BoardFormCheck = { ok: true; board: BoardForm } | { ok: false; message: string };

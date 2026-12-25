@@ -6,38 +6,30 @@
  * game of every Game Backend that account owns, with nothing to set up on the server. **Check** asks the App Builder
  * to read the server's `/game-server/info?supabaseUrl=` (never from the browser) and says, in plain words, one of
  * *Ready*, *Not linked to your account*, *Key missing or plan ended*, *Waiting for codewrx*, *Older server* or
- * *Unreachable*. **Save** writes the address into the project's settings file. The config snippet is shown only for
- * an *Older server*, which still needs this game's entry in its config file.
- *
- * The score key (T22, D47) lets the game server post the scores it confirms to Competitive boards, and nothing else.
- * **Make a score key** shows it once, with a copy button; once that is closed only **Replace** is left, and the
- * config line names the key by a placeholder. The key is never kept in the browser beyond that one view.
+ * *Unreachable*. **Save** writes the address into the project's settings file.
+ * The server posts the scores it confirms with its own codewrx pass, so there is no key to copy here.
  */
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useId, useState } from 'react';
 import { toast } from 'react-toastify';
 import { formatDay } from '~/components/billing/format-billing';
 import {
-  readOpenProjectBackendSettings,
-  saveProjectBackendSettings,
+  readProjectBackendSettings,
+  savePanelSettings,
   type BackendCallRefusal,
   type BackendCallResult,
 } from '~/lib/game-backend/backend-api';
-import type { BackendStatus } from '~/lib/game-backend/project-settings';
 import { openBackendPanel } from '~/lib/stores/game-backend-panel';
 import { classNames } from '~/utils/classNames';
 import type { BackendSectionProps } from '~/components/game-backend/section-components';
 import {
   PANEL_CARD,
-  PANEL_DANGER_BUTTON,
   PANEL_HEADING,
   PANEL_INPUT,
   PANEL_PRIMARY_BUTTON,
   PANEL_SECONDARY_BUTTON,
   PANEL_TEXT,
 } from '~/components/game-backend/sections';
-import type { LeaderboardsList, ScoreKeyAnswer } from '~/routes/api.projects.$projectId.backend.leaderboards';
 import type { GameServerCheck, GameServerReadiness } from '~/routes/api.projects.$projectId.backend.[server]';
-import { callLeaderboardsRoute } from './LeaderboardsSection';
 import { RefusalMessage } from './SupabaseSection';
 
 /** The section's lead text: the server is a passive service of this backend (D11). */
@@ -47,12 +39,6 @@ export const GAME_SERVER_SETUP_TEXT =
 
 /** Where the key comes from. */
 export const GAME_SERVER_KEY_TEXT = 'The server needs CODEWRX_API_KEY from Settings ▸ API Keys.';
-
-/** The heading over the config snippet, shown only for a server older than 3.0. */
-export const OLDER_SERVER_CONFIG_TEXT = 'Servers older than 3.0 need this line in their config file';
-
-/** The score key card's heading (codewrx-api-key D14): 3.0 servers post scores with their codewrx pass instead. */
-export const SCORE_KEY_HEADING = 'Score key — only for game servers older than 3.0';
 
 /** What the check found, including a server that did not answer. */
 export type GameServerCheckState = GameServerReadiness | 'unreachable';
@@ -82,7 +68,7 @@ export const GAME_SERVER_CHECK_TEXT: Record<GameServerCheckState, { label: strin
   },
   older: {
     label: 'Older server',
-    text: "This server is older than 3.0 and doesn't use your codewrx account. Update it to 3.0, or add the entry below to its config file.",
+    text: "This server is older than 3.0 and doesn't use your codewrx account. Update it to the latest version.",
   },
   unreachable: {
     label: 'Unreachable',
@@ -92,25 +78,6 @@ export const GAME_SERVER_CHECK_TEXT: Record<GameServerCheckState, { label: strin
 
 /** The sentence shown when the App Builder itself could not be reached. */
 const UNREACHABLE_MESSAGE = 'The App Builder could not be reached. Check your connection and try again.';
-
-/** Indentation of the config snippet, in spaces. */
-const SNIPPET_INDENT = 2;
-
-/** What the config shows in place of the score key, which is never shown after its one view. */
-export const SCORE_KEY_PLACEHOLDER = '<the score key you copied>';
-
-/** The warning beside **Replace** (*Screen text*). */
-export const SCORE_KEY_REPLACE_TEXT = 'Replacing it stops the old one.';
-
-/** What the score key can do, said where it is made. */
-export const SCORE_KEY_PURPOSE_TEXT =
-  'The game server posts the scores it confirms to Competitive boards with this key. It can only post scores: it cannot read or change anything else.';
-
-/** Whether this game has a score key: still being read, known, or not readable. */
-type ScoreKeyState =
-  | { state: 'reading' }
-  | { state: 'known'; createdAt: string | null }
-  | { state: 'refused'; refusal: BackendCallRefusal };
 
 /**
  * Posts an action to the project's game server route.
@@ -148,34 +115,6 @@ async function postServerAction<Value>(
     message: typeof answer?.message === 'string' ? answer.message : 'Something went wrong. Please try again.',
     details: {},
   };
-}
-
-/**
- * The entry the game server's config file needs for this game (D42), with the score key's line (D47) once the
- * game has one; the key itself is never in it, only `SCORE_KEY_PLACEHOLDER`.
- * @param status - The backend status.
- * @param hasScoreKey - Whether the game has a score key. Default `false`.
- * @returns Pretty JSON of the game's entry.
- */
-export function gameServerConfigSnippet(status: BackendStatus, hasScoreKey: boolean = false): string {
-  const supabase: Record<string, string> = {
-    url: status.settings.supabaseUrl ?? status.supabase?.url ?? '',
-    publishableKey: status.settings.publishableKey ?? '',
-  };
-
-  if (hasScoreKey) {
-    supabase.scoreKey = SCORE_KEY_PLACEHOLDER;
-  }
-
-  return JSON.stringify({ id: status.settings.gameId ?? '', supabase }, null, SNIPPET_INDENT);
-}
-
-/**
- * The one line of the game's `supabase` config entry that carries the score key, by its placeholder.
- * @returns The line, e.g. `"scoreKey": "<the score key you copied>"`.
- */
-export function scoreKeyConfigLine(): string {
-  return `"scoreKey": ${JSON.stringify(SCORE_KEY_PLACEHOLDER)}`;
 }
 
 /** What the section shows after **Check**: the server's answer, or that it did not answer. */
@@ -232,173 +171,6 @@ function CheckResult({ outcome }: { outcome: CheckOutcome }) {
   );
 }
 
-/** The props of `NewScoreKey`. */
-interface NewScoreKeyProps {
-  scoreKey: string;
-  onClose: () => void;
-}
-
-/**
- * The new score key, shown this once with a copy button. Closing it forgets the key.
- * @param props - The key and what closing does.
- * @returns The view.
- */
-function NewScoreKey({ scoreKey, onClose }: NewScoreKeyProps) {
-  const [isCopied, setIsCopied] = useState(false);
-
-  const copy = async () => {
-    await navigator.clipboard.writeText(scoreKey);
-
-    // No timer resets the label (the panel runs no timers); it reads "Copied" until the view closes.
-    setIsCopied(true);
-  };
-
-  return (
-    <div
-      role="dialog"
-      aria-label="Your new score key"
-      className="flex flex-col gap-3 rounded-md border border-amber-500/40 bg-amber-500/5 p-3"
-    >
-      <h4 className="text-sm font-semibold text-bolt-elements-textPrimary">Your new score key</h4>
-      <p className={PANEL_TEXT}>
-        Copy it now: this is the only time it is shown. Your Supabase project keeps only a fingerprint of it, and
-        codewrx keeps nothing.
-      </p>
-      <div className="flex items-center gap-2">
-        <code
-          className="min-w-0 flex-1 truncate rounded bg-bolt-elements-background-depth-3 px-2 py-1 text-xs"
-          aria-label="Score key"
-        >
-          {scoreKey}
-        </code>
-        <button type="button" className={PANEL_SECONDARY_BUTTON} onClick={() => void copy()}>
-          <span className={isCopied ? 'i-ph:check' : 'i-ph:copy'} aria-hidden="true" />
-          {isCopied ? 'Copied' : 'Copy'}
-        </button>
-      </div>
-      <p className={PANEL_TEXT}>
-        Put it in the game server's config file as this game's <code>supabase.scoreKey</code>, best through an
-        environment variable rather than in the file itself.
-      </p>
-      <div>
-        <button type="button" className={PANEL_PRIMARY_BUTTON} onClick={onClose}>
-          I copied it, close
-        </button>
-      </div>
-    </div>
-  );
-}
-
-/** The props of `ScoreKeyCard`. */
-interface ScoreKeyCardProps {
-  projectId: string;
-  gameId: string;
-  keyState: ScoreKeyState;
-
-  /** Called with the new key's time once a key was made. */
-  onMade: (createdAt: string) => void;
-}
-
-/**
- * The game's score key: **Make a score key** when it has none, **Replace** when it has one, the new key shown
- * once, and the config line by its placeholder.
- * @param props - The game and whether it has a key.
- * @returns The card.
- */
-function ScoreKeyCard({ projectId, gameId, keyState, onMade }: ScoreKeyCardProps) {
-  const [shownKey, setShownKey] = useState<string | null>(null);
-  const [isConfirmingReplace, setIsConfirmingReplace] = useState(false);
-  const [isBusy, setIsBusy] = useState(false);
-  const [refusal, setRefusal] = useState<BackendCallRefusal | null>(null);
-
-  const makeKey = async () => {
-    setIsBusy(true);
-    setRefusal(null);
-    setIsConfirmingReplace(false);
-
-    const answer = await callLeaderboardsRoute<ScoreKeyAnswer>(projectId, gameId, { action: 'score-key' });
-
-    setIsBusy(false);
-
-    if (!answer.ok) {
-      setRefusal(answer);
-      return;
-    }
-
-    setShownKey(answer.value.scoreKey);
-    onMade(new Date().toISOString());
-  };
-
-  const keyCreatedAt = keyState.state === 'known' ? keyState.createdAt : null;
-  const hasKey = keyCreatedAt !== null;
-
-  return (
-    <div className={classNames(PANEL_CARD, 'flex flex-col gap-3')}>
-      <h3 className={PANEL_HEADING}>{SCORE_KEY_HEADING}</h3>
-      <p className={PANEL_TEXT}>{SCORE_KEY_PURPOSE_TEXT}</p>
-
-      {keyState.state === 'reading' && <p className={PANEL_TEXT}>Reading whether this game has a score key…</p>}
-      {keyState.state === 'refused' && <RefusalMessage refusal={keyState.refusal} />}
-
-      {shownKey !== null && <NewScoreKey scoreKey={shownKey} onClose={() => setShownKey(null)} />}
-
-      {shownKey === null && keyState.state === 'known' && !hasKey && (
-        <div>
-          <button type="button" className={PANEL_PRIMARY_BUTTON} disabled={isBusy} onClick={() => void makeKey()}>
-            <span className="i-ph:key" aria-hidden="true" />
-            Make a score key
-          </button>
-        </div>
-      )}
-
-      {shownKey === null && keyCreatedAt !== null && (
-        <>
-          <p className={PANEL_TEXT}>
-            This game has a score key, made {new Date(keyCreatedAt).toLocaleString()}. It is not shown again.
-          </p>
-          {isConfirmingReplace ? (
-            <div className="flex flex-col gap-2 rounded-md border border-red-500/40 bg-red-500/5 p-3">
-              <p className={PANEL_TEXT}>
-                The old key stops working at once: the game server's confirmed scores are refused until its config file
-                has the new key.
-              </p>
-              <div className="flex gap-2">
-                <button type="button" className={PANEL_DANGER_BUTTON} disabled={isBusy} onClick={() => void makeKey()}>
-                  Replace it
-                </button>
-                <button type="button" className={PANEL_SECONDARY_BUTTON} onClick={() => setIsConfirmingReplace(false)}>
-                  Cancel
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                className={PANEL_SECONDARY_BUTTON}
-                disabled={isBusy}
-                onClick={() => setIsConfirmingReplace(true)}
-              >
-                <span className="i-ph:arrows-clockwise" aria-hidden="true" />
-                Replace
-              </button>
-              <span className="text-xs text-bolt-elements-textTertiary">{SCORE_KEY_REPLACE_TEXT}</span>
-            </div>
-          )}
-          <p className={PANEL_TEXT}>
-            In this game's entry of the server's config file, inside <code>supabase</code>:
-          </p>
-          <pre className="overflow-x-auto rounded bg-bolt-elements-background-depth-3 p-3 text-xs text-bolt-elements-textPrimary">
-            <code>{scoreKeyConfigLine()}</code>
-          </pre>
-        </>
-      )}
-
-      {refusal && <RefusalMessage refusal={refusal} />}
-    </div>
-  );
-}
-
 /**
  * The Game server section.
  * @param props - The section props.
@@ -406,31 +178,13 @@ function ScoreKeyCard({ projectId, gameId, keyState, onMade }: ScoreKeyCardProps
  */
 export function GameServerSection({ projectId, status, reloadStatus }: BackendSectionProps) {
   const fieldId = useId();
-  const gameId = status.settings.gameId;
   const [address, setAddress] = useState(status.settings.gameServerUrl ?? '');
   const [isBusy, setIsBusy] = useState(false);
   const [checkOutcome, setCheckOutcome] = useState<CheckOutcome | null>(null);
   const [refusal, setRefusal] = useState<BackendCallRefusal | null>(null);
-  const [scoreKeyState, setScoreKeyState] = useState<ScoreKeyState>({ state: 'reading' });
-  const hasBackend = status.supabase !== null && gameId !== null;
+  const hasBackend = status.supabase !== null && status.settings.gameId !== null;
 
-  const readScoreKeyState = useCallback(async () => {
-    if (!hasBackend || gameId === null) {
-      return;
-    }
-
-    const answer = await callLeaderboardsRoute<LeaderboardsList>(projectId, gameId, { action: 'list' });
-
-    setScoreKeyState(
-      answer.ok ? { state: 'known', createdAt: answer.value.scoreKeyCreatedAt } : { state: 'refused', refusal: answer },
-    );
-  }, [projectId, gameId, hasBackend]);
-
-  useEffect(() => {
-    void readScoreKeyState();
-  }, [readScoreKeyState]);
-
-  if (!hasBackend || gameId === null) {
+  if (!hasBackend) {
     return (
       <div className={classNames(PANEL_CARD, 'flex flex-col gap-3')}>
         <p className={PANEL_TEXT}>A game server is checked against this game's backend. Set one up first.</p>
@@ -481,17 +235,25 @@ export function GameServerSection({ projectId, status, reloadStatus }: BackendSe
       return;
     }
 
-    const current = await readOpenProjectBackendSettings();
+    const current = await readProjectBackendSettings(projectId).catch(() => status.settings);
+    const saveRefusal = await savePanelSettings(projectId, {
+      ...current,
+      gameServerUrl: answer.value.gameServerUrl,
+    });
 
-    await saveProjectBackendSettings({ ...current, gameServerUrl: answer.value.gameServerUrl });
     setAddress(answer.value.gameServerUrl);
     setIsBusy(false);
+
+    if (saveRefusal) {
+      setRefusal(saveRefusal);
+      return;
+    }
+
     await reloadStatus();
     toast.success('The game server address is saved.');
   };
 
   const hasAddress = address.trim().length > 0;
-  const isOlderServer = checkOutcome?.state === 'answered' && checkOutcome.answer.readiness === 'older';
 
   return (
     <div className="flex flex-col gap-4">
@@ -535,31 +297,6 @@ export function GameServerSection({ projectId, status, reloadStatus }: BackendSe
         {checkOutcome && <CheckResult outcome={checkOutcome} />}
         {refusal && <RefusalMessage refusal={refusal} />}
       </div>
-
-      {isOlderServer && (
-        <div className={classNames(PANEL_CARD, 'flex flex-col gap-3')}>
-          <h3 className={PANEL_HEADING}>{OLDER_SERVER_CONFIG_TEXT}</h3>
-          <p className={PANEL_TEXT}>
-            Add this entry to the <code>games</code> list of the game server's config file, so its players sign in
-            through this game's Supabase project.
-          </p>
-          <pre
-            aria-label="Config file entry"
-            className="overflow-x-auto rounded bg-bolt-elements-background-depth-3 p-3 text-xs text-bolt-elements-textPrimary"
-          >
-            <code>
-              {gameServerConfigSnippet(status, scoreKeyState.state === 'known' && scoreKeyState.createdAt !== null)}
-            </code>
-          </pre>
-        </div>
-      )}
-
-      <ScoreKeyCard
-        projectId={projectId}
-        gameId={gameId}
-        keyState={scoreKeyState}
-        onMade={(createdAt) => setScoreKeyState({ state: 'known', createdAt })}
-      />
     </div>
   );
 }

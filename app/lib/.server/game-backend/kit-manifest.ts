@@ -44,8 +44,9 @@ import xsollaSignatureSource from '../../../../game-backend-kit/functions/codewr
  * The kit's version. Setup records it in `codewrx_private.kit_info`; a backend behind it shows "update available".
  * Kit 8: `POST /scores/relay` also takes a 3.0 game server's codewrx pass (codewrx-api-key D14).
  * Kit 9: `POST /sign-in/codewrx` signs a player in from a statement CODEWRX signed (codewrx-player-services D21).
+ * Kit 10: the score keys of game servers older than 3.0 are dropped; `POST /scores/relay` takes only a codewrx pass.
  */
-export const KIT_VERSION = 9;
+export const KIT_VERSION = 10;
 
 /** One SQL file of the kit. */
 export interface KitSqlFile {

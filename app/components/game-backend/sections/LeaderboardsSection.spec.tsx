@@ -62,7 +62,7 @@ async function showSection(simpleKeep = 'best') {
       return Response.json({ created: sent.map((sentBoard) => sentBoard.boardId), skipped: [] });
     }
 
-    return Response.json(body.action === 'visibility' ? board : { boards: [board], scoreKeyCreatedAt: null });
+    return Response.json(body.action === 'visibility' ? board : { boards: [board] });
   });
 
   const status = {

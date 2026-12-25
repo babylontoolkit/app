@@ -12,7 +12,7 @@ What the App Builder installs into a developer's own Supabase project when they 
 | `sql/010_core.sql` | Schemas `codewrx` / `codewrx_private`, the core tables, guards, the access-token hook, the pass, player calls |
 | `sql/020_access.sql` | Who can play: play modes, the Discord Invite Only list, `can_play`, the real `require_play` |
 | `sql/030_saves.sql` | Cloud saves (`saves`, the four `codewrx.save_*` calls) and the Players section's service functions |
-| `sql/040_leaderboards.sql` | Leaderboards: boards, seasons, scores, hidden players, score keys; the player reads and posts, the score relay's service functions and the Leaderboards section's |
+| `sql/040_leaderboards.sql` | Leaderboards: boards, seasons, scores, hidden players; the player reads and posts, the score relay's service functions and the Leaderboards section's |
 | `sql/055_shop_admin.sql` | The shop's admin service functions (T24): products as the panel edits them (`admin_save_product` / `admin_delete_product` with `check_only`, `admin_mark_out_of_step`, `admin_set_in_step`), `admin_orders`, `grant_manually` / `revoke_manually` / `resolve_unmatched`, `live_payment_checks`, `set_live_payments` |
 | `sql/070_codewrx_sign_in.sql` | CODEWRX sign-in statements (codewrx-player-services D21): `sign_in_statements` keeps each used nonce for a day, and `use_sign_in_statement(nonce)` answers `true` only the first time |
 | `sql/090_schedule.sql` | The `codewrx-pass` cron job (Supabase only, always the last file) |
@@ -90,11 +90,11 @@ left out of every read and rank.
   only through `board_new_season`.
 - Panel service functions: `board_save(game_id, board)` (form `{ boardId, name, sortOrder, scoreFormat, keep,
   minimumScore, maximumScore, reset, kind }`; creates, or edits everything but `boardId`), `board_list(game_id)` →
-  `{ boards: [… visibility, createdAt, entries], scoreKeyCreatedAt }`, `board_set_visibility`, `board_new_season` →
+  `{ boards: [… visibility, createdAt, entries] }`, `board_set_visibility`, `board_new_season` →
   `{ season }`, `board_entries(game_id, board_id, season, page)` (50 a page, hidden players last with rank `null`),
-  `score_remove(id, reason)`, `player_hide` / `player_unhide(game_id, discord_id)`, and `score_key_create(game_id)` →
-  `{ scoreKey }`, shown once (32 bytes base64url; only `encode(sha256(key), 'hex')` is stored, a new key stops the
-  old one). The relay checks the key with `score_key_matches(game_id, key_hash)`.
+  `score_remove(id, reason)`, and `player_hide` / `player_unhide(game_id, discord_id)`.
+- Version 10 drops the per-game score keys of game servers older than 3.0 (`score_keys`, `score_key_create`,
+  `score_key_matches`): the relay takes only a game server's codewrx pass.
 
 ## Shop (`050_shop.sql`, `shop.ts`, `xsolla-*.ts`)
 
@@ -147,7 +147,7 @@ by `save_xsolla_keys(game_id, keys)` → `{ stored: [names] }`, read only by `xs
 | `POST /activity/sign-in` | the Discord code | `{ code }` | `{ ok: true, tokenHash, discordAccessToken }` (the token Discord gave the same code exchange, for the game's Discord SDK `authenticate`) or `code_invalid` / `discord_busy` / `not_set_up` / `backend_offline` |
 | `POST /sign-in/codewrx` (kit 9; an older kit answers 404 `not_found`) | a statement CODEWRX signed with the pass key: `service: 'player_sign_in'`, unexpired (`issuedAt` + `validForSeconds`, at most 300), this project's ref in `projectRef`, the body's game in `gameId`, a `nonce` never used before | `{ statement, gameId }` | `{ ok: true, tokenHash }` (redeemed like the Activity's; the account is the one that Discord id already has here, else a new one; either way its `discord_id` / `username` / `display_name` / `avatar_url` are refreshed in `app_metadata`, and `provider` is never rewritten) or `invalid_request` / `statement_invalid` (400) / `not_found` (404: a game this backend does not have) / `backend_offline` |
 | `POST /account/delete` | player token | none | `{ ok: true }` or `sign_in_required` |
-| `POST /scores/relay` | `x-codewrx-server-pass` (a 3.0 game server's codewrx pass: signed by codewrx, `game_server`, active or notice, unexpired, this project's ref in `projectRefs`; else `invalidServerPass` 401, checked first) or, from an older server, `x-codewrx-score-key` (the game's key, checked by its SHA-256) | `{ gameId, boardId, discordId, score, metadata?, dedupeId, achievedAt }` | `{ ok: true, counted, rank }` or `not_allowed` (401) / `invalid_request` / `not_found` / `score_out_of_range` / `limit_reached` (400s: the server drops them) / `backend_offline` (503: it sends again) |
+| `POST /scores/relay` | `x-codewrx-server-pass` (the game server's codewrx pass: signed by codewrx, `game_server`, active or notice, unexpired, this project's ref in `projectRefs`; else `invalidServerPass` 401, checked first) | `{ gameId, boardId, discordId, score, metadata?, dedupeId, achievedAt }` | `{ ok: true, counted, rank }` or `not_allowed` (401) / `invalid_request` / `not_found` / `score_out_of_range` / `limit_reached` (400s: the server drops them) / `backend_offline` (503: it sends again) |
 | `POST /admin/discord-secret` | `x-codewrx-admin-key` | `{ clientId, clientSecret }` | `{ ok: true }` (the secret is kept in Vault as `codewrx:discord_client_secret`, never returned) |
 | `POST /shop/checkout` | player token | `{ gameId, productId, quantity? }` | `{ ok: true, payStationUrl, checkoutId }` or `unavailable_in_activity` / `sign_in_required` / `product_unknown` / `not_for_sale` / `shop_not_configured` / `xsolla_key_refused` / `xsolla_unavailable` / `backend_offline` |
 | `POST /xsolla/:gameId` | Xsolla's signature | Xsolla's message | `200 { ok: true, outcome }`, or `{ ok: false, reason, error: { code } }` with 400 / 413 / 500 |

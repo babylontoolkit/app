@@ -20,6 +20,9 @@ import { PANEL_CARD, PANEL_TEXT } from './sections';
 /** What every panel section receives. */
 export interface BackendSectionProps {
   projectId: string;
+
+  /** The project's name, when whoever opened the panel knows it; the open project's name is already on hand. */
+  projectName?: string;
   status: BackendStatus;
 
   /** Reads the status again after a change. */
