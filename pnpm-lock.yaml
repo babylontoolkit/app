@@ -105,8 +105,8 @@ importers:
         specifier: ^2.4.2
         version: 2.4.2(@hey-api/openapi-ts@0.99.0(typescript@5.8.3))(@xterm/xterm@5.5.0)(ink@7.1.1(@types/react@18.3.23)(bufferutil@4.1.0)(react@18.3.1))
       '@codewrx/nodepod-workspace':
-        specifier: 1.9.18-btk.25
-        version: 1.9.18-btk.25(@xterm/addon-fit@0.10.0(@xterm/xterm@5.5.0))(@xterm/xterm@5.5.0)(vite@5.4.19(@types/node@24.1.0)(sass-embedded@1.89.2))
+        specifier: 1.9.18-btk.26
+        version: 1.9.18-btk.26(@xterm/addon-fit@0.10.0(@xterm/xterm@5.5.0))(@xterm/xterm@5.5.0)(vite@5.4.19(@types/node@24.1.0)(sass-embedded@1.89.2))
       '@headlessui/react':
         specifier: ^2.2.0
         version: 2.2.4(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -1193,8 +1193,8 @@ packages:
     resolution: {integrity: sha512-pwz/+xNPLiCEvIYLxk2VJwiAFuy28V3J6FuO+xIB5U3AV/EylHlm77Lsi/WNYeXoSljIlaLLU7IemAjw3ojNfg==}
     hasBin: true
 
-  '@codewrx/nodepod-workspace@1.9.18-btk.25':
-    resolution: {integrity: sha512-fyOPDlKLA+XGjj6ppv8YwlDNbZU2LNlObql6gEZRFoLfcagBEgLCv4ciERTy+IFgiQfROF9PBM61S2w8kON5+Q==}
+  '@codewrx/nodepod-workspace@1.9.18-btk.26':
+    resolution: {integrity: sha512-U6g+77UQu2/saH2N8JtBCO3ClrJFaRfekqtSsh6eNOd1KOkfYAYJc1M0H6McgdEP4x0IA/ZISQB8VQ4JzV2m4A==}
     engines: {node: '>=20.0.0', pnpm: '>=9.0.0'}
     peerDependencies:
       '@xterm/addon-fit': ^0.11.0
@@ -10643,7 +10643,7 @@ snapshots:
       - ink
       - supports-color
 
-  '@codewrx/nodepod-workspace@1.9.18-btk.25(@xterm/addon-fit@0.10.0(@xterm/xterm@5.5.0))(@xterm/xterm@5.5.0)(vite@5.4.19(@types/node@24.1.0)(sass-embedded@1.89.2))':
+  '@codewrx/nodepod-workspace@1.9.18-btk.26(@xterm/addon-fit@0.10.0(@xterm/xterm@5.5.0))(@xterm/xterm@5.5.0)(vite@5.4.19(@types/node@24.1.0)(sass-embedded@1.89.2))':
     dependencies:
       '@noble/hashes': 1.8.0
       acorn: 8.15.0

@@ -83,7 +83,7 @@
     "@codemirror/state": "^6.4.1",
     "@codemirror/view": "^6.35.0",
     "@codesandbox/sdk": "^2.4.2",
-    "@codewrx/nodepod-workspace": "1.9.18-btk.25",
+    "@codewrx/nodepod-workspace": "1.9.18-btk.26",
     "@headlessui/react": "^2.2.0",
     "@heroicons/react": "^2.2.0",
     "@iconify-json/svg-spinners": "^1.2.1",

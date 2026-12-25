@@ -153,7 +153,7 @@ Provenance is readable from the version string — `<upstream base>-btk.<n>`.
 | `1.9.18-btk.22` | requests from preview workers reach the pod. |
 | `1.9.18-btk.24` | `SW_VERSION` 17: a preview page that registers its own service worker is refused, because it would take over the scope and cut every preview off from its pod. |
 | `1.9.18-btk.25` | a server inside the pod (a Vite proxy, for example) reaches a server on the user's own computer when nothing in the pod listens on that port — the server there must allow CORS; and the `package-lock.json` an install writes keeps nested versions, so `npm ci` accepts it. |
-| next release (not published yet) | `SW_VERSION` 18: a game's calls to the App Builder's own player services (`/api/players/services`, `session`, `leaderboards` and the `/players/sign-in` pages) reach the App Builder instead of the pod's dev server, which answered 404 (SPEC §4.15). `public/__sw__.js` carries it until then. |
+| `1.9.18-btk.26` | installed packages are kept in shared memory and response bodies travel as bytes, not base64 — see §"A race took a minute to load" below (`SW_VERSION` 19). Also `SW_VERSION` 18: a game's calls to the App Builder's own player services (`/api/players/services`, `session`, `leaderboards` and the `/players/sign-in` pages) reach the App Builder instead of the pod's dev server, which answered 404 (SPEC §4.15). |
 
 The version the app uses is the pin in `package.json`.
 
@@ -316,6 +316,33 @@ itself (`app/lib/persistence/dev-server-recovery.ts`):
 - After two restarts in five minutes it stops trying and tells the user to run `npm run dev`.
 - `check_game` starts the recovery at once and waits up to 45 seconds for the preview before it gives up.
 - The AI writing a root `.env` file with the content it already has writes nothing, so Vite does not restart.
+
+### A race took a minute to load (2026-12-24)
+
+Loading a race of a real game (bt-mario-kart) in the preview took 38 s the first time and 50–56 s the second, with the
+page frozen for up to 12 s at a time. The same game in a normal tab took 13–15 s once warm. The service worker was not
+the main cause; memory was. **A preview shares one thread and one memory limit with the App Builder's page**, and Chrome
+collects garbage back to back once the page's `ArrayBuffer`s come near its limit ("external memory pressure" in a
+trace): 213 full collections, 27 s, freeing almost nothing. Three things filled that memory:
+
+1. **The pod's `node_modules`** (92,000 files, 1.07 GB) sat in ordinary buffers. The fork now copies every file under
+   `node_modules` into `SharedArrayBuffer`s (`src/shared-file-storage.ts`), which Chrome does not count towards the
+   limit: 1,143 MB → 130 MB. `readFileSync` returns an ordinary copy, because a shared view cannot be decoded,
+   transferred or wrapped in a `Response`; only `readStoredBytes` returns the shared view, for callers that copy at once.
+2. **Every response body was turned into base64 text and back**, about 4 s per load. The service worker now asks for
+   bytes (`acceptsBinaryBody`) and the page moves them. Either side still understands the other's older form.
+3. **The previous game page stayed in memory after every load.** The Babylon Toolkit's `GlobalMessageBus` listens on the
+   top window and does not stop when its own page goes away, so the App Builder's window keeps the old game alive
+   (about 240 MB of heap each time). Fixed in the toolkit from `9.40.11`; a game pinned to an older version still keeps
+   its old page alive.
+
+| preview load | before | 1 + 2 | 1 + 2 and the old game released |
+|---|---|---|---|
+| first | 38 s | 31–34 s | 31 s |
+| second | 50–56 s, worst freeze 12 s | 28–32 s, worst freeze 4–9 s | 18 s, worst freeze 0.6 s |
+| third | not measured | 81 s | 19 s |
+
+Releasing the old game alone, without 1 and 2, gave 39 s, 24 s and 25 s.
 
 ### A missing `.wasm` is not downloaded into a place its package is not in (2026-12-12)
 
