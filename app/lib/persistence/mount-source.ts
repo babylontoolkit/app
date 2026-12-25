@@ -2,8 +2,8 @@
  * Where do a project's files come from when it is opened? (SPEC §4.5.4b, §4.5.4d, §4.13)
  *
  * Pure, and tested exhaustively, for the same reason `restore-target.ts` is: a wrong answer here silently
- * destroys work. The project's folder on the user's disk is the project. This browser's checkpoints are the
- * undo history, and stand in for the files only when the folder has not been made yet.
+ * destroys work. The project's folder on the user's disk is the project. A copy that an older version
+ * kept in this browser stands in for it only when there is no folder yet.
  *
  * The linked repository is never a source. Its address is kept in the folder, so a computer that knows the
  * link has the files too. What the repository decides is what the user is TOLD: that there is work it does not
@@ -13,7 +13,7 @@
  *
  * `lastSyncedCommitSha` — the commit the project last agreed with the repo about.
  * `remoteHead`          — where the repo is NOW (null = branch has no commits, undefined = could not ask).
- * `localSeq`/`syncedSeq` — how far this browser has moved since the last save. `localSeq > syncedSeq` means
+ * `localSeq`/`syncedSeq` — how far the project has moved since the last save. `localSeq > syncedSeq` means
  * checkpoints happened after it: work the repository does not have.
  */
 
@@ -32,7 +32,7 @@ export interface MountFacts {
    */
   remoteHead?: string | null;
 
-  /** Seq of the newest local checkpoint. Undefined = this browser has no copy of the project. */
+  /** Seq of the checkpoint the project stands on. Undefined = it has none. */
   localSeq?: number;
 
   /** Seq of the checkpoint that was current when we last pushed. Undefined = never pushed from here. */
@@ -47,7 +47,7 @@ export interface MountFacts {
  *
  * - `disk`  — the project's folder. `divergedFrom` carries the remote head when both sides moved since they
  *   last agreed: the platform NEVER merges (§4.13), so the caller asks, with the folder's files on screen.
- * - `local` — this browser's current checkpoint, because the project has no folder yet.
+ * - `local` — the copy an older version kept in this browser, because the project has no folder yet.
  * - `empty` — nothing to mount anywhere; a brand-new project before its files exist.
  */
 export type MountSource =

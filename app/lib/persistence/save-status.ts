@@ -114,10 +114,13 @@ export function describeSaveStatus(facts: SaveStatusFacts): SaveStatusView {
   }
 
   if (saveState.status === 'saving') {
+    const { progress } = saveState;
+    const sentFiles = progress && progress.total > 0 ? ` ${progress.done} of ${progress.total} files sent.` : '';
+
     return {
       tone: 'busy',
       label: 'Syncing…',
-      detail: linked && name ? `Syncing to ${name}.` : `Setting up your ${where} repository.`,
+      detail: (linked && name ? `Syncing to ${name}.` : `Setting up your ${where} repository.`) + sentFiles,
       action: 'none',
       actionLabel: '',
     };

@@ -54,6 +54,12 @@ import type { Project } from '~/lib/.server/projects/types';
  */
 const assertPublicUrl = vi.fn(async (url: string) => url);
 
+/* Saving to a repository is off (`git-sync.ts`). Its rules stay tested, for the day it is switched back on. */
+vi.mock('~/lib/git/git-sync', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('~/lib/git/git-sync')>()),
+  GIT_SYNC_ENABLED: true,
+}));
+
 vi.mock('~/lib/.server/net/ssrf', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   assertPublicUrl: (url: string) => assertPublicUrl(url),

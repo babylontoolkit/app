@@ -15,15 +15,19 @@ The same account sends the sign-up emails (part 2) and the warning before credit
 
 Resend's free plan sends 100 emails a day. `EMAIL_DAILY_LIMIT=80` keeps the rest free for sign-ups. Raise it when you have a paid plan.
 
-## 2. Supabase: accounts and the database
+## 2. Supabase: Platform Services, the one database
 
-1. At supabase.com, create a project. Make a separate one for the test site and the live site.
+Everything we keep is in one Supabase project per site, called **Platform Services**: developer accounts, credits and payments, and the players and scores of part 5. Developers who connect a Supabase project of their own for a game keep using that one.
+
+1. At supabase.com, in the company organisation, create one project for this site. Name it `codewrx-platform-services-test` for the test site and `codewrx-platform-services` for the live site. It must be new and empty.
 2. Create the tables. In a terminal, in the `AgentWorkspace` folder, run these three lines. The project's reference is the word before `.supabase.co` in its address.
    ```
    npx supabase login
    npx supabase link --project-ref <reference>
-   npx supabase db push
+   npx supabase db push --remote
    ```
+   `--remote` sends the tables to the project you just linked. Without it, the tool looks for a database on your own computer and answers `failed to connect to postgres`.
+
    Under **Table Editor** you should now see `profiles`, `credit_batches` and `payments`. Always do this before a new version of the server starts.
 3. **Authentication → URL Configuration**: set **Site URL** to `https://<site>` and add `https://<site>/**` under **Redirect URLs**.
 4. **Authentication → Email → SMTP Settings**: turn on custom SMTP. Sender `accounts@codewrx.ai`, name `codewrx.ai`, host `smtp.resend.com`, port `465`, username `resend`, password: the second key from part 1.
@@ -37,7 +41,7 @@ Resend's free plan sends 100 emails a day. `EMAIL_DAILY_LIMIT=80` keeps the rest
    | Change email address | `change-email.html` | Confirm your new email for codewrx.ai |
 
 7. **Authentication → Sign In / Providers**: for email, keep **Confirm email** and **Secure email change** on. For Google and GitHub, create a sign-in app at each company, give it the callback address that Supabase shows there (`https://<reference>.supabase.co/auth/v1/callback`), and paste its ID and secret into Supabase.
-8. From the project's API keys page, set `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY`. The last one opens everything: server only.
+8. From the project's API keys page, set `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY`. The last one opens everything, accounts and players: server only.
 
 **Make yourself the first admin.** Sign up on the site and confirm your email. Then open **SQL Editor** in Supabase, put your own address in this line and run it:
 
@@ -89,32 +93,46 @@ If you ever change a price, it must change in our price list and at Xsolla toget
 Player Services sign players in to every game made here, with one Discord application that belongs to us, and keep a simple leaderboard for every game. Developers set up nothing for it. Until this part is done, a project's **Backend** panel says `Not set up on this server` for both services; everything else works.
 
 1. **The Discord application.** At discord.com/developers, create a **team** for the company, so the application does not belong to one person's account. In that team, create an application named for the product, because players see this name when they sign in. Under **OAuth2**, add the redirect `https://<site>/players/sign-in/callback` (for the live site: `https://codewrx.ai/players/sign-in/callback`). Copy the **Client ID** and the **Client Secret**. The application needs no bot and no other setting: we ask Discord only who the player is (the `identify` scope), never for an email address.
-2. **The store.** At supabase.com, in the company organisation, create a new project only for Player Services. It must be separate from the project of part 2, and from the test site's store. Under **Project Settings → API keys**, create a **secret** key. The store holds what we keep about players: Discord ID, username, display name, avatar, which games they agreed to sign in to, and their simple-leaderboard scores.
-3. **Install it.** In a terminal, in the `AgentWorkspace` folder, run these two lines. The access token is a personal access token of the Supabase account that owns the store (supabase.com → **Account → Access Tokens**); the address is the store's `https://<reference>.supabase.co`.
+2. **Install it in Platform Services.** Do this after `npx supabase db push --remote` (part 2, step 2). In a terminal, in the `AgentWorkspace` folder, run these two lines. The access token is a personal access token of the Supabase account that owns the project (supabase.com → **Account → Access Tokens**); the address is the one from part 2, `https://<reference>.supabase.co`.
    ```
-   SUPABASE_ACCESS_TOKEN=… PLAYER_SERVICES_SUPABASE_URL=… node scripts/player-services-store.mjs setup
-   SUPABASE_ACCESS_TOKEN=… PLAYER_SERVICES_SUPABASE_URL=… node scripts/player-services-store.mjs check
+   SUPABASE_ACCESS_TOKEN=… SUPABASE_URL=… node scripts/player-services-store.mjs setup
+   SUPABASE_ACCESS_TOKEN=… SUPABASE_URL=… node scripts/player-services-store.mjs check
    ```
-   `setup` prints one `ran …` line per file and ends with `Player-services store ready`. `check` prints the installed version and `acting as a player: ok`. If `check` prints anything else in place of that last line, stop and do not go live: the store cannot post scores. Run `setup` again when a new version of the server changes the kit's SQL or the Player Services file; it is safe to repeat.
-4. **The settings.** Put the four values in the server settings (SSM, DEPLOY.md section 1.4), and in `.env.local` for your own computer:
+   `setup` prints one `ran …` line per file and ends with `Player Services ready in Platform Services`. `check` prints the installed version, then `acting as a player: ok` and `players are apart from accounts: ok`, then how many scores are stored. If one of the two `ok` lines is missing, stop and do not go live. Run `setup` again when a new version of the server changes the kit's SQL or the Player Services file; it is safe to repeat.
+
+   Players never get an account: they are kept apart from the developers, in two schemas that only our server can open. We keep their Discord ID, username, display name, avatar, which games they agreed to sign in to, and their simple-leaderboard scores.
+3. **The settings.** Put the two values in the server settings (SSM, DEPLOY.md section 1.4), and in `.env.local` for your own computer:
 
    | Name | Value |
    |---|---|
-   | `PLAYER_SERVICES_SUPABASE_URL` | The store's address, `https://<reference>.supabase.co` |
-   | `PLAYER_SERVICES_SUPABASE_SECRET_KEY` | The secret key from step 2. It opens the whole store: server only |
    | `PLAYER_SERVICES_DISCORD_CLIENT_ID` | The Client ID from step 1 |
    | `PLAYER_SERVICES_DISCORD_CLIENT_SECRET` | The Client Secret from step 1 |
 
-   All four or none: with any one missing, Player Services show as not set up. A fifth name, `PLAYER_SERVICES_DISCORD_URL`, is only for tests. Leave it unset.
-5. **Check.** Restart the server, create a new project and open its **Backend** panel. Under **CODEWRX Player Services**, the Overview shows both rows, `Sign-in with Discord` and `Simple leaderboard`, as `Ready`. To try a sign-in, open a game that has a sign-in button in the preview and sign in with a Discord account: the first time, a CODEWRX page asks whether to share your Discord name with that game.
-6. **Removing a player on request.** When a player writes to ask that we remove what we hold about them, run this with their Discord ID (digits only). It needs `PLAYER_SERVICES_SUPABASE_URL` and `PLAYER_SERVICES_SUPABASE_SECRET_KEY`:
+   Player Services also use `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` from part 2. With any of the four missing, they show as not set up. Another name, `PLAYER_SERVICES_DISCORD_URL`, is only for tests. Leave it unset.
+4. **Check.** Restart the server, create a new project and open its **Backend** panel. Under **CODEWRX Player Services**, the Overview shows both rows, `Sign-in with Discord` and `Simple leaderboard`, as `Ready`. To try a sign-in, open a game that has a sign-in button in the preview and sign in with a Discord account: the first time, a CODEWRX page asks whether to share your Discord name with that game.
+5. **Removing a player on request.** When a player writes to ask that we remove what we hold about them, run this with their Discord ID (digits only). Use the address and the key **of the site the player used**, from its server settings. Your own computer's `.env.local` names another project, where the answer would be that the player is not known:
    ```
-   node --env-file=.env.local scripts/player-services-store.mjs delete-player <Discord id>
+   SUPABASE_URL=… SUPABASE_SERVICE_ROLE_KEY=… node scripts/player-services-store.mjs delete-player <Discord id>
    ```
-   It removes their agreements, sign-ins, scores and hidden marks for every game, then their account in the store, and prints what it removed. It does not touch a developer's own Game Backend: for a game that has one, the player asks in that game or its developer.
-7. **Before going live, read Discord's developer terms.** Confirm that one application may sign players in to games made by other developers, as ours does. If Discord says no, do not set the four values on the live site: games then keep working without sign-in, and a developer with a Game Backend can use their own Discord application, under the advanced heading of the Backend panel's **Sign-in** section.
+   It removes their profile, agreements, sign-ins, scores and hidden marks for every game, and prints what it did. A developer account of the same person stays. It does not touch a developer's own Game Backend: for a game that has one, the player asks in that game or its developer.
+6. **Before going live, read Discord's developer terms.** Confirm that one application may sign players in to games made by other developers, as ours does. If Discord says no, do not set the two Discord values on the live site: games then keep working without sign-in, and a developer with a Game Backend can use their own Discord application, under the advanced heading of the Backend panel's **Sign-in** section.
 
 A developer's plan decides whether Player Services stay on for their games, exactly as for a Game Backend: after a plan ends there are 14 days of notice, then sign-in and simple leaderboards stop for that developer's games until they renew. A developer who never had a plan gets the same 14 days from the first time a player signs in to one of their games.
+
+### A computer set up before 24 December 2026
+
+Player Services used to have a Supabase project of their own. On a computer that still uses it:
+
+1. Make a new, empty project for the computer (part 2, steps 1 and 2) and install Player Services in it (step 2 above). `setup` refuses the old project.
+2. In `AgentWorkspace/.env.local`, delete `PLAYER_SERVICES_SUPABASE_URL` and `PLAYER_SERVICES_SUPABASE_SECRET_KEY`. Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` to the new project's values.
+3. Leave `SUPABASE_ANON_KEY` out. The app then stays in its single-user mode, without a sign-in page, and Player Services work.
+4. Tell the app that the new project does not have this computer's games yet. In the `AgentWorkspace` folder, run:
+   ```
+   sed -i '' -E 's/"storeReadyAt": "[^"]*"/"storeReadyAt": null/' .data/player-services-games/*.json
+   ```
+   Without this, a sign-in fails and the log says `Could not begin a sign-in for game …: 23503`. Each game is made again the next time it is opened or played.
+5. Restart the server and check a project's **Backend** panel (step 4 above). If you connected a GitHub or GitLab account on this computer, connect it again: its saved access was locked with a key that has now changed. This does not happen if `GIT_TOKEN_ENCRYPTION_KEY` is set.
+6. When everything works, delete the old project at supabase.com.
 
 ## 6. Try it
 

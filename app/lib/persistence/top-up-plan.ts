@@ -37,17 +37,17 @@
  */
 
 /** The `kind` marker on a checkpoint. Absent means an ordinary generation checkpoint. */
-export type LocalSnapshotKind = 'top-up';
+export type CheckpointKind = 'top-up';
 
 /** Why a top-up did nothing. A string the caller logs — never surfaced to the user (best-effort). */
-export type TopUpSkipReason = 'no-project' | 'no-db' | 'restore-in-flight';
+export type TopUpSkipReason = 'no-project' | 'no-folder' | 'restore-in-flight';
 
 /** What the caller knows about the checkpoint the project is currently pointing at. */
 export interface TopUpCurrentSnapshot {
   id: string;
   seq: number;
   messageId?: string;
-  kind?: LocalSnapshotKind;
+  kind?: CheckpointKind;
 
   /** Is this the highest-`seq` checkpoint for the project? False after a §4.12 undo. */
   isNewest: boolean;
@@ -58,7 +58,7 @@ export interface TopUpCurrentSnapshot {
 
 export interface TopUpFacts {
   hasProject: boolean;
-  hasDb: boolean;
+  hasFolder: boolean;
   streaming: boolean;
   restoreInFlight: boolean;
   current?: TopUpCurrentSnapshot;
@@ -68,7 +68,7 @@ export type TopUpPlan =
   | { action: 'defer' }
   | { action: 'skip'; reason: TopUpSkipReason }
   | { action: 'append'; messageId?: string }
-  | { action: 'amend'; snapshotId: string; seq: number; messageId?: string };
+  | { action: 'amend'; checkpointId: string; seq: number; messageId?: string };
 
 export function planTopUp(facts: TopUpFacts): TopUpPlan {
   /*
@@ -79,8 +79,8 @@ export function planTopUp(facts: TopUpFacts): TopUpPlan {
     return { action: 'skip', reason: 'no-project' };
   }
 
-  if (!facts.hasDb) {
-    return { action: 'skip', reason: 'no-db' };
+  if (!facts.hasFolder) {
+    return { action: 'skip', reason: 'no-folder' };
   }
 
   /*
@@ -120,7 +120,7 @@ export function planTopUp(facts: TopUpFacts): TopUpPlan {
    * from. Any one missing degrades to `append`, which is always safe: it only ever adds history.
    */
   if (current.kind === 'top-up' && current.isNewest && current.isCurrent) {
-    return { action: 'amend', snapshotId: current.id, seq: current.seq, messageId: current.messageId };
+    return { action: 'amend', checkpointId: current.id, seq: current.seq, messageId: current.messageId };
   }
 
   /*

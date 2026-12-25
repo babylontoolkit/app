@@ -4,7 +4,8 @@
  * Every game that signs players in with CODEWRX has leaderboards without a Game Backend: up to five Casual boards
  * kept in the Player Services store, the first one (`high-scores`) made with the game. A game reads them with its
  * game key alone and posts to them with the token its signed-in player holds. Range, posting rate, the keep rule and
- * ranks are the kit's own code in the store; nothing of them is copied here.
+ * ranks are the kit's own code in the store; nothing of them is copied here. The store keeps only each board's top 10
+ * (`MAXIMUM_SIMPLE_BOARD_ENTRIES`): a posted score that did not make it is answered `rank: null`.
  *
  * 🔴 A public call never makes a game: an unknown game key is `not_found`. And everything a call sends is checked
  * before the store is asked, so a malformed request costs the store nothing.
@@ -31,6 +32,7 @@ import {
 } from './store';
 import type { StoreResult } from './store-client';
 import { BackendRefusal } from '~/lib/.server/game-backend/backend-request';
+import { MAXIMUM_SIMPLE_BOARD_ENTRIES } from '~/lib/game-backend/simple-boards';
 import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('player-services.boards');
@@ -41,7 +43,11 @@ const BOARD_ID_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 /** The longest board ID, in characters. */
 const MAXIMUM_BOARD_ID_LENGTH = 64;
 
-/** The most entries a `top` call may ask for, and the widest `window` an `around` call may ask for. */
+/**
+ * The most entries a `top` call may ask for, and the widest `window` an `around` call may ask for. Kept above what a
+ * simple board holds, because the game client allows it for a Game Backend's boards too: such a call is answered with
+ * the board's top 10, not refused.
+ */
 const MAXIMUM_ENTRY_COUNT = 100;
 
 /** A refusal the store raised itself, in its own snake_case words (e.g. `score_out_of_range`). */
@@ -64,7 +70,7 @@ export type ResolvedGame =
 /** One leaderboard call after its fields were checked. A value the game did not give is `null`. */
 type LeaderboardCall =
   | { name: 'list' }
-  | { name: 'top'; boardId: string; limit: number | null; season: number | null }
+  | { name: 'top'; boardId: string; limit: number; season: number | null }
   | { name: 'post'; boardId: string; score: number; metadata: Record<string, unknown> | null }
   | { name: 'around'; boardId: string; window: number | null }
   | { name: 'mine'; boardId: string };
@@ -157,15 +163,8 @@ export async function answerLeaderboardCall(request: Request, context: unknown, 
  */
 export async function refuseSimpleBoardId(projectId: string, board: unknown, context: unknown): Promise<void> {
   const boardId = boardIdOfForm(board);
-  const config = readPlayerServicesConfig(context);
 
-  if (boardId === null || config === null) {
-    return;
-  }
-
-  const simpleBoardIds = await readSimpleBoardIds(projectId, config, context);
-
-  if (simpleBoardIds.includes(boardId)) {
+  if (boardId !== null && (await listSimpleBoardIds(projectId, context)).includes(boardId)) {
     throw new BackendRefusal(
       400,
       'board_id_taken',
@@ -224,7 +223,9 @@ function topCallOf(boardId: string, body: Record<string, unknown>): LeaderboardC
     return null;
   }
 
-  return { name: 'top', boardId, limit, season };
+  const entryCount = Math.min(limit ?? MAXIMUM_SIMPLE_BOARD_ENTRIES, MAXIMUM_SIMPLE_BOARD_ENTRIES);
+
+  return { name: 'top', boardId, limit: entryCount, season };
 }
 
 /**
@@ -405,15 +406,17 @@ function boardIdOfForm(board: unknown): string | null {
  * The IDs of every simple board of a project's game: shown, hidden and archived.
  *
  * @param projectId - The project.
- * @param config - The Player Services settings.
  * @param context - The Remix load context.
- * @returns The IDs; empty when the project has no game yet or the registry or the store could not be read.
+ * @returns The IDs; empty when this server has no Player Services settings, the project has no game yet, or the
+ *   registry or the store could not be read.
  */
-async function readSimpleBoardIds(
-  projectId: string,
-  config: PlayerServicesConfig,
-  context: unknown,
-): Promise<string[]> {
+export async function listSimpleBoardIds(projectId: string, context: unknown): Promise<string[]> {
+  const config = readPlayerServicesConfig(context);
+
+  if (config === null) {
+    return [];
+  }
+
   let game: PlayerServicesGame | null;
 
   try {

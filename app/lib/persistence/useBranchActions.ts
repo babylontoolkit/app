@@ -29,7 +29,7 @@ import { useStore } from '@nanostores/react';
 import { toast } from 'react-toastify';
 import { projectId as projectIdStore } from '~/lib/persistence';
 import { streamingState } from '~/lib/stores/streaming';
-import { db, repoStatus, unsavedWork } from './useChatHistory';
+import { repoStatus, unsavedWork } from './useChatHistory';
 import { applyBranchTree, phaseFor } from './apply-branch-tree';
 import { decideBranchSwitch } from './branch-switch';
 import { decideDiscard } from './discard';
@@ -226,7 +226,6 @@ export function useBranchActions(): BranchActions {
         files: outcome.files,
         branch: outcome.branch ?? fallbackBranch,
         operation,
-        db,
       });
 
       if (!applied.ok) {

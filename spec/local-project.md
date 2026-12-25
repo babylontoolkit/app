@@ -18,6 +18,7 @@ The user picks one projects folder once (in the gate, or Settings → Features �
       project.json           the facts
       chats/<chatId>.json    one conversation
       chats/index.json       a cache for the sidebar
+      history/               the undo history (SPEC §4.12)
 ```
 
 Projects sit directly in the folder the user picked. Choosing it creates nothing, and the app makes no folder of its own
@@ -37,7 +38,7 @@ Renaming a project does not rename its folder, and moving or renaming a folder b
 | `platform`, `templateId` | What the project was made from |
 | `createdAt` | ISO date |
 | `buildBrief` | The first request, until the first build has ended |
-| `gitLink` | `provider`, `repository`, `branch`, `lastSyncedCommit`. All of the first three, or no link |
+| `gitLink` | `provider`, `repository`, `branch`, `lastSyncedCommit`. All of the first three, or no link. Not read or written while saving to a repository is off (SPEC §4.13) |
 | `publishedShareId` | The game this project publishes to |
 | `remixedFrom` | `shareId`, `title`, `repositoryUrl` of the game it was copied from |
 | `companion` | `engine` (`blender`, `unity`, `unreal`) and `project`, the name of the editor project this game's content is made in (SPEC §4.17). Never a path. A damaged value is ignored. A copy, a remix and an import have none |
@@ -77,10 +78,23 @@ does not bring it in.
 - **Facts.** `saveProjectFacts` changes the named fields and leaves the others.
 - Writes for one project wait for each other in one tab. Two tabs on one project are last write wins.
 
+## The undo history
+
+`undo-history.ts` keeps it in `.btk/history/` (SPEC §4.12). A checkpoint lists the hash of every file, and only the
+versions the project no longer has are stored.
+
+- **Every write to the project's own files goes through `UndoHistory.replacing`**, which keeps the version a checkpoint
+  needs before it is replaced or removed. A new door that writes around it loses undo for what it writes.
+- **The open project has one `UndoHistory`**, shared by the mirror, the outside-edit check and the checkpoints
+  (`openUndoHistory`). A second one would not know what the first is about to replace.
+- **An edit from another editor**: the disk already has the new version, so the earlier one is taken from the workspace
+  (`keepVersion`) before the edit is read in.
+- **`history/` holds copies, never the project.** Deleting it costs undo and nothing else.
+
 ## Reading
 
 - **Opening a project** reads the folder whole and hands it to `restoreFiles` with `protectNothing`: the folder is
-  the whole truth, `.env` included. `selectMountSource` knows `disk`, `local` (the browser's last checkpoint, when
+  the whole truth, `.env` included. `selectMountSource` knows `disk`, `local` (the copy an older version kept in the browser, when
   the project has no folder yet) and `empty`. A repository that moved while there is unsynced work is reported as a
   divergence over the files on disk; it never replaces them by itself.
 - **Edits from another editor** are found by looking at the files' dates every two seconds, while the tab is
@@ -169,6 +183,7 @@ Cancelling an open throws `ProjectsFolderDeclinedError`, which shows *This proje
 | `folder-gate.ts`, `workspace-gate.ts` | The gate's decision and its waiting |
 | `fsa-store.ts`, `dir-name.ts`, `handles.ts`, `types.ts` | Folders, names, the remembered handle |
 | `mirror.ts`, `external-changes.ts`, `scan.ts`, `write-queue.ts` | Out to the disk, in from the disk |
+| `undo-history.ts`; `../persistence/checkpoints.ts`, `browser-copies.ts`, `browser-copy-reader.ts` | The undo history; taking and restoring a checkpoint; moving the old ones out of the browser, each read in a worker of its own because one is a whole project |
 | `status.ts` | Every sentence about the folder |
 | `memory-directory.ts` | The test double; it performs every write and delete |
 

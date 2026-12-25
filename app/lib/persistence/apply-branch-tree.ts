@@ -32,9 +32,8 @@
 import { workbenchStore } from '~/lib/stores/workbench';
 import { bootProgress, endBootPhase } from '~/lib/stores/boot-progress';
 import { protectForRepoRestore } from './restore-plan';
-import { runCheckpointSerialize } from './checkpoint-run';
 import { waitForWorkbenchActionsSettled } from './workbench-settle';
-import { createLocalSnapshot, markSynced } from './local-snapshots';
+import { createCheckpoint, markSynced, photographProject } from './checkpoints';
 import { markTreeReplaced } from './tree-replacement-signal';
 import { unsavedWork } from './useChatHistory';
 import { repoStatus } from './repo-status';
@@ -55,17 +54,14 @@ export interface ApplyBranchTreeInput {
 
   /** Which door this is. Decides the phase and the checkpoint's label; nothing else. */
   operation: 'switch' | 'discard' | 'pull';
-
-  /** IndexedDB handle for the local checkpoints. Absent = this browser has no local history. */
-  db?: IDBDatabase;
 }
 
 export type ApplyBranchTreeResult =
   | {
       ok: true;
 
-      /** The seq of the BEFORE checkpoint — what an undo restores. Absent when there is no `db`. */
-      undoSeq?: number;
+      /** The seq of the BEFORE checkpoint — what an undo restores. */
+      undoSeq: number;
     }
   | { ok: false; reason: string };
 
@@ -155,7 +151,7 @@ function failureFor(operation: ApplyBranchTreeInput['operation'], branch: string
 }
 
 export async function applyBranchTree(input: ApplyBranchTreeInput): Promise<ApplyBranchTreeResult> {
-  const { projectId, files, branch, operation, db } = input;
+  const { projectId, files, branch, operation } = input;
 
   /*
    * 🔴 THE REFUSAL THAT PROTECTS THE RESTORE. `planRestore` declines an empty incoming map by design
@@ -166,8 +162,6 @@ export async function applyBranchTree(input: ApplyBranchTreeInput): Promise<Appl
   if (Object.keys(files).length === 0) {
     return { ok: false, reason: `Nothing was read from ${branch}, so the project was left as it is.` };
   }
-
-  let undoSeq: number | undefined;
 
   try {
     bootProgress.set(phaseFor(operation, branch));
@@ -185,29 +179,22 @@ export async function applyBranchTree(input: ApplyBranchTreeInput): Promise<Appl
      * A failed serialize ABORTS the operation and writes nothing. Refusing to switch is recoverable;
      * switching without a way back is not.
      */
-    if (db) {
-      const photo = await runCheckpointSerialize({
-        serialize: () => workbenchStore.serializeFiles({ strict: true }),
-        waitForWrites: waitForWorkbenchActionsSettled,
-      });
+    const photo = await photographProject(projectId, { waitForWrites: waitForWorkbenchActionsSettled });
 
-      if (photo.kind !== 'ok') {
-        return {
-          ok: false,
-          reason:
-            `Could not save a checkpoint of your current files (${photo.reason}), so nothing was changed. ` +
-            'Try again in a moment.',
-        };
-      }
-
-      const snapshot = await createLocalSnapshot(db, {
-        projectId,
-        files: photo.files,
-        label: labelFor(operation, branch),
-      });
-
-      undoSeq = snapshot.seq;
+    if (photo.kind !== 'ok') {
+      return {
+        ok: false,
+        reason:
+          `Could not save a checkpoint of your current files (${photo.reason}), so nothing was changed. ` +
+          'Try again in a moment.',
+      };
     }
+
+    const { seq: undoSeq } = await createCheckpoint({
+      projectId,
+      photo: photo.files,
+      label: labelFor(operation, branch),
+    });
 
     /*
      * 🔴 STEP 3 — `protectForRepoRestore`, NEVER `protectNothing`.
@@ -241,10 +228,14 @@ export async function applyBranchTree(input: ApplyBranchTreeInput): Promise<Appl
      * that is byte-identical to the branch it was just read from — the one message guaranteed to make
      * a user press the destructive button a second time.
      */
-    if (db) {
-      await createLocalSnapshot(db, { projectId, files, label: landedLabelFor(operation, branch) });
-      await markSynced(db, projectId);
+    const landed = await photographProject(projectId);
+
+    if (landed.kind !== 'ok') {
+      throw new Error(`the new files could not be read back (${landed.detail})`);
     }
+
+    await createCheckpoint({ projectId, photo: landed.files, label: landedLabelFor(operation, branch) });
+    await markSynced(projectId);
 
     unsavedWork.set(false);
 

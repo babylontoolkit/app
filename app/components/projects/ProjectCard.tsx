@@ -1,6 +1,7 @@
 /** One project of the projects folder on the dashboard: what it is, where it is, and what can be done with it. */
 import { useState } from 'react';
 import { formatDistanceToNow } from 'date-fns';
+import { GIT_SYNC_ENABLED } from '~/lib/git/git-sync';
 import { platformOrDefault } from '~/lib/registry/platforms';
 import type { LibraryItem } from '~/lib/local-project/project-library';
 import type { LocalGitLink } from '~/lib/local-project/project-format';
@@ -83,7 +84,7 @@ export function ProjectCard({
               <span className="i-ph:globe-simple" aria-hidden="true" /> Shared
             </span>
           )}
-          {data.gitLink && <RepositoryBadge link={data.gitLink} />}
+          {GIT_SYNC_ENABLED && data.gitLink && <RepositoryBadge link={data.gitLink} />}
           {hasBackend && (
             <span className={classNames(CHIP, 'bg-bolt-elements-background-depth-3')}>
               <span className="i-ph:cloud" aria-hidden="true" /> Backend

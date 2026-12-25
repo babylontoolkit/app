@@ -6,7 +6,7 @@
  * On CodeSandbox every project's checkpoint history stopped at seq 0 — the pre-generation starter —
  * while WebContainer projects checkpointed on every turn. "Undo this change" had nothing to restore,
  * and kill-recovery restored the STARTER over a 500-credit creation. Nothing logged, nothing toasted:
- * the whole failure surface between `onFinish` and `createLocalSnapshot` was silent.
+ * the whole failure surface between `onFinish` and `createCheckpoint` was silent.
  *
  * Three silent mechanisms, all observed on the live provider:
  *
@@ -34,8 +34,6 @@
  * the same category as the auto-repair loop — exhaustively testable without a sandbox or a clock.
  */
 
-import type { SerializedFileMap } from '~/lib/binary/binary-files';
-
 /** Per-attempt ceiling. An idle strict serialize measured ~5s on the live provider; a minute means stuck. */
 export const CHECKPOINT_SERIALIZE_TIMEOUT_MS = 60_000;
 
@@ -59,13 +57,13 @@ export interface WritesSettledResult {
 
 export type CheckpointFailureReason = 'writes-pending' | 'timeout' | 'error';
 
-export type CheckpointOutcome =
-  | { kind: 'ok'; files: SerializedFileMap; attempts: number }
+export type CheckpointOutcome<Files> =
+  | { kind: 'ok'; files: Files; attempts: number }
   | { kind: 'failed'; reason: CheckpointFailureReason; detail: string; attempts: number };
 
-export interface CheckpointRunOptions {
-  /** The strict serialize — `workbenchStore.serializeFiles({ strict: true })` in production. */
-  serialize: () => Promise<SerializedFileMap>;
+export interface CheckpointRunOptions<Files> {
+  /** Reads the whole project, or throws — `UndoHistory.photograph` in production. */
+  serialize: () => Promise<Files>;
 
   /** Wait for the turn's queued actions to reach a terminal state (`waitForActionsSettled`). */
   waitForWrites?: () => Promise<WritesSettledResult>;
@@ -104,7 +102,9 @@ async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
   }
 }
 
-export async function runCheckpointSerialize(options: CheckpointRunOptions): Promise<CheckpointOutcome> {
+export async function runCheckpointSerialize<Files>(
+  options: CheckpointRunOptions<Files>,
+): Promise<CheckpointOutcome<Files>> {
   const {
     serialize,
     waitForWrites,

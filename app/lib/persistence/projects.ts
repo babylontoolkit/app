@@ -19,6 +19,7 @@
  * store state.
  */
 import { toast } from 'react-toastify';
+import { GIT_SYNC_ENABLED } from '~/lib/git/git-sync';
 import { normalizeRepoFileMap } from '~/lib/git/paths';
 import { readProjectFacts, saveProjectFacts } from '~/lib/local-project';
 import type { LocalGitLink, LocalProjectData } from '~/lib/local-project/project-format';
@@ -29,6 +30,7 @@ import type { Project } from '~/types/project';
 import type { GamePlatformId } from '~/types/game-registry';
 import type { ProjectOrigin } from '~/lib/registry/import-origin';
 import { createScopedLogger } from '~/utils/logger';
+import { pushInSteps, type PushProgress } from './staged-push';
 
 const logger = createScopedLogger('projects-client');
 
@@ -188,6 +190,10 @@ export interface GitOutcomeBase {
 
   /** Worth trying again (rate limit, transport). A refused branch name is not. */
   retryable?: boolean;
+
+  /** What kind of provider failure this was (`GitErrorKind`), and how long a rate limit asked us to wait. */
+  kind?: string;
+  retryAfterMs?: number;
   message?: string;
 }
 
@@ -195,6 +201,9 @@ export interface GitOutcomeBase {
 interface MovedLink {
   link?: LocalGitLink;
 }
+
+const TOO_LARGE_FOR_ONE_REQUEST_MESSAGE =
+  'This project is too large to send in one piece, which is how it is saved to GitLab. Save it to GitHub, or move large source files out of the project folder.';
 
 /**
  * One POST to the project git route, parsed into an outcome.
@@ -208,13 +217,23 @@ async function postGitOp<T extends GitOutcomeBase>(
   transportMessage: string,
 ): Promise<T> {
   let response: Response;
+  let requestBody: string;
+
+  try {
+    requestBody = JSON.stringify(body);
+  } catch (error) {
+    // Not a connection problem: the files are longer together than a string can be.
+    logger.error(`Git op ${String(body.op)} is too large to send for ${projectId}`, error);
+
+    return { ok: false, retryable: false, message: TOO_LARGE_FOR_ONE_REQUEST_MESSAGE } as T;
+  }
 
   try {
     response = await fetch(`/api/projects/${projectId}/github`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      body: requestBody,
     });
   } catch {
     return { ok: false, retryable: true, message: transportMessage } as T;
@@ -284,6 +303,19 @@ async function postLinkedGitOp<T extends GitOutcomeBase>(
   body: Record<string, unknown>,
   transportMessage: string,
 ): Promise<T> {
+  return withProjectLink<T>(projectId, (link, projectName) => {
+    // The name goes along once, to name the repository the first save creates.
+    const address = link ? { link } : body.op === 'save' ? { projectName } : {};
+
+    return postGitOp<T & MovedLink>(projectId, { ...body, ...address }, transportMessage);
+  });
+}
+
+/** Run a Git operation with the link the project's folder holds, and write back the one it ends on. */
+async function withProjectLink<T extends GitOutcomeBase>(
+  projectId: string,
+  run: (link: LocalGitLink | undefined, projectName: string) => Promise<T & MovedLink>,
+): Promise<T> {
   let facts: LocalProjectData;
 
   try {
@@ -292,11 +324,7 @@ async function postLinkedGitOp<T extends GitOutcomeBase>(
     return { ok: false, retryable: true, message: (error as Error).message } as T;
   }
 
-  const link = unwrittenLinks.get(projectId) ?? facts.gitLink;
-
-  // The name goes along once, to name the repository the first save creates.
-  const address = link ? { link } : body.op === 'save' ? { projectName: facts.name } : {};
-  const outcome = await postGitOp<T & MovedLink>(projectId, { ...body, ...address }, transportMessage);
+  const outcome = await run(unwrittenLinks.get(projectId) ?? facts.gitLink, facts.name);
 
   if (outcome.ok && outcome.link) {
     await storeLink(projectId, outcome.link);
@@ -379,6 +407,11 @@ async function knownLink(projectId: string): Promise<LocalGitLink | undefined> {
  * when the server cannot be reached; only `remoteHead` is then missing.
  */
 export async function getRepoStatus(projectId: string): Promise<RepoStatus> {
+  if (!GIT_SYNC_ENABLED) {
+    // A link an older version wrote stays in the folder, unread.
+    return { linked: false };
+  }
+
   const link = await knownLink(projectId);
   const query = link ? `?${new URLSearchParams({ ...link })}` : '';
 
@@ -432,6 +465,10 @@ export async function resolveDivergence(
   choice: DivergenceChoice,
   input?: { files?: SerializedFileMap; summary?: string },
 ): Promise<ResolveOutcome> {
+  if (choice === 'push-to-new-branch' && input?.files) {
+    return pushProject(projectId, { ...input, files: input.files, isNewBranch: true }, { op: 'resolve', choice });
+  }
+
   return withNormalizedFiles(
     await postLinkedGitOp<ResolveOutcome>(
       projectId,
@@ -459,20 +496,55 @@ export interface SaveOutcome extends GitOutcomeBase {
  * Save (§4.5.4b) — put this project in the user's own repository.
  *
  * On first save the server creates a private repo named after the project and pushes; afterwards this is a push
- * to the repo they already have. Either way the FILES travel in the body and are not kept on the way through.
+ * to the repo they already have. Either way the files are not kept on the way through.
  *
  * @param input.provider - Matters only on the FIRST save: which account the repo is created in. A linked
  *   project says so itself, so sending it on every push is harmless.
  */
-export async function saveProjectToRepo(
+export async function saveProjectToRepo(projectId: string, input: PushInput): Promise<SaveOutcome> {
+  return pushProject(projectId, input, { op: 'save' });
+}
+
+interface PushInput {
+  files: SerializedFileMap;
+  summary?: string;
+  provider?: 'github' | 'gitlab';
+  onProgress?: (progress: PushProgress) => void;
+}
+
+const PUSH_TRANSPORT_MESSAGE = 'Could not reach the server. Your work is still here — try again.';
+
+/**
+ * Push file by file (`staged-push.ts`), or with `wholeOp` in one request for a provider that has no other way.
+ */
+async function pushProject(
   projectId: string,
-  input: { files: SerializedFileMap; summary?: string; provider?: 'github' | 'gitlab' },
+  input: PushInput & { isNewBranch?: boolean },
+  wholeOp: Record<string, unknown>,
 ): Promise<SaveOutcome> {
-  return postLinkedGitOp<SaveOutcome>(
-    projectId,
-    { op: 'save', ...input },
-    'Could not reach the server. Your work is still here — try again.',
-  );
+  const { files, summary, provider, isNewBranch, onProgress } = input;
+  const post = <T extends GitOutcomeBase>(body: Record<string, unknown>) =>
+    postGitOp<T>(projectId, body, PUSH_TRANSPORT_MESSAGE);
+
+  return withProjectLink<SaveOutcome>(projectId, async (link, projectName) => {
+    if (isNewBranch && !link) {
+      return { ok: false, message: 'This project is not linked to a repository yet.' };
+    }
+
+    const outcome = await pushInSteps({
+      projectId,
+      files,
+      link,
+      projectName,
+      provider,
+      summary,
+      isNewBranch,
+      post,
+      onProgress,
+    });
+
+    return outcome ?? post({ ...wholeOp, files, summary, provider, ...(link ? { link } : { projectName }) });
+  });
 }
 
 /* ------------------------------------------------------------------ import */

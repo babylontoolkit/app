@@ -282,3 +282,13 @@ export function usePlayerServicesStamp(projectId: string | undefined): void {
     };
   }, [projectId]);
 }
+
+/**
+ * The game key the open project's settings file names, for a sign-in that comes back to the preview.
+ * @returns The key, or `null` when no project is open, its game services are off or the file names none.
+ */
+export function openProjectGameKey(): string | null {
+  const settings = parseProjectBackendSettings(settingsTextOf(workbenchStore.files.get()));
+
+  return settings.enabled ? (settings.playerServices?.gameKey ?? null) : null;
+}

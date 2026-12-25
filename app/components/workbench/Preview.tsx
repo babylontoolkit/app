@@ -4,6 +4,8 @@ import { IconButton } from '~/components/ui/IconButton';
 import { workbenchStore } from '~/lib/stores/workbench';
 import { previewReloadRequest } from '~/lib/stores/preview-reload';
 import { attachPreviewBridge, detachPreviewBridge, notifyPreviewReloading } from '~/lib/preview/bridge';
+import { listenForSignInReturns } from '~/lib/preview/sign-in-return';
+import { openProjectGameKey } from '~/lib/game-backend/player-services-stamp';
 import { PortDropdown } from './PortDropdown';
 import { ScreenshotSelector } from './ScreenshotSelector';
 import { expoUrlAtom } from '~/lib/stores/qrCodeStore';
@@ -18,6 +20,14 @@ import {
 import type { PreviewBusyState } from '~/lib/stores/preview-busy';
 import { ExpoQrModal } from '~/components/workbench/ExpoQrModal';
 import type { ElementInfo } from './Inspector';
+
+/**
+ * What a preview may do. `allow-popups-to-escape-sandbox` matters: without it a popup a game opens keeps the frame's
+ * limits, and the browser then refuses every page in it that is isolated (`Cross-Origin-Opener-Policy`), Discord's
+ * sign-in pages among them. `allow-downloads` lets a game save a file, such as a screenshot, as it can once published.
+ */
+const PREVIEW_SANDBOX =
+  'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-storage-access-by-user-activation allow-same-origin';
 
 type ResizeSide = 'left' | 'right' | null;
 
@@ -337,6 +347,34 @@ export const Preview = memo(({ setSelectedElement }: PreviewProps) => {
     setDocumentLoadedAt(Date.now());
     workbenchStore.notePreviewLoaded();
   }, []);
+
+  /*
+   * A player's sign-in that came back from Discord for the game in this preview: the game is loaded again at its real
+   * address with the sign-in's fields, and its client finishes it (`lib/preview/sign-in-return.ts`). The frame's `src`
+   * is set directly, as `reloadPreview` does, so the single-use code never stays in `iframeUrl` for a later mount.
+   */
+  const previewBaseUrlRef = useRef<string | undefined>(undefined);
+  previewBaseUrlRef.current = activePreview?.baseUrl;
+
+  useEffect(
+    () =>
+      listenForSignInReturns(
+        () => ({ gameKey: openProjectGameKey(), baseUrl: previewBaseUrlRef.current }),
+        ({ url, path }) => {
+          if (!iframeRef.current) {
+            return false;
+          }
+
+          committedPathRef.current = path;
+          setDisplayPath(path);
+          notifyPreviewReloading();
+          iframeRef.current.src = url;
+
+          return true;
+        },
+      ),
+    [],
+  );
 
   const findMinPortIndex = useCallback(
     (minIndex: number, preview: { port: number }, index: number, array: { port: number }[]) => {
@@ -819,7 +857,7 @@ export const Preview = memo(({ setSelectedElement }: PreviewProps) => {
               <div class="device-container">
                 <div class="device-name">${size.name} ${isLandscape ? '(Landscape)' : '(Portrait)'}</div>
                 <div class="device-frame">
-                  <iframe src="${previewUrl}" sandbox="allow-scripts allow-forms allow-popups allow-modals allow-storage-access-by-user-activation allow-same-origin" allow="cross-origin-isolated; loopback-network; local-network-access"></iframe>
+                  <iframe src="${previewUrl}" sandbox="${PREVIEW_SANDBOX}" allow="cross-origin-isolated; loopback-network; local-network-access"></iframe>
                 </div>
               </div>
             </body>
@@ -1293,7 +1331,7 @@ export const Preview = memo(({ setSelectedElement }: PreviewProps) => {
                       }}
                       src={iframeUrl}
                       onLoad={handlePreviewLoad}
-                      sandbox="allow-scripts allow-forms allow-popups allow-modals allow-storage-access-by-user-activation allow-same-origin"
+                      sandbox={PREVIEW_SANDBOX}
                       allow="cross-origin-isolated; loopback-network; local-network-access"
                     />
                   </div>
@@ -1305,7 +1343,7 @@ export const Preview = memo(({ setSelectedElement }: PreviewProps) => {
                   className="border-none w-full h-full bg-bolt-elements-background-depth-1"
                   src={iframeUrl}
                   onLoad={handlePreviewLoad}
-                  sandbox="allow-scripts allow-forms allow-popups allow-modals allow-storage-access-by-user-activation allow-same-origin"
+                  sandbox={PREVIEW_SANDBOX}
                   allow="geolocation; ch-ua-full-version-list; cross-origin-isolated; screen-wake-lock; publickey-credentials-get; shared-storage-select-url; ch-ua-arch; bluetooth; compute-pressure; ch-prefers-reduced-transparency; deferred-fetch; usb; ch-save-data; publickey-credentials-create; shared-storage; deferred-fetch-minimal; run-ad-auction; ch-ua-form-factors; ch-downlink; otp-credentials; payment; ch-ua; ch-ua-model; ch-ect; autoplay; camera; private-state-token-issuance; accelerometer; ch-ua-platform-version; idle-detection; private-aggregation; interest-cohort; ch-viewport-height; local-fonts; ch-ua-platform; midi; ch-ua-full-version; xr-spatial-tracking; clipboard-read; gamepad; display-capture; keyboard-map; join-ad-interest-group; ch-width; ch-prefers-reduced-motion; browsing-topics; encrypted-media; gyroscope; serial; ch-rtt; ch-ua-mobile; window-management; unload; ch-dpr; ch-prefers-color-scheme; ch-ua-wow64; attribution-reporting; fullscreen; identity-credentials-get; private-state-token-redemption; hid; ch-ua-bitness; storage-access; sync-xhr; ch-device-memory; ch-viewport-width; picture-in-picture; magnetometer; clipboard-write; microphone; loopback-network; local-network-access"
                 />
               )}

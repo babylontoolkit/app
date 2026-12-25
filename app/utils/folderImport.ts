@@ -269,9 +269,7 @@ const buildImportedFolder = async (
     await ensureFolderForProject(workspace.projectId);
 
     /*
-     * The first undo point (`import-checkpoint.ts`). No map is handed in: this door ADDS files, so its own
-     * list is not the whole truth, and a checkpoint that is not the whole truth is a deletion when it is
-     * restored.
+     * The first undo point (`import-checkpoint.ts`).
      */
     await checkpointImportedProject({ projectId: workspace.projectId, name: folderName });
   }

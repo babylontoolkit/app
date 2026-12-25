@@ -122,6 +122,7 @@ describe('checkSimpleBoards', () => {
       { boardId: 'weekly', name: 'Weekly', reset: 'weekly' },
       { boardId: 'limits', name: 'Limits', minimumScore: 10, maximumScore: 5 },
       { boardId: 'order', name: 'Order', sortOrder: 'sideways' },
+      { boardId: 'coins', name: 'Coins', keep: 'total' },
       { boardId: 'fine', name: 'Fine' },
     ]);
 
@@ -135,7 +136,9 @@ describe('checkSimpleBoards', () => {
       ['weekly', 'board_invalid'],
       ['limits', 'board_invalid'],
       ['order', 'board_invalid'],
+      ['coins', 'board_invalid'],
     ]);
+    expect(second.problems.at(-1)?.message).toContain('stores only its top 10 scores');
   });
 
   it('accepts casual and never written out', () => {
@@ -188,7 +191,7 @@ describe('planSimpleBoardSync', () => {
   });
 
   it('never changes the rules of a board with scores, and says so', () => {
-    const plan = planSimpleBoardSync([board('arcade', { keep: 'total' })], [existing('arcade', { entries: 1 })]);
+    const plan = planSimpleBoardSync([board('arcade', { keep: 'latest' })], [existing('arcade', { entries: 1 })]);
 
     expect(plan.steps).toEqual([]);
     expect(plan.results).toEqual([expect.objectContaining({ boardId: 'arcade', outcome: 'rules_differ' })]);

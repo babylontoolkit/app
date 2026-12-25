@@ -24,7 +24,6 @@ import { useStore } from '@nanostores/react';
 import { toast } from 'react-toastify';
 import { Dialog, DialogRoot, DialogTitle, DialogDescription, DialogButton } from '~/components/ui/Dialog';
 import { mountDivergence, repoStatus, startGitConnect } from '~/lib/persistence';
-import { db } from '~/lib/persistence/useChatHistory';
 import { applyBranchTree } from '~/lib/persistence/apply-branch-tree';
 import { resolveDivergence, type DivergenceChoice } from '~/lib/persistence/projects';
 import { workbenchStore } from '~/lib/stores/workbench';
@@ -106,7 +105,6 @@ export function SaveDivergenceDialog() {
            */
           branch: repo?.branch ?? 'your repository',
           operation: 'pull',
-          db,
         });
 
         if (!applied.ok) {

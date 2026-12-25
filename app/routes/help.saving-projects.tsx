@@ -8,7 +8,7 @@
  *
  * ## The rules for editing this page
  *
- * **No git vocabulary.** Not commit, not push, not repository-as-a-concept. "Your GitHub account" is
+ * **No git vocabulary.** Not commit, not push, not repository-as-a-concept. Naming GitHub, or a program for it, is
  * the furthest it goes, because that is a place a person can picture. `save-status.spec.ts` pins the
  * same rule on every string in the badge; this page is held to it by review.
  *
@@ -66,7 +66,7 @@ export default function SavingProjects() {
             className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300"
           >
             <strong>We cannot recover a lost project.</strong> If the folder is deleted or your computer breaks, we have
-            nothing to give you back. Keep a second copy: in GitHub, in GitLab, or with your own backup.
+            nothing to give you back. Keep a second copy: with your own backup, or in GitHub or a similar service.
           </div>
 
           <Question q="Where is my game?">
@@ -90,10 +90,9 @@ export default function SavingProjects() {
             <p>Any of these works, and you can use more than one:</p>
             <ul className="list-disc pl-5 flex flex-col gap-1.5">
               <li>
-                <strong>GitHub or GitLab.</strong> Open the project, use the menu at the top, and choose{' '}
-                <strong>Link to GitHub</strong> or <strong>Link to GitLab</strong>. After that, press{' '}
-                <strong>Commit changes</strong> whenever the game is at a point you would want to come back to. This
-                keeps the game’s files, but <strong>not your chats</strong>.
+                <strong>GitHub, GitLab or anything like them.</strong> Your project is an ordinary folder, so open it in
+                the program you like, such as GitHub Desktop or VS Code, and save it from there. This keeps the game’s
+                files, but <strong>not your chats</strong>.
               </li>
               <li>
                 <strong>Your own backup.</strong> Include your projects folder in the backup you already use, or copy it
@@ -102,29 +101,13 @@ export default function SavingProjects() {
             </ul>
           </Question>
 
-          <Question q="What happens when I press Commit changes?">
-            <p>
-              Linking a project makes a new <strong>private</strong> place for it in your own account, named after your
-              project, and puts your game in it. Private means only you, and people you invite, can see it.
-            </p>
-            <p>
-              After that, each press adds whatever you have changed since the last one. When something is waiting, the
-              top of the project says <strong>Changes not synced</strong>. Nothing is sent to your account unless you
-              press the button.
-            </p>
-            <p>
-              You need a free GitHub or GitLab account, and that is all. You do not have to learn how they work. If a
-              press fails, we tell you, and the files on your computer are not changed.
-            </p>
-          </Question>
-
           <Question q="Can I work on another computer?">
             <p>Yes. There are two ways:</p>
             <ul className="list-disc pl-5 flex flex-col gap-1.5">
               <li>
-                <strong>Through GitHub or GitLab.</strong> Press <strong>Commit changes</strong> on the first computer.
-                On the other one, sign in here, press <strong>Clone a repo</strong> on the start page and pick your
-                game. It becomes a new project there. Your chats do not come with it.
+                <strong>Through GitHub or GitLab.</strong> Save the project there from the first computer, with your own
+                program. On the other one, sign in here, press <strong>Clone a repo</strong> on the start page and pick
+                your game. It becomes a new project there. Your chats do not come with it.
               </li>
               <li>
                 <strong>By copying the folder.</strong> Copy the whole project folder, hidden files included, into the
@@ -204,17 +187,6 @@ export default function SavingProjects() {
                 Privacy Policy
               </a>{' '}
               says more.
-            </p>
-          </Question>
-
-          <Question q="It says there are two versions of my project. What did I do?">
-            <p>
-              Nothing wrong. It means your game changed in two places: on this computer, and in your GitHub or GitLab
-              account, perhaps from another computer. We will not guess which one you meant, so we ask.
-            </p>
-            <p>
-              Whichever you pick, the other one is kept. You are choosing which version to carry on with, not which one
-              to throw away.
             </p>
           </Question>
 

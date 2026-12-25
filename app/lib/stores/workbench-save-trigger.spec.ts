@@ -29,7 +29,7 @@
  * `~/lib/persistence/refresh-saved-copies` is mocked as a WRAPPER, not a stub: the spy counts the
  * scheduling calls (T5's acceptance) *and* forwards to the real module, so the real 4-second trailing
  * debounce, the real `planTopUp` and the real strict serialize all run. Only the leaf writer
- * (`createLocalSnapshot`) and the IndexedDB reads are doubles. Counting
+ * (`createCheckpoint`) and the reading of the history are doubles. Counting
  * schedule calls alone would prove nothing about the thing the user cares about, which is how many
  * copies actually get WRITTEN.
  *
@@ -67,7 +67,7 @@
  *     `withRestoreInFlight`: fails at `expect(isRestoreInFlight()).toBe(true)`, i.e. the flag is never
  *     raised at all;
  *   - `top-up-plan.ts` — deleting the `restoreInFlight` skip branch: fails at
- *     `expect(createLocalSnapshot).not.toHaveBeenCalled()` with a real checkpoint of the half-restored
+ *     `expect(createCheckpoint).not.toHaveBeenCalled()` with a real checkpoint of the half-restored
  *     tree, i.e. the flag is raised and nobody reads it.
  *
  * Both files were restored byte-for-byte (`diff` clean). ⚠️ Only that ONE test discriminates, and that
@@ -127,10 +127,8 @@ const writeFile = vi.fn(async (relativePath: string, content: string) => {
 });
 
 /** The persistence leaves. Everything between them and `saveFile` is the real code. */
-const createLocalSnapshot = vi.fn(async (_db: unknown, _input: any) => ({ id: 'snp_1', seq: 1 }) as any);
-const amendLocalSnapshot = vi.fn(async (_db: unknown, _input: any) => true);
-const listLocalSnapshots = vi.fn(async () => [] as any[]);
-const getCurrentLocalSnapshotId = vi.fn(async () => undefined as string | undefined);
+const createCheckpoint = vi.fn(async (_input: any) => ({ id: 'snp_1', seq: 1 }) as any);
+const amendCheckpoint = vi.fn(async (_input: any) => true);
 
 /** Counts the SCHEDULING calls; the real module still runs behind it (see the header). */
 const scheduleSpy = vi.fn((_reason: string) => {});
@@ -166,11 +164,22 @@ vi.mock('~/lib/persistence/useChatHistory', () => ({
   description: { get: () => undefined, set: () => {}, subscribe: () => () => {} },
 }));
 
-vi.mock('~/lib/persistence/local-snapshots', () => ({
-  createLocalSnapshot: (...args: unknown[]) => createLocalSnapshot(...(args as [unknown, any])),
-  amendLocalSnapshot: (...args: unknown[]) => amendLocalSnapshot(...(args as [unknown, any])),
-  listLocalSnapshots: (...args: unknown[]) => listLocalSnapshots(...(args as [])),
-  getCurrentLocalSnapshotId: (...args: unknown[]) => getCurrentLocalSnapshotId(...(args as [])),
+/* The history needs the project's folder. */
+vi.mock('~/lib/local-project', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('~/lib/local-project')>()),
+  isProjectOnDisk: () => true,
+}));
+
+/* The photo is the project as the store has it, with its files, so a test can look into it and restore it. */
+vi.mock('~/lib/persistence/checkpoints', () => ({
+  photographProject: async () => ({
+    kind: 'ok',
+    files: await workbenchStore.serializeFiles({ strict: true }),
+    attempts: 1,
+  }),
+  createCheckpoint: (input: any) => createCheckpoint(input),
+  amendCheckpoint: (input: any) => amendCheckpoint(input),
+  readCurrentCheckpoint: async () => undefined,
 }));
 
 vi.mock('~/lib/persistence/refresh-saved-copies', async (importOriginal) => {
@@ -250,10 +259,8 @@ beforeEach(async () => {
   vi.useFakeTimers();
   vi.clearAllMocks();
 
-  createLocalSnapshot.mockResolvedValue({ id: 'snp_1', seq: 1 });
-  amendLocalSnapshot.mockResolvedValue(true);
-  listLocalSnapshots.mockResolvedValue([]);
-  getCurrentLocalSnapshotId.mockResolvedValue(undefined);
+  createCheckpoint.mockResolvedValue({ id: 'snp_1', seq: 1 });
+  amendCheckpoint.mockResolvedValue(true);
   disk.clear();
   writeGate = undefined;
   rejectWrites.clear();
@@ -357,7 +364,7 @@ describe('saveAllFiles rides the same trigger', () => {
     await workbenchStore.saveAllFiles();
     await settle();
 
-    expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
+    expect(createCheckpoint).toHaveBeenCalledTimes(1);
   });
 
   /*
@@ -370,13 +377,13 @@ describe('saveAllFiles rides the same trigger', () => {
     await workbenchStore.saveFile(HOME);
     await settle();
 
-    expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
+    expect(createCheckpoint).toHaveBeenCalledTimes(1);
 
     edit(STYLES, 'b');
     await workbenchStore.saveFile(STYLES);
     await settle();
 
-    expect(createLocalSnapshot).toHaveBeenCalledTimes(2);
+    expect(createCheckpoint).toHaveBeenCalledTimes(2);
   });
 
   /*
@@ -390,7 +397,7 @@ describe('saveAllFiles rides the same trigger', () => {
     await workbenchStore.saveFile(HOME);
     await settle();
 
-    const written = createLocalSnapshot.mock.calls[0][1].files as Record<string, { content: string }>;
+    const written = createCheckpoint.mock.calls[0][0].photo as Record<string, { content: string }>;
 
     expect(Object.keys(written).sort()).toEqual([HOME, STYLES, SCRIPT].sort());
     expect(written[HOME].content).toBe('<h1>edited by hand</h1>');
@@ -447,14 +454,14 @@ describe('file-tree mutations schedule a top-up', () => {
     await workbenchStore.saveFile(HOME);
     await settle();
 
-    const baseline = createLocalSnapshot.mock.calls[0][1].files as SerializedFileMap;
+    const baseline = createCheckpoint.mock.calls[0][0].photo as SerializedFileMap;
     expect(Object.keys(baseline)).toContain(STYLES);
 
     await workbenchStore.deleteFile(STYLES);
     await settle();
 
     /* THE CHECKPOINT THAT WOULD BE RESTORED — the second call's map, written after the delete. */
-    const checkpoint = createLocalSnapshot.mock.calls[1][1].files as SerializedFileMap;
+    const checkpoint = createCheckpoint.mock.calls[1][0].photo as SerializedFileMap;
     expect(Object.keys(checkpoint)).not.toContain(STYLES);
     expect(Object.keys(checkpoint)).toEqual(expect.arrayContaining([HOME, SCRIPT]));
 
@@ -523,7 +530,7 @@ describe('a restore is never captured as a user checkpoint', () => {
     await settle();
 
     expect(scheduleSpy).not.toHaveBeenCalled();
-    expect(createLocalSnapshot).not.toHaveBeenCalled();
+    expect(createCheckpoint).not.toHaveBeenCalled();
   });
 
   /*
@@ -560,8 +567,8 @@ describe('a restore is never captured as a user checkpoint', () => {
     // The debounce comes due while the restore is parked mid-write.
     await settle();
 
-    expect(createLocalSnapshot).not.toHaveBeenCalled();
-    expect(amendLocalSnapshot).not.toHaveBeenCalled();
+    expect(createCheckpoint).not.toHaveBeenCalled();
+    expect(amendCheckpoint).not.toHaveBeenCalled();
 
     held.resolve();
     await restoring;
@@ -579,14 +586,14 @@ describe('a restore is never captured as a user checkpoint', () => {
     await workbenchStore.restoreFiles(await incomingMap(), { protect: protectNothing });
     await settle();
 
-    expect(createLocalSnapshot).not.toHaveBeenCalled();
+    expect(createCheckpoint).not.toHaveBeenCalled();
 
     edit(HOME, '<h1>edited right after the restore</h1>');
     await workbenchStore.saveFile(HOME);
     await settle();
 
     expect(scheduleSpy).toHaveBeenCalledTimes(1);
-    expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
+    expect(createCheckpoint).toHaveBeenCalledTimes(1);
   });
 
   /*
@@ -616,7 +623,7 @@ describe('a restore is never captured as a user checkpoint', () => {
     await workbenchStore.saveFile(HOME);
     await settle();
 
-    expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
+    expect(createCheckpoint).toHaveBeenCalledTimes(1);
   });
 
   /*
@@ -642,7 +649,7 @@ describe('a restore is never captured as a user checkpoint', () => {
     await workbenchStore.saveFile(HOME);
     await settle();
 
-    expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
+    expect(createCheckpoint).toHaveBeenCalledTimes(1);
   });
 });
 

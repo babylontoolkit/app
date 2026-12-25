@@ -110,7 +110,7 @@ export async function saveToNewRepo(input: SaveInput): Promise<SaveResult> {
  * 4xx from the provider, and treating a permission error as "try another name" would burn ten
  * round-trips before reporting the wrong cause.
  */
-async function createRepoWithFreeName(provider: GitProvider, base: string, projectName: string) {
+export async function createRepoWithFreeName(provider: GitProvider, base: string, projectName: string) {
   for (let attempt = 0; attempt < MAX_NAME_ATTEMPTS; attempt++) {
     const name = candidateRepoName(base, attempt);
 

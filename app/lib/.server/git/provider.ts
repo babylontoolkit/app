@@ -35,7 +35,7 @@
  *    swallowed error is a lost save.
  */
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
-import type { Divergence } from './sync-logic';
+import type { Divergence, TreeBlob } from './sync-logic';
 
 export type GitProviderId = 'github' | 'gitlab';
 
@@ -279,8 +279,39 @@ export interface FetchTreeResult {
  * provider holding request-scoped state would make a retry mean something different from the first
  * attempt.
  */
+/** One file of a staged push: a path, and the Git blob that already holds its bytes. */
+export interface StoredFile {
+  path: string;
+  sha: string;
+}
+
+/**
+ * A push in steps, for a provider that can store file contents before the commit that uses them.
+ *
+ * It keeps every request small: the project never travels as one body, which a large game cannot (a
+ * JavaScript string ends at about 512 MB). Nothing is visible in the repository until `commitStoredFiles`.
+ */
+export interface StagedPush {
+  /** The blobs a commit already holds, so unchanged files are not sent again. Empty when it cannot be listed. */
+  listStoredFiles(ref: RepoRef, commitSha: string): Promise<StoredFile[]>;
+
+  /** Store files. Answers with the sha of a single file; several text files are stored in one call, without shas. */
+  storeFiles(ref: RepoRef, files: TreeBlob[]): Promise<{ sha?: string }>;
+
+  /** Commit exactly these files on top of `parent` and move the branch there, fast-forward only. */
+  commitStoredFiles(input: {
+    ref: RepoRef;
+    files: StoredFile[];
+    parent: string | null;
+    summary?: string;
+  }): Promise<{ commitSha: string }>;
+}
+
 export interface GitProvider {
   readonly id: GitProviderId;
+
+  /** Absent when the provider takes a push only as one request (GitLab's commit API). */
+  readonly stagedPush?: StagedPush;
 
   /** The authenticated user's account name — the owner a new repo is created under. */
   getCurrentUser(): Promise<{ login: string }>;

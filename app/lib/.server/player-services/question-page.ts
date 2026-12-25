@@ -5,7 +5,7 @@
  * and the refusal shown when a sign-in cannot continue. Each is a complete HTML document with its styles inline,
  * so it needs nothing else from this server.
  *
- * 🔴 The pages carry no script and set no cookie, and their headers forbid framing, so a game can neither press
+ * 🔴 These pages carry no script and set no cookie, and their headers forbid framing, so a game can neither press
  * the button for the player nor draw over it. Every value that came from a developer, from Discord or from the
  * address is HTML-escaped before it is written.
  */
@@ -115,6 +115,7 @@ const PAGE_STYLES = `
   h1 { margin: 0 0 12px; font-size: 22px; line-height: 1.25; font-weight: 650; color: #ffffff; overflow-wrap: anywhere; }
   p { margin: 0 0 16px; color: #b9bcc4; overflow-wrap: anywhere; }
   strong { color: #e6e7ea; font-weight: 600; }
+  a { color: #8ab4ff; }
   .player {
     display: flex;
     align-items: center;
@@ -153,18 +154,19 @@ const PAGE_STYLES = `
  * @param text - Any text: a game's name, a player's name, an address.
  * @returns The text with `&`, `<`, `>`, `"` and `'` written as entities.
  */
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (character) => HTML_ESCAPES[character]);
 }
 
 /**
- * Wraps a page's content in the document both pages share.
+ * Wraps a page's content in the document every sign-in page shares.
  *
  * @param title - The page's title, not yet escaped.
  * @param bodyHtml - The content of the card, already escaped where it carries a value.
+ * @param headHtml - More elements for the head, already escaped.
  * @returns The complete HTML document.
  */
-function renderDocument(title: string, bodyHtml: string): string {
+export function renderDocument(title: string, bodyHtml: string, headHtml: string = ''): string {
   return [
     '<!doctype html>',
     '<html lang="en">',
@@ -172,6 +174,7 @@ function renderDocument(title: string, bodyHtml: string): string {
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     '<meta name="robots" content="noindex">',
+    headHtml,
     `<title>${escapeHtml(title)}</title>`,
     `<style>${PAGE_STYLES}</style>`,
     '</head>',
@@ -244,8 +247,15 @@ export function renderRefusalPage(kind: RefusalKind): string {
  *
  * @param html - The complete HTML document.
  * @param status - The HTTP status.
- * @returns The response: never cached, never framed, no script allowed, no referrer sent on, no cookie set.
+ * @param scriptNonce - The nonce of the page's own script, for the one page that has one. Left out, no script runs.
+ * @returns The response: never cached, never framed, no other script allowed, no referrer sent on, no cookie set.
  */
-export function pageAnswer(html: string, status: number): Response {
-  return new Response(html, { status, headers: { ...PAGE_HEADERS } });
+export function pageAnswer(html: string, status: number, scriptNonce?: string): Response {
+  const headers = { ...PAGE_HEADERS };
+
+  if (scriptNonce) {
+    headers['content-security-policy'] += `; script-src 'nonce-${scriptNonce}'`;
+  }
+
+  return new Response(html, { status, headers });
 }

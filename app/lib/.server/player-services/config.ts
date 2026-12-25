@@ -1,9 +1,14 @@
 /**
- * The settings CODEWRX Player Services run with (codewrx-player-services D12).
+ * The settings CODEWRX Player Services run with (one-platform-database D1, D5).
  *
- * Player Services keep sign-in and simple scores in a store of their own: a second, CODEWRX-owned Supabase
- * project, never the platform database and never a developer's Game Backend. This module is the only place
- * that reads the `PLAYER_SERVICES_*` settings. A missing one is the "not configured" state, never an error.
+ * Player Services keep sign-in and simple scores in Platform Services, the one CODEWRX-owned Supabase project that
+ * also holds the developers' accounts, in two schemas of their own. "The store" means those two schemas. It is never a
+ * developer's Game Backend. The address and the key are the platform's own `SUPABASE_URL` and
+ * `SUPABASE_SERVICE_ROLE_KEY`, read here one by one and not through `getSupabaseConfig`: without `SUPABASE_ANON_KEY`
+ * the app stays in local single-user mode while Player Services work.
+ *
+ * This module is the only place that reads the `PLAYER_SERVICES_*` settings. A missing setting is the "not configured"
+ * state, never an error.
  */
 import { env } from '~/lib/.server/env';
 
@@ -12,10 +17,10 @@ const DEFAULT_DISCORD_URL = 'https://discord.com';
 
 /** The settings CODEWRX Player Services run with. Every value but the URLs is a secret: never logged or answered. */
 export interface PlayerServicesConfig {
-  /** The store's address, without a trailing slash. */
+  /** The address of the Platform Services project, without a trailing slash. */
   storeUrl: string;
 
-  /** The store's secret key. */
+  /** Its service-role key. */
   storeSecretKey: string;
 
   /** The CODEWRX Discord application's client id. */
@@ -43,8 +48,8 @@ function withoutTrailingSlash(address: string): string {
  * @returns The settings, or `null` when any of the four required values is missing.
  */
 export function readPlayerServicesConfig(context: unknown): PlayerServicesConfig | null {
-  const storeUrl = env(context, 'PLAYER_SERVICES_SUPABASE_URL');
-  const storeSecretKey = env(context, 'PLAYER_SERVICES_SUPABASE_SECRET_KEY');
+  const storeUrl = env(context, 'SUPABASE_URL');
+  const storeSecretKey = env(context, 'SUPABASE_SERVICE_ROLE_KEY');
   const discordClientId = env(context, 'PLAYER_SERVICES_DISCORD_CLIENT_ID');
   const discordClientSecret = env(context, 'PLAYER_SERVICES_DISCORD_CLIENT_SECRET');
 

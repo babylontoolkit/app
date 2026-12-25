@@ -5,6 +5,7 @@
  * link from a game to a project. So a project opened on another computer has none, and its owner can point it
  * at one of their games instead.
  */
+import { GIT_SYNC_ENABLED } from '~/lib/git/git-sync';
 import { repoUrl } from '~/lib/git/provider-urls';
 import { findLocalProjectFolder, saveProjectFacts } from '~/lib/local-project';
 import { readProjectData } from '~/lib/local-project/project-data';
@@ -69,7 +70,7 @@ export async function loadProjectGame(projectId: string): Promise<ProjectGame> {
     link: folder ? resolveGameLink(facts?.publishedShareId, games) : { kind: 'folder-closed' },
     games: games.filter((game) => !game.removedAt),
     maxBuildMb,
-    linkedRepositoryUrl: gitLink && repoUrl(gitLink.provider, gitLink.repository),
+    linkedRepositoryUrl: GIT_SYNC_ENABLED && gitLink ? repoUrl(gitLink.provider, gitLink.repository) : undefined,
   };
 }
 

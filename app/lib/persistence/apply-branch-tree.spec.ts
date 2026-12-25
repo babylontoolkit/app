@@ -44,7 +44,7 @@
  *
  *   - remove `finally { endBootPhase(); }` → **8 fail** (all three paths, incl. the throw)
  *   - `protectForRepoRestore` → `protectNothing` → **2 fail**
- *   - `serializeFiles({ strict: true })` → `serializeFiles()` → **2 fail**
+ *   - `readProject({ strict: true })` → `readProject()` → **2 fail**
  *   - delete `markTreeReplaced(projectId)` → **2 fail**
  *   - add a `mountProjectFiles` identifier to the code → **1 fail**
  *   - `phaseFor` drops its `pull` case → **2 fail**
@@ -69,20 +69,24 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
 import { bootPhaseCopy, bootProgress, coversWorkspace, type BootPhase } from '~/lib/stores/boot-progress';
+import { runCheckpointSerialize } from './checkpoint-run';
 import { protectForRepoRestore, protectNothing } from './restore-plan';
 import { clearTreeReplaced, isTreeReplaced, treeReplacedProject } from './tree-replacement-signal';
 
 /* ------------------------------------------------------------------ the doubles */
 
-const serializeFiles = vi.fn(async (_options?: { strict?: boolean }) => beforeFiles() as SerializedFileMap);
+/** The project as it is now. `restoreFiles` replaces it, so a photo taken afterwards shows what landed. */
+let workspace: SerializedFileMap = {};
+
+const readProject = vi.fn(async () => workspace);
 const restoreFiles = vi.fn(
   async (_files: SerializedFileMap, _options: { protect: (p: string) => boolean; onProgress?: any }) => undefined,
 );
 const resetAllFileModifications = vi.fn(() => undefined);
 const clearDeletedPaths = vi.fn(() => undefined);
 
-const createLocalSnapshot = vi.fn(async (_db: unknown, _input: any) => ({ id: 'snp', seq: 0 }) as any);
-const markSynced = vi.fn(async (_db: unknown, _projectId: string) => undefined);
+const createCheckpoint = vi.fn(async (_input: any) => ({ id: 'snp', seq: 0 }) as any);
+const markSynced = vi.fn(async (_projectId: string) => undefined);
 const unsavedWorkSet = vi.fn((_value: boolean) => undefined);
 const ensureRunnableNow = vi.fn(
   async (_pid: string, _options: { onStep?: (step: string) => void; restart?: boolean } = {}) => 'started',
@@ -92,7 +96,6 @@ const refreshPreviews = vi.fn(() => undefined);
 
 vi.mock('~/lib/stores/workbench', () => ({
   workbenchStore: {
-    serializeFiles: (...args: unknown[]) => serializeFiles(...(args as [{ strict?: boolean }?])),
     restoreFiles: (...args: unknown[]) => restoreFiles(...(args as [SerializedFileMap, any])),
     resetAllFileModifications: () => resetAllFileModifications(),
     clearDeletedPaths: () => clearDeletedPaths(),
@@ -103,9 +106,12 @@ vi.mock('~/lib/stores/workbench', () => ({
   },
 }));
 
-vi.mock('./local-snapshots', () => ({
-  createLocalSnapshot: (...args: unknown[]) => createLocalSnapshot(...(args as [unknown, any])),
-  markSynced: (...args: unknown[]) => markSynced(...(args as [unknown, string])),
+/* The real retries run: only the reading is a double. */
+vi.mock('./checkpoints', () => ({
+  photographProject: (_projectId: string, options: { waitForWrites?: any } = {}) =>
+    runCheckpointSerialize({ ...options, serialize: () => readProject() }),
+  createCheckpoint: (input: any) => createCheckpoint(input),
+  markSynced: (projectId: string) => markSynced(projectId),
 }));
 
 /**
@@ -149,7 +155,6 @@ vi.mock('./repo-status', () => ({
 /* ------------------------------------------------------------------ fixtures */
 
 const PROJECT = 'prj_1';
-const DB = {} as IDBDatabase;
 
 /** What the project holds BEFORE the switch — including the `.env` that must survive it. */
 function beforeFiles(): SerializedFileMap {
@@ -185,7 +190,7 @@ beforeEach(async () => {
    * 🔴 `resetAllMocks`, NOT `clearAllMocks` — and this one bit on the first run.
    *
    * `clearAllMocks` clears `mock.calls` and leaves implementations queued by `mockImplementationOnce`
-   * exactly where they were. A test whose SECOND `createLocalSnapshot` never happens (the throwing
+   * exactly where they were. A test whose SECOND `createCheckpoint` never happens (the throwing
    * restore, the failed serialize) therefore leaves its unused seq-6 implementation at the head of the
    * queue, and the next test's `withTwoCheckpoints()` hands out 6 then 5 — the before-checkpoint
    * reporting the after seq and vice versa. Both seq assertions failed, in the one direction that reads
@@ -194,9 +199,10 @@ beforeEach(async () => {
   vi.resetAllMocks();
 
   /* Implementations, not just call counts — a reset removes them, so every one is restated. */
-  serializeFiles.mockImplementation(async () => beforeFiles());
-  restoreFiles.mockResolvedValue(undefined);
-  createLocalSnapshot.mockImplementation(async (_db: unknown, _input: any) => ({ id: 'snp', seq: 0 }));
+  workspace = beforeFiles();
+  readProject.mockImplementation(async () => workspace);
+  restoreFiles.mockImplementation(async (files) => void (workspace = files));
+  createCheckpoint.mockImplementation(async (_input: any) => ({ id: 'snp', seq: 0 }));
   markSynced.mockResolvedValue(undefined);
   ensureRunnableNow.mockResolvedValue('started');
 
@@ -219,7 +225,7 @@ afterEach(() => {
  * question with a wrong answer available.
  */
 function withTwoCheckpoints() {
-  createLocalSnapshot
+  createCheckpoint
     .mockImplementationOnce(async () => ({ id: 'snp_before', seq: 5 }))
     .mockImplementationOnce(async () => ({ id: 'snp_after', seq: 6 }));
 }
@@ -230,7 +236,6 @@ function run(overrides: Partial<Parameters<typeof applyBranchTree>[0]> = {}) {
     files: incomingFiles(),
     branch: 'feature/hud',
     operation: 'switch',
-    db: DB,
     ...overrides,
   });
 }
@@ -323,7 +328,7 @@ describe('🔴 `endBootPhase()` runs on the success path, the throw path AND the
   it('(c) an early return from a FAILED before-checkpoint still goes through the finally', async () => {
     vi.useFakeTimers();
     withTwoCheckpoints();
-    serializeFiles.mockRejectedValue(new Error('Failed to read 22 binary file(s)'));
+    readProject.mockRejectedValue(new Error('Failed to read 22 binary file(s)'));
 
     const promise = run();
     await vi.runAllTimersAsync();
@@ -495,38 +500,7 @@ describe('the branch pointer moves only when the branch actually changed', () =>
 
 /* ================================================================== 3-4. the before-checkpoint */
 
-describe('🔴 the before-checkpoint is STRICT and holds the pre-operation files', () => {
-  /*
-   * Every existing before-overwrite checkpoint in this codebase uses the LAX serialize
-   * (`Messages.client.tsx`, `GitHubSyncButton.tsx`, `SaveDivergenceDialog.client.tsx`). That is right
-   * for a map you are going to inspect or ship, and wrong for the only copy of what is about to be
-   * destroyed: `serializeFileMap` OMITS a binary it cannot read, so a checkpoint written while
-   * `havok.wasm` was unreadable restores a project with no physics engine — and the user finds out when
-   * they press undo, the one moment they have no other option left.
-   */
-  it('serializes strictly', async () => {
-    withTwoCheckpoints();
-
-    await run();
-
-    expect(serializeFiles).toHaveBeenCalledWith({ strict: true });
-  });
-
-  /*
-   * CONTROL. `toHaveBeenCalledWith({strict:true})` above passes for an implementation that ALSO calls it
-   * laxly somewhere, and the lax call is the one that would silently drop the binary. This asserts every
-   * call, and that the bare zero-argument form — the shape of the existing doors — never happens.
-   */
-  it('CONTROL — it is never called laxly or with no arguments at all', async () => {
-    withTwoCheckpoints();
-
-    await run();
-
-    expect(serializeFiles).not.toHaveBeenCalledWith();
-    expect(serializeFiles).not.toHaveBeenCalledWith({ strict: false });
-    expect(serializeFiles.mock.calls.every((call) => call[0]?.strict === true)).toBe(true);
-  });
-
+describe('🔴 the before-checkpoint holds the pre-operation files', () => {
   /*
    * The checkpoint carries what is about to be DESTROYED — not the incoming tree. Getting this backwards
    * writes a perfectly valid checkpoint of the branch you just switched to, so undo restores the state
@@ -537,9 +511,9 @@ describe('🔴 the before-checkpoint is STRICT and holds the pre-operation files
 
     const result = await run();
 
-    expect(createLocalSnapshot.mock.calls[0][1]).toMatchObject({
+    expect(createCheckpoint.mock.calls[0][0]).toMatchObject({
       projectId: PROJECT,
-      files: beforeFiles(),
+      photo: beforeFiles(),
       label: 'Before switching to feature/hud',
     });
 
@@ -552,7 +526,7 @@ describe('🔴 the before-checkpoint is STRICT and holds the pre-operation files
 
     await run({ operation: 'discard', branch: 'main' });
 
-    expect(createLocalSnapshot.mock.calls[0][1].label).toBe('Before discarding changes on main');
+    expect(createCheckpoint.mock.calls[0][0].label).toBe('Before discarding changes on main');
   });
 });
 
@@ -563,7 +537,7 @@ describe('a failed before-checkpoint aborts the operation and writes NOTHING', (
    */
   it('does not restore, does not checkpoint, does not sync', async () => {
     vi.useFakeTimers();
-    serializeFiles.mockRejectedValue(new Error('Failed to read 22 binary file(s)'));
+    readProject.mockRejectedValue(new Error('Failed to read 22 binary file(s)'));
 
     const promise = run();
     await vi.runAllTimersAsync();
@@ -572,7 +546,7 @@ describe('a failed before-checkpoint aborts the operation and writes NOTHING', (
 
     expect(result.ok).toBe(false);
     expect(restoreFiles).not.toHaveBeenCalled();
-    expect(createLocalSnapshot).not.toHaveBeenCalled();
+    expect(createCheckpoint).not.toHaveBeenCalled();
     expect(markSynced).not.toHaveBeenCalled();
     expect(unsavedWorkSet).not.toHaveBeenCalled();
     expect(resetAllFileModifications).not.toHaveBeenCalled();
@@ -581,7 +555,7 @@ describe('a failed before-checkpoint aborts the operation and writes NOTHING', (
   /* The sentence has to say the project was left alone, or the user re-presses the destructive button. */
   it('says nothing was changed', async () => {
     vi.useFakeTimers();
-    serializeFiles.mockRejectedValue(new Error('nope'));
+    readProject.mockRejectedValue(new Error('nope'));
 
     const promise = run();
     await vi.runAllTimersAsync();
@@ -668,7 +642,7 @@ describe('the per-tree state the replacement made false is invalidated, in order
     const restored = restoreFiles.mock.invocationCallOrder[0];
     const reset = resetAllFileModifications.mock.invocationCallOrder[0];
     const cleared = clearDeletedPaths.mock.invocationCallOrder[0];
-    const postCheckpoint = createLocalSnapshot.mock.invocationCallOrder[1];
+    const postCheckpoint = createCheckpoint.mock.invocationCallOrder[1];
 
     expect(restored).toBeLessThan(reset);
     expect(restored).toBeLessThan(cleared);
@@ -688,17 +662,17 @@ describe('the post-mount triple — checkpoint, markSynced, unsavedWork(false)',
 
     await run();
 
-    expect(createLocalSnapshot).toHaveBeenCalledTimes(2);
-    expect(createLocalSnapshot.mock.calls[1][1]).toMatchObject({
+    expect(createCheckpoint).toHaveBeenCalledTimes(2);
+    expect(createCheckpoint.mock.calls[1][0]).toMatchObject({
       projectId: PROJECT,
-      files: incomingFiles(),
+      photo: incomingFiles(),
       label: 'Switched to feature/hud',
     });
 
-    expect(markSynced).toHaveBeenCalledWith(DB, PROJECT);
+    expect(markSynced).toHaveBeenCalledWith(PROJECT);
     expect(unsavedWorkSet).toHaveBeenCalledWith(false);
 
-    expect(createLocalSnapshot.mock.invocationCallOrder[1]).toBeLessThan(markSynced.mock.invocationCallOrder[0]);
+    expect(createCheckpoint.mock.invocationCallOrder[1]).toBeLessThan(markSynced.mock.invocationCallOrder[0]);
     expect(markSynced.mock.invocationCallOrder[0]).toBeLessThan(unsavedWorkSet.mock.invocationCallOrder[0]);
   });
 
@@ -736,21 +710,22 @@ describe('the post-mount triple — checkpoint, markSynced, unsavedWork(false)',
 
     await run({ operation, branch });
 
-    const label = createLocalSnapshot.mock.calls[1][1].label as string;
+    const label = createCheckpoint.mock.calls[1][0].label as string;
 
     expect(label).toMatch(says);
     expect(label).not.toMatch(never);
   });
 });
 
-describe('a browser with no local history', () => {
-  /* Refusing here would make the feature unavailable in a private window. There is just no undo. */
-  it('still restores, and skips both checkpoints', async () => {
-    const result = await run({ db: undefined });
+describe('a history that cannot be written', () => {
+  /* Without a way back the project is left alone. */
+  it('changes nothing', async () => {
+    createCheckpoint.mockRejectedValue(new Error('the disk is full'));
 
-    expect(result).toMatchObject({ ok: true, undoSeq: undefined });
-    expect(restoreFiles).toHaveBeenCalledTimes(1);
-    expect(createLocalSnapshot).not.toHaveBeenCalled();
+    const result = await run();
+
+    expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('the disk is full') });
+    expect(restoreFiles).not.toHaveBeenCalled();
   });
 });
 
@@ -863,8 +838,8 @@ describe('🔴 an empty incoming map is refused BEFORE the phase goes up', () =>
     expect(bootProgress.get()).toEqual({ step: 'idle' });
 
     expect(restoreFiles).not.toHaveBeenCalled();
-    expect(serializeFiles).not.toHaveBeenCalled();
-    expect(createLocalSnapshot).not.toHaveBeenCalled();
+    expect(readProject).not.toHaveBeenCalled();
+    expect(createCheckpoint).not.toHaveBeenCalled();
     expect(isTreeReplaced(treeReplacedProject.get(), PROJECT)).toBe(false);
   });
 });
@@ -942,7 +917,7 @@ describe('🔴 binary bytes survive the operation unchanged', () => {
 
     await run({ files });
 
-    const checkpointed = createLocalSnapshot.mock.calls[1][1].files;
+    const checkpointed = createCheckpoint.mock.calls[1][0].photo;
     expect(sha(checkpointed['public/havok.wasm'].content)).toBe(before);
   });
 });

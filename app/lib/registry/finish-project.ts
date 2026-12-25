@@ -9,6 +9,7 @@
  * as deleted.
  */
 import { toast } from 'react-toastify';
+import { GIT_SYNC_ENABLED } from '~/lib/git/git-sync';
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
 import { markProjectComplete } from '~/lib/local-project';
 import type { ProjectFolder } from '~/lib/local-project/fsa-store';
@@ -31,7 +32,7 @@ import { platformOfEntry, platformOrDefault } from './platforms';
 
 const logger = createScopedLogger('FinishProject');
 
-/** This browser's newest copy of the project, as `readCurrentLocalSnapshot` returns it. */
+/** An older copy of the project in this browser, as `readProjectCopy` returns it. */
 interface BrowserCopy {
   files: SerializedFileMap;
   createdAt: string;
@@ -143,7 +144,7 @@ async function importAgain(
   await updateProjectData(folder, { platform });
   await write(projectFilesFromMap(cloned.files));
 
-  if (facts.gitLink || !cloned.repo || !cloned.branch || !cloned.provider) {
+  if (!GIT_SYNC_ENABLED || facts.gitLink || !cloned.repo || !cloned.branch || !cloned.provider) {
     return;
   }
 

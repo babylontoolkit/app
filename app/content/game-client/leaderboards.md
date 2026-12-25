@@ -32,6 +32,9 @@ Posting to a simple board needs a sign-in through CODEWRX, which every browser s
 signed in inside a [Discord Activity](/docs/game-client/sign-in#signinclientwithdiscordactivitycode) can read simple boards and
 posts to custom boards only.
 
+A simple board is a **top 10**: CODEWRX stores its ten best scores and nothing else, and no setting changes that. A
+custom board, in your own Game Backend, has no such limit.
+
 ## Default leaderboards in the settings file
 
 A game lists its simple boards in `src/config/game-backend.json`, and the App Builder makes them on CODEWRX Player
@@ -52,7 +55,7 @@ Backend, no Supabase, no panel:
 | `name` | Required. The name players see, 1 to 100 characters. |
 | `sortOrder` | `"high"` (default): a bigger score ranks first. `"low"`: a smaller one does (times, strokes). |
 | `scoreFormat` | `"number"` (default) or `"time"` (milliseconds). |
-| `keep` | Which score stands for a player: `"best"` (default), `"latest"`, or `"total"` (the sum of every post). |
+| `keep` | Which score stands for a player: `"best"` (default) or `"latest"`. `"total"` is for custom boards only: a simple board stores its top 10, so it cannot add up a total. |
 | `minimumScore`, `maximumScore` | The lowest and highest score the board takes. Missing or `null`: no limit. |
 
 The rules of the list:
@@ -62,8 +65,8 @@ The rules of the list:
 - **The starters list `high-score`.** A game made from a starter ships `[{ "boardId": "high-score", "name": "High score" }]`: set `"enabled": true` (the starters ship it `false`), post to `high-score` and it works, or replace it with your own boards.
 - **`high-scores` makes room.** Every new game also gets the automatic `high-scores`. When the list does not name it and it has
   no scores, it is archived, so five listed boards fit. List it to keep it.
-- **Nothing is deleted.** Taking a board out of the list leaves the board and its scores; archive it in
-  **Game Services ▸ Leaderboards** when it should go.
+- **Taking a board out of the list deletes nothing.** Archive it in **Game Services ▸ Leaderboards** when it should go;
+  archiving a simple board deletes its scores.
 - **Scores keep their meaning.** A board's rules (`sortOrder`, `scoreFormat`, `keep`, the limits) change only while
   it has no scores. Once it has some, a different rule in the list is reported in **Game Services ▸ Leaderboards** and the
   board keeps its rules; give the board a new ID instead. A new `name` always applies.
@@ -75,6 +78,28 @@ board archived there is taken out, so the file and the boards agree.
 
 The boards live on the App Builder that opened the project: a local App Builder keeps its own. Open the project on
 codewrx.ai, or publish it from there, and the same list makes the same boards there.
+
+## Import custom boards from a file
+
+A game with many custom boards does not need them typed in one by one. In **Game Services ▸ Leaderboards**, under your
+Game Backend's boards, press **Import boards** and choose a JSON file:
+
+```json
+[
+  { "boardId": "fastest-lap", "name": "Fastest lap", "sortOrder": "low", "scoreFormat": "time" },
+  { "boardId": "race-wins", "name": "Race wins", "keep": "total" },
+  { "boardId": "ranked-race", "name": "Ranked race", "reset": "monthly", "kind": "competitive" }
+]
+```
+
+`boardId` and `name` are required. The other settings are `sortOrder`, `scoreFormat`, `keep`, `minimumScore`,
+`maximumScore`, `reset` and `kind`, with the values under [A board](#a-board); a missing one has the default of the
+**New board** form (`high`, `number`, `best`, no limits, `never`, `casual`).
+
+- **You see it first.** The panel lists the new boards and any it cannot make, with the reason. Nothing is made until you press **Create**.
+- **Boards you already have are left as they are**, with their scores, so you can add boards to the file and import it again.
+- **A field it does not know is refused**, so a misspelled setting never makes a board with the wrong rules.
+- **At most 200 boards** a file.
 
 ## Casual and Competitive boards
 
@@ -146,7 +171,7 @@ whether the score replaces the player's last one, beats it, or adds to it.
 
 | Answer | When |
 |---|---|
-| `ok` `{ rank, queued: false }` | The score was posted. `rank` is the player's rank now (`null` while the developer has hidden the player). |
+| `ok` `{ rank, queued: false }` | The score was posted. `rank` is the player's rank now (`null` when the score did not make a simple board's top 10, or while the developer has hidden the player). |
 | `ok` `{ rank: null, queued: true }` | The score could not be sent (offline, no answer in time). It is kept on this device and sent later. |
 | `refused` `competitiveBoard` | The board is Competitive: only the game server posts to it. |
 | `refused` `scoreOutOfRange` | The score is outside the board's `minimumScore` – `maximumScore`. |
@@ -179,7 +204,7 @@ Sends the signed-in player's kept scores, oldest first, and answers how many wer
 
 ## `leaderboards(client).top(boardId, options?)`
 
-Reads a board's best scores, best first. `options.limit` is how many (1 to 100, default 10); `options.season` reads an
+Reads a board's best scores, best first. `options.limit` is how many (1 to 100, default 10; a simple board has 10 at most); `options.season` reads an
 earlier season by number. No sign-in needed.
 
 ## `leaderboards(client).aroundMe(boardId, options?)`

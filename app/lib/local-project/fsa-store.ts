@@ -330,8 +330,8 @@ export class ProjectFolder {
   }
 
   /**
-   * The project's `.btk/` as a folder of its own — the ONLY door into it, for `project-data.ts` and
-   * `project-chats.ts`. Every other method here refuses a path that reaches it.
+   * The project's `.btk/` as a folder of its own — the ONLY door into it, for `project-data.ts`,
+   * `project-chats.ts` and `undo-history.ts`. Every other method here refuses a path that reaches it.
    *
    * `create: true` makes it when missing, with the `.gitignore` that keeps it out of Git before anything
    * else is in it. `create: false` writes nothing and answers `undefined` when it is not there.

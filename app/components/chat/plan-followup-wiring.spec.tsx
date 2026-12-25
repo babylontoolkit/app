@@ -30,12 +30,7 @@ vi.mock('./Markdown', () => ({ Markdown: ({ children }: { children: string }) =>
 /* Top-level `await createHighlighter()` — a syntax highlighter has nothing to do with a button. */
 vi.mock('./ToolInvocations', () => ({ ToolInvocations: () => null }));
 vi.mock('~/lib/persistence/db', () => ({ forkChat: vi.fn() }));
-vi.mock('~/lib/persistence/local-snapshots', () => ({
-  createLocalSnapshot: vi.fn(),
-  listLocalSnapshots: vi.fn(),
-  readLocalSnapshot: vi.fn(),
-  setCurrentLocalSnapshot: vi.fn(),
-}));
+vi.mock('~/lib/persistence/checkpoints', () => ({ listCheckpoints: vi.fn(), restoreCheckpoint: vi.fn() }));
 
 vi.mock('~/lib/persistence/useChatHistory', async () => {
   const { atom } = await import('nanostores');

@@ -62,6 +62,7 @@ import type { StoreResult } from '~/lib/.server/player-services/store-client';
 import type { PlayerServicesStatus } from '~/lib/game-backend/project-settings';
 import {
   automaticBoardArchivedMessage,
+  TOTAL_NEEDS_BACKEND_TEXT,
   boardIdOfStep,
   checkSimpleBoards,
   outcomeOfStep,
@@ -450,6 +451,11 @@ async function listBoards(storeGame: StoreGame): Promise<LeaderboardsList> {
  */
 async function saveBoard(storeGame: StoreGame, body: PlayerServicesActionBody): Promise<BoardView> {
   const form = requireBoardForm(body.board);
+
+  if (form.keep === 'total') {
+    throw new BackendRefusal(400, 'board_invalid', TOTAL_NEEDS_BACKEND_TEXT);
+  }
+
   const isNew = body.create === true;
   const existingBoards = await readBoardViews(storeGame);
   const exists = existingBoards.some((existingBoard) => existingBoard.boardId === form.boardId);
@@ -468,7 +474,7 @@ async function saveBoard(storeGame: StoreGame, body: PlayerServicesActionBody): 
 }
 
 /**
- * Shows, hides or archives a simple board.
+ * Shows, hides or archives a simple board. Archiving deletes the board's scores (the store does it).
  * @param storeGame - The game in the store.
  * @param body - The POST body: `boardId` and `visibility`.
  * @returns The board as saved.

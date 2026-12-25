@@ -2,8 +2,7 @@
  * A folder on disk → the `SerializedFileMap` every restore door already speaks (SPEC §4.5.4d). Pure.
  *
  * Keys are SANDBOX-ABSOLUTE (`/home/project/src/main.ts`), the same spelling `serializeFiles` produces,
- * so a disk mount can be handed to `restoreFiles` AND written as a local checkpoint without a second
- * key convention appearing (`toSandboxStoreKey`'s lesson: two spellings of one path is two files).
+ * so a disk mount can be handed to `restoreFiles` without a second key convention appearing (`toSandboxStoreKey`'s lesson: two spellings of one path is two files).
  */
 import { bytesToBase64, fileEntryFromBuffer, type SerializedFileMap } from '~/lib/binary/binary-files';
 import type { DiskTree } from './fsa-store';

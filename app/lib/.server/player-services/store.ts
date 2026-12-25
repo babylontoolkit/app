@@ -1,41 +1,22 @@
 /**
- * What CODEWRX Player Services ask of their store (codewrx-player-services D12, D13, D15, D17).
+ * What CODEWRX Player Services ask of their store (codewrx-player-services D13, D15, D17; one-platform-database D2).
  *
- * The store is a CODEWRX-owned Supabase project running the Game Backend kit's SQL plus one overlay file
+ * The store is the two `codewrx` schemas of Platform Services: the Game Backend kit's SQL plus one overlay file
  * (`game-backend-kit/player-services/100_player_services.sql`). This module is the only one that names an
  * overlay or kit function of the store: each export is one call to the function of the same purpose, with the
- * argument names of its SQL parameters. Only `recordPlayer` and `deletePlayerEverywhere` take more than one step,
- * because a store account is made and removed through the Auth admin API.
+ * argument names of its SQL parameters.
  *
  * Every argument of a call is always sent: the kit's functions have no defaults, so a value the caller did not
  * give goes as `null`.
  */
 import type { PlayerServicesConfig } from './config';
-import {
-  callStore,
-  createStoreAccount,
-  deleteStoreAccount,
-  type StoreAccountResult,
-  type StoreResult,
-} from './store-client';
+import { callStore, type StoreResult } from './store-client';
 
 /** The schema every overlay function and every kit service function lives in. */
 const OVERLAY_SCHEMA = 'codewrx_private';
 
 /** The schema of the kit's player functions that need no signed-in player (`list_boards`, `top_scores`). */
 const PLAYER_SCHEMA = 'codewrx';
-
-/** The domain of a store account's placeholder address. `.invalid` can never receive mail. */
-const PLACEHOLDER_EMAIL_DOMAIN = 'players.codewrx.invalid';
-
-/** The code answered when a store account could not be made. */
-const UNREACHABLE_CODE = 'unreachable';
-
-/** How many times a first sign-in looks for the account another request is making at the same moment. */
-const ACCOUNT_LOOKUP_ATTEMPTS = 4;
-
-/** How long a first sign-in waits between two of those looks, in milliseconds. */
-const ACCOUNT_LOOKUP_INTERVAL_MS = 250;
 
 /** A player as the store holds them. */
 export interface StorePlayer {
@@ -203,27 +184,14 @@ export function ensureStoreGame(
 }
 
 /**
- * Keeps what Discord said about a player, making their store account on the first sign-in.
+ * Keeps what Discord said about a player. The first sign-in makes their row; a player never gets an account.
  * @param config - The Player Services settings.
  * @param player - The player as Discord named them.
- * @returns `null` data when the player is recorded; `unreachable` when the account could not be made. Two first
- * sign-ins of one player at the same moment both answer `ok` and share one account.
+ * @returns `null` data when the player is recorded. Two first sign-ins of one player at the same moment both answer
+ * `ok` and share one row.
  */
-export async function recordPlayer(config: PlayerServicesConfig, player: DiscordPlayer): Promise<StoreResult<null>> {
-  const knownAccount = await readAccountId(config, player.discordId);
-
-  if (!knownAccount.ok) {
-    return knownAccount;
-  }
-
-  const accountId = knownAccount.data ?? (await makePlayerAccount(config, player));
-
-  if (!accountId) {
-    return { ok: false, code: UNREACHABLE_CODE };
-  }
-
+export function recordPlayer(config: PlayerServicesConfig, player: DiscordPlayer): Promise<StoreResult<null>> {
   return callStore(config, OVERLAY_SCHEMA, 'platform_record_player', {
-    user_id: accountId,
     discord_id: player.discordId,
     username: player.username,
     display_name: player.displayName,
@@ -376,25 +344,15 @@ export function deleteStoreGame(config: PlayerServicesConfig, gameKey: string): 
 }
 
 /**
- * Removes everything about one player, then their store account.
+ * Removes everything the store holds about one player.
  * @param config - The Player Services settings.
  * @param discordId - The player's Discord id.
  * @returns True when all of it is gone (also when the store never knew the player).
  */
 export async function deletePlayerEverywhere(config: PlayerServicesConfig, discordId: string): Promise<boolean> {
-  const removed = await callStore<string | null>(config, OVERLAY_SCHEMA, 'platform_delete_player', {
-    discord_id: discordId,
-  });
+  const removed = await callStore<boolean>(config, OVERLAY_SCHEMA, 'platform_delete_player', { discord_id: discordId });
 
-  if (!removed.ok) {
-    return false;
-  }
-
-  if (removed.data === null) {
-    return true;
-  }
-
-  return deleteStoreAccount(config, removed.data);
+  return removed.ok;
 }
 
 /**
@@ -565,81 +523,5 @@ export function removeSimpleScore(
     game_id: input.gameKey,
     score_id: input.scoreId,
     reason: input.reason,
-  });
-}
-
-/**
- * Reads the store account of a player.
- * @param config - The Player Services settings.
- * @param discordId - The player's Discord id.
- * @returns The account's id, or `null` data when the player has none yet.
- */
-function readAccountId(config: PlayerServicesConfig, discordId: string): Promise<StoreResult<string | null>> {
-  return callStore<string | null>(config, OVERLAY_SCHEMA, 'user_id_for_discord', { discord_id: discordId });
-}
-
-/**
- * Makes the account of a player who signs in for the first time, or finds the one another request made at the
- * same moment.
- * @param config - The Player Services settings.
- * @param player - The player as Discord named them.
- * @returns The account's id, or `null` when it could not be made or found.
- */
-async function makePlayerAccount(config: PlayerServicesConfig, player: DiscordPlayer): Promise<string | null> {
-  const creation = await createPlayerAccount(config, player);
-
-  if (creation.status === 'created') {
-    return creation.accountId;
-  }
-
-  // The address is taken: another request is making the same account, so it is about to be readable.
-  return creation.status === 'email_taken' ? findAccountBeingMade(config, player.discordId) : null;
-}
-
-/**
- * Looks for the account another request is making, up to 4 times, 250 ms apart.
- * @param config - The Player Services settings.
- * @param discordId - The player's Discord id.
- * @returns The account's id once the store answers one, or `null` when it never did.
- */
-async function findAccountBeingMade(config: PlayerServicesConfig, discordId: string): Promise<string | null> {
-  for (let attempt = 0; attempt < ACCOUNT_LOOKUP_ATTEMPTS; attempt += 1) {
-    if (attempt > 0) {
-      await pause(ACCOUNT_LOOKUP_INTERVAL_MS);
-    }
-
-    const account = await readAccountId(config, discordId);
-
-    if (account.ok && account.data !== null) {
-      return account.data;
-    }
-  }
-
-  return null;
-}
-
-/**
- * Waits.
- * @param durationMs - How long, in milliseconds.
- * @returns A promise that resolves after that time.
- */
-function pause(durationMs: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, durationMs));
-}
-
-/**
- * Asks Auth for the store account of a player who signs in for the first time. The address is a placeholder: the
- * store holds identity only and never sends mail (spec D10).
- * @param config - The Player Services settings.
- * @param player - The player as Discord named them.
- * @returns How the creation ended: `created` with the id, `email_taken`, or `failed`.
- */
-function createPlayerAccount(config: PlayerServicesConfig, player: DiscordPlayer): Promise<StoreAccountResult> {
-  return createStoreAccount(config, `discord-${player.discordId}@${PLACEHOLDER_EMAIL_DOMAIN}`, {
-    provider: 'discord',
-    discord_id: player.discordId,
-    username: player.username,
-    display_name: player.displayName,
-    avatar_url: player.avatarUrl,
   });
 }

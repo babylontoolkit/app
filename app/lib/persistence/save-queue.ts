@@ -30,13 +30,14 @@
  */
 import { atom } from 'nanostores';
 import type { SaveOutcome } from './projects';
+import type { PushProgress } from './staged-push';
 import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('SaveQueue');
 
 export type SaveState =
   | { status: 'idle' }
-  | { status: 'saving' }
+  | { status: 'saving'; progress?: PushProgress }
   | { status: 'retrying'; attempt: number; nextAttemptAt: number; message: string }
   | { status: 'failed'; message: string; reconnect?: boolean };
 

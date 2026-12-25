@@ -20,7 +20,11 @@ const registry = vi.hoisted(() => ({
 }));
 
 const projects = vi.hoisted(() => ({ cloneRepoIntoProject: vi.fn(), linkProjectToRepo: vi.fn() }));
-const snapshots = vi.hoisted(() => ({ createLocalSnapshot: vi.fn(), markSynced: vi.fn() }));
+const snapshots = vi.hoisted(() => ({
+  photographProject: vi.fn(),
+  createCheckpoint: vi.fn(),
+  markSynced: vi.fn(),
+}));
 const workbench = vi.hoisted(() => ({ restoreFiles: vi.fn(), files: { get: vi.fn(() => ({})) } }));
 const settle = vi.hoisted(() => ({ settleAfterCreation: vi.fn() }));
 
@@ -30,6 +34,17 @@ const settle = vi.hoisted(() => ({ settleAfterCreation: vi.fn() }));
  * while leaving nobody anything to read. What is asserted is that the refusal REACHES the log.
  */
 const log = vi.hoisted(() => ({ error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), trace: vi.fn() }));
+
+const sync = vi.hoisted(() => ({ isOn: true }));
+
+/* Saving to a repository is off (`git-sync.ts`). Its rules stay tested, for the day it is switched back on. */
+vi.mock('~/lib/git/git-sync', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('~/lib/git/git-sync')>()),
+  get GIT_SYNC_ENABLED() {
+    return sync.isOn;
+  },
+}));
+
 vi.mock('~/utils/logger', async (importOriginal) => ({
   ...(await importOriginal<typeof import('~/utils/logger')>()),
   createScopedLogger: () => log,
@@ -55,8 +70,9 @@ vi.mock('~/lib/persistence/projects', () => ({
   cloneRepoIntoProject: projects.cloneRepoIntoProject,
   linkProjectToRepo: projects.linkProjectToRepo,
 }));
-vi.mock('~/lib/persistence/local-snapshots', () => ({
-  createLocalSnapshot: snapshots.createLocalSnapshot,
+vi.mock('~/lib/persistence/checkpoints', () => ({
+  photographProject: snapshots.photographProject,
+  createCheckpoint: snapshots.createCheckpoint,
 
   /*
    * ⚠️ A partial module mock makes every un-mocked export `undefined`, and the importer's calls to
@@ -88,6 +104,9 @@ const FILES = {
   '/home/project/src/main.ts': { type: 'file' as const, content: 'console.log(1)', isBinary: false },
   '/home/project/public/logo.png': { type: 'file' as const, content: '', isBinary: true },
 };
+
+/** What is kept of the imported project for undo. */
+const PHOTO = { files: { 'package.json': { hash: 'a', size: 26 } }, folders: [] };
 
 /** Every phase the store passed through, in order. */
 let phases: BootPhase[] = [];
@@ -122,7 +141,8 @@ beforeEach(() => {
   });
   workbench.files.get.mockReturnValue(FILES);
   settle.settleAfterCreation.mockResolvedValue({ quiesced: true, elapsedMs: 3000, finalCount: 3 });
-  snapshots.createLocalSnapshot.mockResolvedValue(undefined);
+  snapshots.photographProject.mockResolvedValue({ kind: 'ok', files: PHOTO, attempts: 1 });
+  snapshots.createCheckpoint.mockResolvedValue(undefined);
   importChat.mockResolvedValue(undefined);
 });
 
@@ -383,16 +403,16 @@ describe('a lapsed connection is an offer to reconnect, not a credential box', (
 });
 
 describe('the checkpoint that survives the hand-off’s page load', () => {
-  it('writes a local snapshot of the imported bytes', async () => {
+  it('makes the imported project the first undo point', async () => {
     await run();
 
-    expect(snapshots.createLocalSnapshot).toHaveBeenCalledTimes(1);
-    expect(snapshots.createLocalSnapshot.mock.calls[0][1]).toMatchObject({ projectId: 'prj_1', files: FILES });
+    expect(snapshots.createCheckpoint).toHaveBeenCalledTimes(1);
+    expect(snapshots.createCheckpoint.mock.calls[0][0]).toMatchObject({ projectId: 'prj_1', photo: PHOTO });
   });
 
   /** Best-effort: files that are already correct on disk must not be thrown away by a failed checkpoint. */
   it('still completes the import when the checkpoint fails', async () => {
-    snapshots.createLocalSnapshot.mockRejectedValue(new Error('IndexedDB is full'));
+    snapshots.createCheckpoint.mockRejectedValue(new Error('the disk is full'));
 
     await expect(run()).resolves.toMatchObject({ ok: true });
     expect(importChat).toHaveBeenCalledTimes(1);
@@ -408,7 +428,7 @@ describe('the checkpoint that survives the hand-off’s page load', () => {
    * to a toast that auto-dismisses".
    */
   it('warns the user, naming the consequence, when the checkpoint fails', async () => {
-    snapshots.createLocalSnapshot.mockRejectedValue(new Error('IndexedDB is full'));
+    snapshots.createCheckpoint.mockRejectedValue(new Error('the disk is full'));
 
     await expect(run()).resolves.toMatchObject({ ok: true });
 
@@ -417,7 +437,7 @@ describe('the checkpoint that survives the hand-off’s page load', () => {
     const message = toasts.warn.mock.calls[0][0] as string;
 
     // The cause, in the failure's own words — never a fixed "something went wrong".
-    expect(message).toContain('IndexedDB is full');
+    expect(message).toContain('the disk is full');
 
     // The consequence. The files themselves are in the project's folder.
     expect(message).toContain('Your files are imported');
@@ -446,6 +466,20 @@ describe('the checkpoint that survives the hand-off’s page load', () => {
  * the only one that can see it. A link that fails must leave the project honestly UNLINKED rather than
  * take down an import whose files are already correct on disk and already checkpointed.
  */
+describe('an import while saving to a repository is off', () => {
+  afterEach(() => {
+    sync.isOn = true;
+  });
+
+  it('finishes the project without a link, and without a word about one', async () => {
+    sync.isOn = false;
+
+    expect((await run()).ok).toBe(true);
+    expect(projects.linkProjectToRepo).not.toHaveBeenCalled();
+    expect(toasts.warn).not.toHaveBeenCalled();
+  });
+});
+
 describe('an imported project is born linked', () => {
   /*
    * The whole point of the wrapper: all three fields, and `provider` matching what the CLONE actually
@@ -524,7 +558,7 @@ describe('an imported project is born linked', () => {
 
     await run();
 
-    expect(snapshots.markSynced).toHaveBeenCalledWith({}, 'prj_1');
+    expect(snapshots.markSynced).toHaveBeenCalledWith('prj_1');
   });
 
   /*
@@ -562,7 +596,7 @@ describe('an imported project is born linked', () => {
    */
   it('links after the checkpoint and before the hand-off', async () => {
     const order: string[] = [];
-    snapshots.createLocalSnapshot.mockImplementation(async () => void order.push('checkpoint'));
+    snapshots.createCheckpoint.mockImplementation(async () => void order.push('checkpoint'));
     projects.linkProjectToRepo.mockImplementation(async () => {
       order.push('link');
       return { ok: true };

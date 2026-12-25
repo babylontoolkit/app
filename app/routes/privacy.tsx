@@ -44,8 +44,8 @@ export default function Privacy() {
           Chats do not go to GitHub or GitLab, so only a copy of the folder keeps them.
         </p>
         <p>
-          They pass through our servers while you use them: when the AI works on your project, and when you open it from
-          or save it to GitHub or GitLab. We do not keep them after that, apart from what is listed below.
+          They pass through our servers while you use them: when the AI works on your project, and when you import one
+          from GitHub or GitLab. We do not keep them after that, apart from what is listed below.
         </p>
       </LegalSection>
 
@@ -71,7 +71,7 @@ export default function Privacy() {
           </li>
           <li>
             <strong>Connected accounts.</strong> If you connect GitHub or GitLab, we store an encrypted access key so
-            that we can open and save your projects there when you ask.
+            that we can import your projects from there when you ask.
           </li>
           <li>
             <strong>Work on its way to you.</strong> When you ask for a picture, video or sound, we keep your
@@ -122,8 +122,8 @@ export default function Privacy() {
             <strong>KIE and fal</strong>: pictures, video and sound.
           </li>
           <li>
-            <strong>Supabase</strong>: accounts and our database, and a separate database for what we keep about players
-            of games.
+            <strong>Supabase</strong>: accounts and our database. What we keep about players of games is in the same
+            database, kept apart from the accounts.
           </li>
           <li>
             <strong>Discord</strong>: sign-in for players of the games made here.
@@ -145,7 +145,7 @@ export default function Privacy() {
             sees your IP address.
           </li>
           <li>
-            <strong>GitHub and GitLab</strong>: your project, when you save it there.
+            <strong>GitHub and GitLab</strong>: the address of a project, when you import it from there.
           </li>
           <li>
             <strong>Services you connect yourself</strong>, such as Netlify, Vercel or your own Supabase project.

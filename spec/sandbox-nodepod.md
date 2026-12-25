@@ -153,6 +153,7 @@ Provenance is readable from the version string — `<upstream base>-btk.<n>`.
 | `1.9.18-btk.22` | requests from preview workers reach the pod. |
 | `1.9.18-btk.24` | `SW_VERSION` 17: a preview page that registers its own service worker is refused, because it would take over the scope and cut every preview off from its pod. |
 | `1.9.18-btk.25` | a server inside the pod (a Vite proxy, for example) reaches a server on the user's own computer when nothing in the pod listens on that port — the server there must allow CORS; and the `package-lock.json` an install writes keeps nested versions, so `npm ci` accepts it. |
+| next release (not published yet) | `SW_VERSION` 18: a game's calls to the App Builder's own player services (`/api/players/services`, `session`, `leaderboards` and the `/players/sign-in` pages) reach the App Builder instead of the pod's dev server, which answered 404 (SPEC §4.15). `public/__sw__.js` carries it until then. |
 
 The version the app uses is the pin in `package.json`.
 

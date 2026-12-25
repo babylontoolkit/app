@@ -7,14 +7,8 @@ import { UserMessage } from './UserMessage';
 import { useLocation } from '@remix-run/react';
 import { db, chatId, projectId } from '~/lib/persistence/useChatHistory';
 import { forkChat } from '~/lib/persistence/chat-import';
-import {
-  createLocalSnapshot,
-  listLocalSnapshots,
-  readLocalSnapshot,
-  setCurrentLocalSnapshot,
-} from '~/lib/persistence/local-snapshots';
+import { listCheckpoints, restoreCheckpoint } from '~/lib/persistence/checkpoints';
 import { selectRestoreTarget } from '~/lib/persistence/restore-target';
-import { protectNothing } from '~/lib/persistence/restore-plan';
 import { workbenchStore } from '~/lib/stores/workbench';
 import { BUILD_AND_APPLY_MESSAGE, executePlanMessage } from '~/lib/chat/plan-proposal';
 import { liveTurnIdentity } from '~/lib/chat/live-turn-identity';
@@ -86,7 +80,7 @@ export const Messages = forwardRef<HTMLDivElement, MessagesProps>(
     const runnerActions = useStore(runner?.actions ?? EMPTY_ACTIONS);
     const artifactProgress = countArtifactProgress(Object.values(runnerActions));
 
-    /** Checkpoints live on the server, so a local-only chat has nothing to restore to (§4.5.5). */
+    /** Checkpoints are kept in the project's folder, so a chat without a project has none (§4.12). */
     const canRestore = Boolean(activeProjectId);
 
     const handleRewind = (messageId: string) => {
@@ -140,22 +134,10 @@ export const Messages = forwardRef<HTMLDivElement, MessagesProps>(
         return;
       }
 
-      if (!db) {
-        toast.error('This browser cannot store checkpoints, so there is nothing to restore.');
-        return;
-      }
-
       const toastId = toast.loading('Restoring your project…');
 
       try {
-        /*
-         * The checkpoint history is LOCAL now (§4.5.4b). It used to be a list of server rows, back
-         * when the platform kept a copy of every project; it keeps none, so the history lives in this
-         * browser and in the linked repo. Same contract as before — oldest-first, so "the one before
-         * this" is simply the preceding entry.
-         */
-        const snapshots = await listLocalSnapshots(db, pid);
-        const selection = selectRestoreTarget(snapshots, messageId, mode);
+        const selection = selectRestoreTarget(await listCheckpoints(pid), messageId, mode);
 
         if (!selection.ok) {
           toast.update(toastId, {
@@ -170,45 +152,11 @@ export const Messages = forwardRef<HTMLDivElement, MessagesProps>(
           return;
         }
 
-        const target = selection.snapshot;
-        const restored = await readLocalSnapshot(db, target.id);
-
-        if (!restored) {
-          toast.update(toastId, {
-            render: 'That checkpoint is no longer available on this device.',
-            type: 'error',
-            isLoading: false,
-            autoClose: 5000,
-          });
-          return;
-        }
-
         /*
-         * Checkpoint the state we are LEAVING, before we overwrite it (property 2). Do it first: once
-         * `restoreFiles` has run, the bytes we would have captured are gone. A failure here must not
-         * block the restore the user asked for — so it is best-effort, and loud only in the log.
+         * The state we are LEAVING is checkpointed before it is overwritten (property 2), and only the files that
+         * differ are written. A file made by a change that is undone is deleted, or the undo would not undo.
          */
-        try {
-          await createLocalSnapshot(db, {
-            projectId: pid,
-            files: await workbenchStore.serializeFiles(),
-            label: 'Before restore',
-          });
-        } catch {
-          // The restore is still safe: every earlier checkpoint remains, we just did not add one.
-        }
-
-        /*
-         * Byte-faithful: binaries are base64-decoded and written as bytes, never as UTF-8 text.
-         *
-         * `protectNothing` makes this a real restore rather than an overlay (§4.12): a file the
-         * checkpoint does not have is DELETED, because the checkpoint is a serialization of the whole
-         * store and its absence means the project genuinely did not have that file at that moment.
-         * Without it, undoing past the generation that added `Boss.ts` left `Boss.ts` on disk — the
-         * undo silently did not undo, which is the one thing this button exists to do.
-         */
-        await workbenchStore.restoreFiles(restored.files, { protect: protectNothing });
-        await setCurrentLocalSnapshot(db, pid, target.id);
+        const { missing } = await restoreCheckpoint(pid, selection.snapshot.id);
 
         /*
          * Tell the conversation what happened (property 3). An assistant message, not a user one: it
@@ -234,6 +182,15 @@ export const Messages = forwardRef<HTMLDivElement, MessagesProps>(
           isLoading: false,
           autoClose: 3000,
         });
+
+        if (missing.length > 0) {
+          toast.warn(
+            `${missing.length} file${missing.length === 1 ? ' was' : 's were'} left as ${missing.length === 1 ? 'it is' : 'they are'}, ` +
+              'because another program changed them while this project was closed and the earlier version was not kept: ' +
+              `${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ' …' : ''}`,
+            { autoClose: false },
+          );
+        }
       } catch (error) {
         toast.update(toastId, {
           render: `Could not restore: ${(error as Error).message}`,

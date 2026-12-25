@@ -12,52 +12,48 @@
  * generation checkpoints out of the twenty-slot history. And a restore that is still writing must never be
  * photographed as the user's own work.
  *
- * The real `runCheckpointSerialize` runs here: only `workbenchStore.serializeFiles` is stubbed, so a
- * serialize that really throws is what reaches the failure branch, and the strict flag is really passed. The
- * fake clock absorbs its retries.
+ * The real `runCheckpointSerialize` runs here: only the reading is stubbed, so a photo that really fails is what
+ * reaches the failure branch. The fake clock absorbs its retries. That a photo with a file missing is refused is
+ * pinned in `undo-history.spec.ts`.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runCheckpointSerialize } from './checkpoint-run';
 
 /** The file the report is about: it lands ~25s AFTER the generation checkpointed. */
-const LATE_ASSET = '/home/project/public/assets/generated/hero.jpg';
-const HOME = '/home/project/src/pages/Home.tsx';
+const LATE_ASSET = 'public/assets/generated/hero.jpg';
+const HOME = 'src/pages/Home.tsx';
 
-/** What a strict serialize hands back — the code AND the late asset it references. */
-function serializedProject() {
+/** A photo of the project — the code AND the late asset it references. */
+function projectPhoto() {
   return {
-    [HOME]: { type: 'file' as const, content: `<img src="/assets/generated/hero.jpg">`, isBinary: false, size: 38 },
-    [LATE_ASSET]: { type: 'file' as const, content: 'AAECAw==', isBinary: true, size: 4 },
+    files: { [HOME]: { hash: 'home', size: 38 }, [LATE_ASSET]: { hash: 'late', size: 4 } },
+    folders: [],
   };
 }
 
-const createLocalSnapshot = vi.fn(async (_db: unknown, _input: any) => ({ id: 'snp_new', seq: 13 }) as any);
-const amendLocalSnapshot = vi.fn(async (_db: unknown, _input: any) => true as boolean);
-const listLocalSnapshots = vi.fn(async () => [] as any[]);
-const getCurrentLocalSnapshotId = vi.fn(async () => undefined as string | undefined);
-const serializeFiles = vi.fn(async (_opts?: { strict?: boolean }) => serializedProject() as any);
+const createCheckpoint = vi.fn(async (_input: any) => ({ id: 'snp_new', seq: 13 }) as any);
+const amendCheckpoint = vi.fn(async (_input: any) => true as boolean);
+const readCurrentCheckpoint = vi.fn(async () => undefined as any);
+const readProject = vi.fn(async () => projectPhoto() as any);
 const unsavedWorkSet = vi.fn((_value: boolean) => undefined);
 const projectIdGet = vi.fn(() => 'prj_1' as string | undefined);
 
 let streaming = false;
 let restoreInFlight = false;
+let onDisk = true;
 
 vi.mock('~/lib/stores/streaming', () => ({ streamingState: { get: () => streaming } }));
 vi.mock('~/lib/stores/restore-flag', () => ({ isRestoreInFlight: () => restoreInFlight }));
-vi.mock('~/lib/stores/workbench', () => ({
-  workbenchStore: {
-    serializeFiles: (...args: unknown[]) => serializeFiles(...(args as [{ strict?: boolean }?])),
-  },
-}));
+vi.mock('~/lib/local-project', () => ({ isProjectOnDisk: (projectId?: string) => Boolean(projectId) && onDisk }));
 vi.mock('~/lib/persistence/useChatHistory', () => ({
   projectId: { get: () => projectIdGet() },
-  db: {} as IDBDatabase,
   unsavedWork: { set: (value: boolean) => unsavedWorkSet(value) },
 }));
-vi.mock('~/lib/persistence/local-snapshots', () => ({
-  createLocalSnapshot: (...args: unknown[]) => createLocalSnapshot(...(args as [unknown, any])),
-  amendLocalSnapshot: (...args: unknown[]) => amendLocalSnapshot(...(args as [unknown, any])),
-  listLocalSnapshots: (...args: unknown[]) => listLocalSnapshots(...(args as [])),
-  getCurrentLocalSnapshotId: (...args: unknown[]) => getCurrentLocalSnapshotId(...(args as [])),
+vi.mock('~/lib/persistence/checkpoints', () => ({
+  photographProject: () => runCheckpointSerialize({ serialize: () => readProject() }),
+  createCheckpoint: (input: any) => createCheckpoint(input),
+  amendCheckpoint: (input: any) => amendCheckpoint(input),
+  readCurrentCheckpoint: () => readCurrentCheckpoint(),
 }));
 
 let refreshSavedCopiesSoon: (reason: string) => void;
@@ -65,8 +61,7 @@ const COALESCE_MS = 4_000;
 
 /** The ordinary state: one generation checkpoint exists, and it is both the newest row and the pointer. */
 function withExistingCheckpoint() {
-  listLocalSnapshots.mockResolvedValue([{ id: 's1', seq: 12, messageId: 'msg_7', kind: undefined }]);
-  getCurrentLocalSnapshotId.mockResolvedValue('s1');
+  readCurrentCheckpoint.mockResolvedValue({ id: 's1', seq: 12, messageId: 'msg_7', isNewest: true });
 }
 
 /**
@@ -77,11 +72,7 @@ function withExistingCheckpoint() {
  * been executed by anything.
  */
 function withPreviousTopUp() {
-  listLocalSnapshots.mockResolvedValue([
-    { id: 's1', seq: 12, messageId: 'msg_7', kind: undefined },
-    { id: 's2', seq: 13, messageId: 'msg_7', kind: 'top-up' },
-  ]);
-  getCurrentLocalSnapshotId.mockResolvedValue('s2');
+  readCurrentCheckpoint.mockResolvedValue({ id: 's2', seq: 13, messageId: 'msg_7', kind: 'top-up', isNewest: true });
 }
 
 beforeEach(async () => {
@@ -93,12 +84,12 @@ beforeEach(async () => {
    * implementations in place, so a per-test override below otherwise leaks into every test after it.
    */
   projectIdGet.mockReturnValue('prj_1');
-  createLocalSnapshot.mockResolvedValue({ id: 'snp_new', seq: 13, messageId: 'msg_7' });
-  amendLocalSnapshot.mockResolvedValue(true);
-  listLocalSnapshots.mockResolvedValue([]);
-  getCurrentLocalSnapshotId.mockResolvedValue(undefined);
-  serializeFiles.mockResolvedValue(serializedProject());
+  createCheckpoint.mockResolvedValue({ id: 'snp_new', seq: 13, messageId: 'msg_7' });
+  amendCheckpoint.mockResolvedValue(true);
+  readCurrentCheckpoint.mockResolvedValue(undefined);
+  readProject.mockResolvedValue(projectPhoto());
   streaming = false;
+  onDisk = true;
   restoreInFlight = false;
   ({ refreshSavedCopiesSoon } = await import('./refresh-saved-copies'));
 });
@@ -125,10 +116,10 @@ describe('the second top-up amends the first rather than growing the history', (
     refreshSavedCopiesSoon('editor save');
     await settle();
 
-    expect(amendLocalSnapshot).toHaveBeenCalledTimes(1);
-    expect(amendLocalSnapshot.mock.calls[0][1]).toMatchObject({ snapshotId: 's2', files: serializedProject() });
+    expect(amendCheckpoint).toHaveBeenCalledTimes(1);
+    expect(amendCheckpoint.mock.calls[0][0]).toMatchObject({ checkpointId: 's2', photo: projectPhoto() });
 
-    expect(createLocalSnapshot).not.toHaveBeenCalled();
+    expect(createCheckpoint).not.toHaveBeenCalled();
   });
 
   /*
@@ -138,15 +129,15 @@ describe('the second top-up amends the first rather than growing the history', (
    */
   it('falls back to appending when the store refuses the amend', async () => {
     withPreviousTopUp();
-    amendLocalSnapshot.mockResolvedValue(false);
-    createLocalSnapshot.mockResolvedValue({ id: 'snp_new', seq: 14, messageId: 'msg_7' });
+    amendCheckpoint.mockResolvedValue(false);
+    createCheckpoint.mockResolvedValue({ id: 'snp_new', seq: 14, messageId: 'msg_7' });
 
     refreshSavedCopiesSoon('editor save');
     await settle();
 
-    expect(amendLocalSnapshot).toHaveBeenCalledTimes(1);
-    expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
-    expect(createLocalSnapshot.mock.calls[0][1]).toMatchObject({ kind: 'top-up', messageId: 'msg_7' });
+    expect(amendCheckpoint).toHaveBeenCalledTimes(1);
+    expect(createCheckpoint).toHaveBeenCalledTimes(1);
+    expect(createCheckpoint.mock.calls[0][0]).toMatchObject({ kind: 'top-up', messageId: 'msg_7' });
   });
 
   /*
@@ -160,8 +151,8 @@ describe('the second top-up amends the first rather than growing the history', (
     refreshSavedCopiesSoon('editor save');
     await settle();
 
-    expect(amendLocalSnapshot).not.toHaveBeenCalled();
-    expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
+    expect(amendCheckpoint).not.toHaveBeenCalled();
+    expect(createCheckpoint).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -172,8 +163,8 @@ describe('a late file reaches the undo history', () => {
     refreshSavedCopiesSoon('media 1');
     await settle();
 
-    expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
-    expect(Object.keys(createLocalSnapshot.mock.calls[0][1].files).sort()).toEqual([HOME, LATE_ASSET].sort());
+    expect(createCheckpoint).toHaveBeenCalledTimes(1);
+    expect(Object.keys(createCheckpoint.mock.calls[0][0].photo.files).sort()).toEqual([HOME, LATE_ASSET].sort());
   });
 
   /*
@@ -186,42 +177,27 @@ describe('a late file reaches the undo history', () => {
     refreshSavedCopiesSoon('media 1');
     await settle();
 
-    expect(createLocalSnapshot.mock.calls[0][1]).toMatchObject({
+    expect(createCheckpoint.mock.calls[0][0]).toMatchObject({
       projectId: 'prj_1',
       messageId: 'msg_7',
       kind: 'top-up',
     });
 
     /* The §4.12 version list is user-facing copy, never the caller's log string ("media med_abc123"). */
-    expect(createLocalSnapshot.mock.calls[0][1].label).toBe('Unsaved changes');
-    expect(createLocalSnapshot.mock.calls[0][1].label).not.toContain('media');
-  });
-
-  /*
-   * 🔴 STRICT. A lax `serializeFiles` omits binaries it could not read, and this map is restored under
-   * `protectNothing` as the whole truth — so a lax top-up arranges for `havok.wasm` to be DELETED on the
-   * next reload. That is the defect this module exists to fix, wearing the fix's clothes.
-   */
-  it('serializes strictly', async () => {
-    withExistingCheckpoint();
-
-    refreshSavedCopiesSoon('media 1');
-    await settle();
-
-    expect(serializeFiles).toHaveBeenCalledWith({ strict: true });
+    expect(createCheckpoint.mock.calls[0][0].label).toBe('Unsaved changes');
+    expect(createCheckpoint.mock.calls[0][0].label).not.toContain('media');
   });
 
   /* A render can land before the first generation has checkpointed. */
   it('creates the first checkpoint when there is none', async () => {
-    listLocalSnapshots.mockResolvedValue([]);
-    getCurrentLocalSnapshotId.mockResolvedValue(undefined);
-    createLocalSnapshot.mockResolvedValue({ id: 'snp_first', seq: 0, messageId: undefined });
+    readCurrentCheckpoint.mockResolvedValue(undefined);
+    createCheckpoint.mockResolvedValue({ id: 'snp_first', seq: 0, messageId: undefined });
 
     refreshSavedCopiesSoon('media 1');
     await settle();
 
-    expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
-    expect(createLocalSnapshot.mock.calls[0][1].messageId).toBeUndefined();
+    expect(createCheckpoint).toHaveBeenCalledTimes(1);
+    expect(createCheckpoint.mock.calls[0][0].messageId).toBeUndefined();
   });
 
   /* The seq moved past `syncedSeq`, so the chip must say so in THIS session too, not only after a reload. */
@@ -234,13 +210,25 @@ describe('a late file reaches the undo history', () => {
     expect(unsavedWorkSet).toHaveBeenCalledWith(true);
   });
 
+  /* The history is in the project's folder, so a project without one has nowhere to keep an undo point. */
+  it('does nothing for a project without a folder', async () => {
+    withExistingCheckpoint();
+    onDisk = false;
+
+    refreshSavedCopiesSoon('media 1');
+    await settle();
+
+    expect(readProject).not.toHaveBeenCalled();
+    expect(createCheckpoint).not.toHaveBeenCalled();
+  });
+
   it('does nothing without a project', async () => {
     projectIdGet.mockReturnValue(undefined);
 
     refreshSavedCopiesSoon('media 1');
     await settle();
 
-    expect(createLocalSnapshot).not.toHaveBeenCalled();
+    expect(createCheckpoint).not.toHaveBeenCalled();
   });
 
   /*
@@ -255,8 +243,8 @@ describe('a late file reaches the undo history', () => {
     refreshSavedCopiesSoon('media 1');
     await settle();
 
-    expect(serializeFiles).not.toHaveBeenCalled();
-    expect(createLocalSnapshot).not.toHaveBeenCalled();
+    expect(readProject).not.toHaveBeenCalled();
+    expect(createCheckpoint).not.toHaveBeenCalled();
   });
 
   /*
@@ -270,17 +258,17 @@ describe('a late file reaches the undo history', () => {
    */
   it('discards a top-up when a restore begins DURING the serialize', async () => {
     withExistingCheckpoint();
-    serializeFiles.mockImplementation(async () => {
+    readProject.mockImplementation(async () => {
       restoreInFlight = true;
-      return serializedProject();
+      return projectPhoto();
     });
 
     refreshSavedCopiesSoon('editor save');
     await settle();
 
     // It got as far as serializing — this is the post-serialize gate, not the pre-serialize one.
-    expect(serializeFiles).toHaveBeenCalled();
-    expect(createLocalSnapshot).not.toHaveBeenCalled();
+    expect(readProject).toHaveBeenCalled();
+    expect(createCheckpoint).not.toHaveBeenCalled();
   });
 
   /* Control for the case above: the same fixture writes when no restore intervenes. */
@@ -290,31 +278,31 @@ describe('a late file reaches the undo history', () => {
     refreshSavedCopiesSoon('editor save');
     await settle();
 
-    expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
+    expect(createCheckpoint).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('a failed serialize leaves the existing checkpoint exactly as it was', () => {
   /*
-   * 🔴 Writing a lax map instead is the deletion described in the header. Writing NOTHING costs one
+   * 🔴 Writing an incomplete photo instead is the deletion described in the header. Writing NOTHING costs one
    * debounce — the next delivery or edit schedules another attempt, and the next generation's checkpoint
    * writes the whole project anyway. There is no delete-one API, so "untouched" IS "not written".
    */
-  it('writes no local snapshot when the strict serialize never succeeds', async () => {
+  it('writes no local snapshot when the project cannot be read completely', async () => {
     withExistingCheckpoint();
-    serializeFiles.mockRejectedValue(new Error('Failed to read 22 binary file(s)'));
+    readProject.mockRejectedValue(new Error('Failed to read 22 binary file(s)'));
 
     refreshSavedCopiesSoon('media 1');
     await settle();
 
-    expect(createLocalSnapshot).not.toHaveBeenCalled();
+    expect(createCheckpoint).not.toHaveBeenCalled();
     expect(unsavedWorkSet).not.toHaveBeenCalled();
   });
 
-  /* A full browser is a NORMAL outcome on a 5–10MB map. The file is on disk, so nothing is raised at the user. */
-  it('does not throw when the browser is full, and claims no unsaved work', async () => {
+  /* The late file itself is on disk already, so nothing is raised at the user. */
+  it('does not throw when the disk is full, and claims no unsaved work', async () => {
     withExistingCheckpoint();
-    createLocalSnapshot.mockRejectedValue(new DOMException('quota', 'QuotaExceededError'));
+    createCheckpoint.mockRejectedValue(new DOMException('quota', 'QuotaExceededError'));
 
     refreshSavedCopiesSoon('media 1');
     await expect(settle()).resolves.not.toThrow();
@@ -336,13 +324,13 @@ describe('it never serializes mid-generation (§4.16 — the freeze)', () => {
 
     // The window elapses; push runs, sees the live stream, and reschedules WITHOUT serializing.
     await vi.advanceTimersByTimeAsync(COALESCE_MS + 1);
-    expect(serializeFiles).not.toHaveBeenCalled();
-    expect(createLocalSnapshot).not.toHaveBeenCalled();
+    expect(readProject).not.toHaveBeenCalled();
+    expect(createCheckpoint).not.toHaveBeenCalled();
 
     // Stream ends; the rescheduled window fires and the undo point is written — exactly once.
     streaming = false;
     await vi.advanceTimersByTimeAsync(COALESCE_MS + 1);
-    expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
+    expect(createCheckpoint).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -360,7 +348,7 @@ describe('coalescing', () => {
     refreshSavedCopiesSoon('media 4');
     await settle();
 
-    expect(createLocalSnapshot).toHaveBeenCalledTimes(1);
+    expect(createCheckpoint).toHaveBeenCalledTimes(1);
   });
 
   /* Control: the coalescing must not be swallowing writes that are genuinely separate. */
@@ -373,6 +361,6 @@ describe('coalescing', () => {
     refreshSavedCopiesSoon('media 2');
     await settle();
 
-    expect(createLocalSnapshot).toHaveBeenCalledTimes(2);
+    expect(createCheckpoint).toHaveBeenCalledTimes(2);
   });
 });

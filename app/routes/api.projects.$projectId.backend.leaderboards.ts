@@ -3,6 +3,7 @@
  *
  *   GET  /api/projects/:id/backend/leaderboards?gameId=<id>                                  → LeaderboardsList
  *   POST { action: 'save', gameId, create, board: BoardForm }                                → BoardView
+ *   POST { action: 'import', gameId, boards: BoardForm[] }                                    → BoardsImportAnswer
  *   POST { action: 'visibility', gameId, boardId, visibility: 'shown' | 'hidden' | 'archived' } → BoardView
  *   POST { action: 'new-season', gameId, boardId }                                           → { season }
  *   POST { action: 'entries', gameId, boardId, season?, page? }                               → BoardEntriesPage
@@ -43,7 +44,8 @@ import {
   boardEntryOf,
   countOf,
 } from '~/lib/.server/game-backend/board-form';
-import { refuseSimpleBoardId } from '~/lib/.server/player-services/boards';
+import { listSimpleBoardIds, refuseSimpleBoardId } from '~/lib/.server/player-services/boards';
+import { MAXIMUM_IMPORTED_BOARDS } from '~/lib/game-backend/board-import';
 import { isValidGameId } from '~/lib/game-backend/game-id';
 
 /** The longest reason for removing a score, in characters (`score_remove`). */
@@ -115,6 +117,15 @@ export interface LeaderboardsList {
   scoreKeyCreatedAt: string | null;
 }
 
+/** The answer of `import`: what happened to each board sent. */
+export interface BoardsImportAnswer {
+  /** The IDs of the boards made, in the order sent. */
+  created: string[];
+
+  /** The IDs the game already had. Those boards were left as they are. */
+  skipped: string[];
+}
+
 /** One score of a board, as the panel shows it. */
 export interface BoardEntry {
   /** The score's row id, what `remove-score` names. */
@@ -161,6 +172,7 @@ interface LeaderboardsActionBody {
   gameId?: unknown;
   create?: unknown;
   board?: unknown;
+  boards?: unknown;
   boardId?: unknown;
   visibility?: unknown;
   season?: unknown;
@@ -209,7 +221,7 @@ export async function action(args: ActionFunctionArgs) {
       await refuseSimpleBoardId(backend.project.id, body.board, args.context);
     }
 
-    return withAccessCookie(await answerAction(backend, gameId, body), backend);
+    return withAccessCookie(await answerAction(backend, gameId, body, args.context), backend);
   } catch (error) {
     return backendErrorResponse(error);
   }
@@ -220,13 +232,23 @@ export async function action(args: ActionFunctionArgs) {
  * @param backend - The guarded request.
  * @param gameId - The checked game ID.
  * @param body - The POST body.
+ * @param context - The Remix load context.
  * @returns The JSON response.
  * @throws BackendRefusal (400 `action_unknown`, and each action's own).
  */
-async function answerAction(backend: BackendRequest, gameId: string, body: LeaderboardsActionBody): Promise<Response> {
+async function answerAction(
+  backend: BackendRequest,
+  gameId: string,
+  body: LeaderboardsActionBody,
+  context: unknown,
+): Promise<Response> {
   switch (body.action) {
     case 'save':
       return json(await saveBoard(backend, gameId, body));
+    case 'import':
+      return json(
+        await importBoards(backend, gameId, body.boards, await listSimpleBoardIds(backend.project.id, context)),
+      );
     case 'visibility':
       return json(await setBoardVisibility(backend, gameId, body));
     case 'new-season':
@@ -324,6 +346,83 @@ async function saveBoard(backend: BackendRequest, gameId: string, body: Leaderbo
   );
 
   return boardViewOf(answer ?? {});
+}
+
+/**
+ * Makes every board of a list the game does not have yet. A board it has is left alone, so importing a file again
+ * never changes a board or its scores. All of them are made in one statement: when one fails, none is made.
+ * @param backend - The guarded request.
+ * @param gameId - The checked game ID.
+ * @param boards - The body's `boards`.
+ * @param simpleBoardIds - The IDs of the game's simple boards, which no custom board may take.
+ * @returns The boards made and the ones left alone.
+ * @throws BackendRefusal (400 `board_invalid`, 400 `board_id_taken`), naming the board.
+ */
+async function importBoards(
+  backend: BackendRequest,
+  gameId: string,
+  boards: unknown,
+  simpleBoardIds: readonly string[],
+): Promise<BoardsImportAnswer> {
+  if (!Array.isArray(boards) || boards.length === 0 || boards.length > MAXIMUM_IMPORTED_BOARDS) {
+    throw new BackendRefusal(400, 'board_invalid', `Import 1 to ${MAXIMUM_IMPORTED_BOARDS} boards at a time.`);
+  }
+
+  const forms = boards.map(requireImportedBoard);
+  const boardIds = forms.map((form) => form.boardId);
+  const repeatedId = boardIds.find((boardId, index) => boardIds.indexOf(boardId) !== index);
+  const takenId = boardIds.find((boardId) => simpleBoardIds.includes(boardId));
+
+  if (repeatedId !== undefined) {
+    throw new BackendRefusal(400, 'board_invalid', `The list has the ID "${repeatedId}" more than once.`);
+  }
+
+  if (takenId !== undefined) {
+    throw new BackendRefusal(
+      400,
+      'board_id_taken',
+      `A simple leaderboard of this game already uses the ID "${takenId}". Pick another ID.`,
+    );
+  }
+
+  // One literal a board: a whole list would be longer than `sqlLiteral` allows.
+  const listedRows = forms.map((form, index) => `(${index}, ${sqlLiteral(JSON.stringify(form))}::jsonb)`);
+  const rows = await backend.api.runSql(
+    requireBackendRef(backend.project),
+    `select codewrx_private.board_save(${sqlLiteral(gameId)}, listed.board) ->> 'boardId' as board_id
+       from (values ${listedRows.join(', ')}) as listed (place, board)
+      where not exists (select 1 from codewrx_private.boards as existing
+                         where existing.game_id = ${sqlLiteral(gameId)}
+                           and existing.board_id = listed.board ->> 'boardId')
+      order by listed.place`,
+  );
+  const createdIds = new Set(rows.map((row) => row.board_id));
+
+  return {
+    created: boardIds.filter((boardId) => createdIds.has(boardId)),
+    skipped: boardIds.filter((boardId) => !createdIds.has(boardId)),
+  };
+}
+
+/**
+ * Checks one board of an import.
+ * @param board - The board as sent.
+ * @returns The board.
+ * @throws BackendRefusal (400 `board_invalid`), naming the board.
+ */
+function requireImportedBoard(board: unknown): BoardForm {
+  try {
+    return requireBoardForm(board);
+  } catch (error) {
+    if (!(error instanceof BackendRefusal)) {
+      throw error;
+    }
+
+    const boardId = (board as KitRecord | null)?.boardId;
+    const label = typeof boardId === 'string' ? `"${boardId}": ` : '';
+
+    throw new BackendRefusal(400, 'board_invalid', `${label}${error.message}`);
+  }
 }
 
 /**

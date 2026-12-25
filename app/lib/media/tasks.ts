@@ -239,11 +239,9 @@ async function deliverBytes(handle: MediaTaskHandle): Promise<void> {
     /*
      * And the same correction for the saved checkpoint (§4.12).
      *
-     * The generation checkpointed ~25s ago, before this render existed, so the local checkpoint does not
-     * hold the asset — only the code that references it. That is not merely a gap in the undo history: the local checkpoint is restored with `protectNothing` on an ordinary reload, and
-     * a `protectNothing` restore DELETES what the incoming map does not have. So the file the user just
-     * watched appear was removed on their next refresh — the reported *"they were created and showing,
-     * but a refresh LOSES them"*.
+     * The generation checkpointed ~25s ago, before this render existed, so the checkpoint does not
+     * hold the asset — only the code that references it. Undo deletes what a checkpoint does not have, so going back
+     * to this turn would remove the file the user just watched appear.
      *
      * Coalesced, and post-stream: a burst of renders produces one write, and never during a generation.
      */

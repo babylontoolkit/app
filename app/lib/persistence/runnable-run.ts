@@ -114,6 +114,11 @@ export function sharedRunnableRun(
   return run;
 }
 
+/** Resolves when no run is in flight, however it ended. Never starts one. */
+export async function runnableRunSettled(): Promise<void> {
+  await inFlight?.catch(() => undefined);
+}
+
 /** Is a run going right now? Exposed for tests and for a caller that wants to avoid queueing one. */
 export function isRunnableRunInFlight(): boolean {
   return inFlight !== undefined;

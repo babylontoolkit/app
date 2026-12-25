@@ -36,16 +36,21 @@ Every starter template comes with one board already listed, **High score**:
 ```
 
 Post to `high-score` and it works. To have your own boards instead (one per mode, a fastest-time board, a
-total-coins board…), change that list in `src/config/game-backend.json`. Rename it, add up to four more, or
+fewest-moves board…), change that list in `src/config/game-backend.json`. Rename it, add up to four more, or
 replace it.
 
 | Simple boards can… | Simple boards can't… (you need a [Game Backend](#11-when-you-need-a-game-backend-instead)) |
 |---|---|
-| rank by highest or lowest score | have more than 5 boards |
+| rank by highest or lowest score | have more than 5 boards, or keep more than the top 10 scores on each |
 | show a score as a number or as a time | be Competitive (only a game server can post scores) |
-| keep each player's best, latest or total score | reset daily, weekly or monthly, or have seasons |
-| refuse scores outside a range you set | |
+| keep each player's best or latest score | reset daily, weekly or monthly, or have seasons |
+| refuse scores outside a range you set | add up a running total |
 | keep scores posted while offline and send them later | |
+
+**Each board is a top 10.** CODEWRX stores the ten best scores of each simple board, so at most 50 a game. A score that
+isn't good enough for the top 10 isn't stored, and when a new one gets in, the lowest one is deleted. This limit is the
+same for every game and there is no setting for it. For longer leaderboards, use your own
+[Game Backend](#11-when-you-need-a-game-backend-instead).
 
 ---
 
@@ -118,7 +123,7 @@ remove them.
 | `name` | **yes** | 1 to 100 characters | — | What players see. You can change it any time. |
 | `sortOrder` | no | `"high"` or `"low"` | `"high"` | `"high"`: a bigger score ranks first (points). `"low"`: a smaller score ranks first (times, strokes, moves). |
 | `scoreFormat` | no | `"number"` or `"time"` | `"number"` | `"time"` means the score is in **milliseconds** and is shown as a time. |
-| `keep` | no | `"best"`, `"latest"` or `"total"` | `"best"` | Which score stands for each player: their best, their most recent, or the sum of every post. |
+| `keep` | no | `"best"` or `"latest"` | `"best"` | Which score stands for each player: their best or their most recent. (`"total"` needs a Game Backend.) |
 | `minimumScore` | no | a number, or `null` | no limit | The lowest score the board accepts. A lower score is refused. |
 | `maximumScore` | no | a number, or `null` | no limit | The highest score the board accepts. Use it to block impossible scores. |
 
@@ -169,13 +174,13 @@ seconds here:
 { "boardId": "fewest-moves", "name": "Fewest moves", "sortOrder": "low", "minimumScore": 1 }
 ```
 
-**Lifetime total (coins collected, enemies defeated).** Every post adds to the player's total:
+**Lifetime total (coins collected, enemies defeated).** A simple board can't add up posts: it stores only its top 10, so
+a player outside it has no total to add to. Keep the running total in your game and post it with `"keep": "best"`, or
+make a `total` board in a Game Backend:
 
 ```json
-{ "boardId": "coins-total", "name": "Coins collected", "keep": "total", "minimumScore": 0, "maximumScore": 1000 }
+{ "boardId": "coins-total", "name": "Coins collected", "minimumScore": 0 }
 ```
-
-Here `maximumScore` caps **each post**, not the total.
 
 **Most recent run (a "this week" feel without resets):**
 
@@ -244,12 +249,15 @@ const posted = await boards.post("arcade-high", score, { level: 3 }); // the thi
 
 if (posted.status === "ok") {
   if (posted.value.queued) showToast("Offline: your score is saved and will be sent later.");
+  else if (posted.value.rank === null) showToast("Not in the top 10 this time.");
   else showToast(`You're #${posted.value.rank}!`);
 } else if (posted.status === "refused" && posted.reason === "signInRequired") {
   showToast("Sign in with Discord to post your score.");
 }
 ```
 
+- **`rank` is `null` when the score didn't make the top 10** (and while a score is queued offline). Handle it, or your
+  game shows "#null".
 - **The player must be signed in.** A guest's post is refused `signInRequired` and nothing is kept. Keep the guest's
   best score on the device so it isn't lost.
 - **Offline posts aren't lost.** They are kept on the device (up to 50) and sent at the next sign-in, or when you
@@ -260,9 +268,9 @@ if (posted.status === "ok") {
 ### Read scores (no sign-in needed)
 
 ```ts
-const top = await boards.top("arcade-high", { limit: 10 });  // best first, 1 to 100 entries
+const top = await boards.top("arcade-high", { limit: 10 });  // best first, 10 at most
 const near = await boards.aroundMe("arcade-high");           // scores above and below the player's own (signed in)
-const mine = await boards.mine("arcade-high");               // the player's own score, or null (signed in)
+const mine = await boards.mine("arcade-high");               // the player's own score, or null when it isn't in the top 10 (signed in)
 const list = await boards.listBoards();                      // every board the game shows
 
 if (top.status === "ok") {
@@ -298,9 +306,9 @@ The full reference is the Game Client's [Leaderboards page](/docs/game-client), 
 | **Rename a board** | Change its `name` and save. | Always works, even with scores. |
 | **Change a rule** (`sortOrder`, `scoreFormat`, `keep`, a limit) | Change it and save. | Works only while the board has **no scores**. Once players have posted, the board keeps its rules, so old and new scores aren't ranked differently; the panel tells you. Give the board a **new `boardId`** instead. |
 | **Add a board** | Add an entry and save. | Up to 5. |
-| **Remove a board** | Archive it in **Game Services ▸ Leaderboards**. | Taking it out of the list does **not** delete it or its scores; boards are never deleted for you. Archiving in the panel also removes it from your list. |
-| **Bring an archived board back** | List it again and save. | It comes back with its scores. |
-| **Change a board's ID** | You can't. Add a new board with the new ID and archive the old one. | The old board's scores stay with the old ID. |
+| **Remove a board** | Archive it in **Game Services ▸ Leaderboards**. | **Archiving deletes the board's scores for good**; the panel asks first. It also removes the board from your list. Only taking it out of the list does **not** delete anything. |
+| **Bring an archived board back** | List it again and save. | It comes back empty. |
+| **Change a board's ID** | You can't. Add a new board with the new ID and archive the old one. | Scores don't move to the new ID. |
 
 ### The starter's `high-score` board
 
@@ -325,6 +333,7 @@ and it counts as one of the 5. Archive it in the panel when you no longer need i
 | *`<id>` was not made: a game has at most 5 simple boards that are not archived.* | Other visible boards fill the 5 places. | Archive a board you no longer use, then save the file again. |
 | *`high-scores` was archived…* | Your list doesn't name it and it was empty. | Nothing to do. List it to bring it back. |
 | Too many boards | The list has more than 5 entries. | Shorten the list. Nothing was made. |
+| *A simple leaderboard stores only its top 10 scores, so it cannot add up a total…* | An entry has `"keep": "total"`. | Use `"best"` or `"latest"`, or make the board in a Game Backend. |
 | Competitive board refused | An entry has `"kind": "competitive"`. | Remove `kind`, or make the board in a Game Backend. |
 | Board refused (invalid) | A bad ID, an empty name, an unknown value, a minimum above the maximum, a `reset`, or a repeated ID. | Fix the entry; the message names it. |
 | ID already taken | A custom board in your Game Backend uses that ID. | Pick another ID. |
@@ -445,7 +454,10 @@ board by its ID.
 - The board already had scores. Use a new `boardId`.
 
 **I removed a board from the list but it's still there.**
-- That's on purpose: boards and scores are never deleted for you. Archive it in the panel.
+- That's on purpose: a board is never deleted for you. Archive it in the panel; that deletes its scores.
+
+**A player's score isn't on the board.**
+- Each simple board keeps its top 10. A score below that isn't stored, and `rank` is `null`.
 
 **My local test scores aren't on the published game.**
 - Local and codewrx.ai boards are separate (see [§5](#5-when-your-boards-are-made-and-where-to-see-them)).

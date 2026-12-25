@@ -51,13 +51,8 @@ import { readProjectData } from '~/lib/local-project/project-data';
 import { UnfinishableProjectError } from '~/lib/local-project/project-files';
 import type { LocalChat } from '~/lib/local-project/project-format';
 import { recoverMissedReply } from './missed-reply';
-import {
-  createLocalSnapshot,
-  getLocalSyncState,
-  markSynced,
-  readCurrentLocalSnapshot,
-  type LocalSyncState,
-} from './local-snapshots';
+import { moveBrowserCopies, readProjectCopy, readProjectCopyState, type BrowserCopyState } from './browser-copies';
+import { createCheckpoint, markSynced, photographProject } from './checkpoints';
 import { decideLiveSandboxIsTruth, selectMountSource, type MountSource } from './mount-source';
 import { repoStatus } from './repo-status';
 import { detectUnappliedTurn, resolvedUnappliedTurn } from './unapplied-turn';
@@ -66,7 +61,13 @@ import { protectNothing } from './restore-plan';
 import { hasRestorableHistory, markAsTranscript, storableMessages } from './transcript';
 import { devScriptFromManifest, findManifest } from './dependencies';
 import { ensureProjectRunnable, type EnsureRunnableOutcome } from './ensure-runnable';
-import { isRunnableRunInFlight, onRunnableStep, sharedRunnableRun, type RunnableStep } from './runnable-run';
+import {
+  isRunnableRunInFlight,
+  onRunnableStep,
+  runnableRunSettled,
+  sharedRunnableRun,
+  type RunnableStep,
+} from './runnable-run';
 import {
   isPackageCommandRunning,
   setActiveRecovery,
@@ -86,14 +87,15 @@ import {
   type SettleResult,
 } from '~/lib/registry/settle';
 import { identityForMount } from './mount-identity';
-import { runCheckpointSerialize } from './checkpoint-run';
 import { waitForWorkbenchActionsSettled } from './workbench-settle';
 import { slugForChat } from './chat-slug';
 import {
   attachFolder,
   ensureFolderForProject,
+  findLocalProjectFolder,
   isProjectOnDisk,
   openFolderForProject,
+  openUndoHistory,
   ProjectsFolderDeclinedError,
   readFolderForMount,
   requireProjectsFolderForWorkspace,
@@ -446,6 +448,10 @@ function mountFilesNow(pid: string, opts: MountOptions): Promise<void> {
            */
           if (!isProjectOnDisk(pid)) {
             await ensureFolderForProject(pid, await readNameFromBrowser(pid));
+
+            if (isProjectOnDisk(pid)) {
+              await checkpointOpenedProject(pid, (await readSyncState(pid, true)).messageId);
+            }
           }
 
           if (!isProjectOnDisk(pid)) {
@@ -461,6 +467,15 @@ function mountFilesNow(pid: string, opts: MountOptions): Promise<void> {
            * silently left a user staring at an idle terminal).
            */
           await ensureRunnableOnce(pid);
+
+          // Not awaited: the project is open, and its older copies only take space in this browser.
+          if (db) {
+            void moveBrowserCopies(db, pid, {
+              findFolder: findLocalProjectFolder,
+              openHistory: openUndoHistory,
+              ready: runnableRunSettled(),
+            });
+          }
         }),
     ).finally(endBootPhase);
   });
@@ -586,10 +601,7 @@ async function doMountProjectFiles(pid: string, _opts: MountOptions = {}): Promi
 
   bootProgress.set({ step: 'sandbox' });
 
-  const [status, sync] = await Promise.all([
-    getRepoStatus(pid),
-    db ? getLocalSyncState(db, pid) : Promise.resolve({} as LocalSyncState),
-  ]);
+  const [status, sync] = await Promise.all([getRepoStatus(pid), readSyncState(pid, diskFolder !== undefined)]);
 
   repoStatus.set(status);
 
@@ -680,8 +692,7 @@ async function doMountProjectFiles(pid: string, _opts: MountOptions = {}): Promi
      * `checkUnappliedTurn` read "unknown turn" as "not the last one" and re-offer the §4.5.4c apply
      * dialog forever.
      */
-    const local = db ? await readCurrentLocalSnapshot(db, pid) : undefined;
-    lastMount = { source: 'local', messageId: local?.messageId };
+    lastMount = { source: 'local', messageId: sync.messageId };
     unsavedWork.set(true);
 
     return;
@@ -694,13 +705,12 @@ async function doMountProjectFiles(pid: string, _opts: MountOptions = {}): Promi
      * start mirroring into it with the stamps just read, so the watcher's replay of this restore
      * compares as identical instead of rewriting the folder onto itself.
      *
-     * The local checkpoint written here is what §4.12 undo steps back to after an external edit, and
-     * it carries the previous checkpoint's `messageId` so `checkUnappliedTurn` still knows which turn
-     * the project contains (an unknown turn would be asked about on every open).
+     * What was changed outside while the project was closed becomes a checkpoint, so undo knows about it. It
+     * carries the previous checkpoint's `messageId` so `checkUnappliedTurn` still knows which turn the
+     * project contains (an unknown turn would be asked about on every open). Unchanged = nothing is written.
      */
     bootProgress.set({ step: 'files' });
 
-    const previous = db ? await readCurrentLocalSnapshot(db, pid) : undefined;
     const { files, index } = await readFolderForMount(diskFolder!);
 
     await workbenchStore.restoreFiles(files, {
@@ -708,18 +718,10 @@ async function doMountProjectFiles(pid: string, _opts: MountOptions = {}): Promi
       onProgress: (done, total) => bootProgress.set({ step: 'files', done, total }),
     });
 
-    if (db) {
-      await createLocalSnapshot(db, {
-        projectId: pid,
-        files,
-        messageId: previous?.messageId,
-        label: 'Loaded from disk',
-      });
-    }
-
     await attachFolder(pid, diskFolder!, index);
+    await checkpointOpenedProject(pid, sync.messageId);
 
-    lastMount = { source: 'disk', messageId: previous?.messageId };
+    lastMount = { source: 'disk', messageId: sync.messageId };
     unsavedWork.set(decision.unsavedWork);
 
     if (decision.divergedFrom) {
@@ -730,7 +732,7 @@ async function doMountProjectFiles(pid: string, _opts: MountOptions = {}): Promi
   }
 
   if (decision.source === 'local') {
-    const local = db ? await readCurrentLocalSnapshot(db, pid) : undefined;
+    const local = db ? await readProjectCopy(db, pid) : undefined;
 
     if (!local || Object.keys(local.files).length === 0) {
       throw new Error(PROJECT_NOT_IN_FOLDER_MESSAGE);
@@ -753,6 +755,51 @@ async function doMountProjectFiles(pid: string, _opts: MountOptions = {}): Promi
   }
 
   throw new Error(PROJECT_NOT_IN_FOLDER_MESSAGE);
+}
+
+/**
+ * How far the project has moved and was saved: from its folder's history, or from what this browser still has of a
+ * project whose copies were not moved there yet (`browser-copies.ts`).
+ */
+async function readSyncState(
+  pid: string,
+  hasFolder: boolean,
+): Promise<{ localSeq?: number; syncedSeq?: number; messageId?: string }> {
+  const history = hasFolder ? await openUndoHistory(pid) : undefined;
+
+  if (history && (await history.current())) {
+    return history.syncState();
+  }
+
+  const older: BrowserCopyState | undefined = db && (await readProjectCopyState(db, pid));
+
+  if (older) {
+    await history?.continueFrom({ nextSeq: older.nextSeq, syncedSeq: older.syncedSeq });
+  }
+
+  return older ?? {};
+}
+
+/** Never throws: a project whose undo history cannot be written still opens, and the user is told. */
+async function checkpointOpenedProject(pid: string, messageId: string | undefined): Promise<void> {
+  try {
+    const photo = await photographProject(pid);
+
+    if (photo.kind !== 'ok') {
+      throw new Error(photo.detail);
+    }
+
+    await createCheckpoint({
+      projectId: pid,
+      photo: photo.files,
+      messageId,
+      label: 'Changed outside the app',
+      unlessUnchanged: true,
+    });
+  } catch (error) {
+    logger.error(`Could not checkpoint project ${pid} as it was opened`, error);
+    toast.warn(`Undo cannot go back to the project as it is now: ${(error as Error).message}`);
+  }
 }
 
 const PROJECT_NOT_IN_FOLDER_MESSAGE =
@@ -779,7 +826,7 @@ async function completeProjectFolder(pid: string, folder: ProjectFolder): Promis
   await finishProjectFiles({
     folder,
     facts,
-    browserCopy: db ? await readCurrentLocalSnapshot(db, pid) : undefined,
+    browserCopy: db ? await readProjectCopy(db, pid) : undefined,
     onProgress: (done, total) => bootProgress.set({ step: 'files', done, total }),
   });
 }
@@ -1115,14 +1162,19 @@ function saveQueueFor(pid: string): SaveQueue {
     push: async () => {
       // STRICT: a push that silently drops `havok.wasm` writes a broken project into the user's repo.
       const files = await workbenchStore.serializeFiles({ strict: true });
-      const outcome = await saveProjectToRepo(pid, { files, summary: lastSummary, provider: preferredProvider });
+      const outcome = await saveProjectToRepo(pid, {
+        files,
+        summary: lastSummary,
+        provider: preferredProvider,
+        onProgress: (progress) => saveState.set({ status: 'saving', progress }),
+      });
 
-      if (outcome.ok && db) {
+      if (outcome.ok) {
         /*
          * Mark synced only after the push LANDED: marking optimistically would say the repository has
          * work that it does not have.
          */
-        await markSynced(db, pid);
+        await markSynced(pid);
         unsavedWork.set(false);
       }
 
@@ -1972,7 +2024,8 @@ ${value.content}
           const id = chatId.get();
           const request = pendingSnapshot.current;
 
-          if (!id || !db || !request) {
+          // A project has its files in its folder (§4.5.4d). Only a chat without one still needs a copy here.
+          if (!id || !db || !request || projectId.get()) {
             return;
           }
 
@@ -1994,7 +2047,7 @@ ${value.content}
         onError: (error) => {
           /*
            * ONE toast per failure, and there is now at most one failure per generation rather than one
-           * per sampler tick. The local checkpoint (`checkpointProject`) is the copy §4.12 restores
+           * per sampler tick. The checkpoint (`checkpointProject`) is what §4.12 restores
            * from; this snapshot is upstream's per-chat copy, so a failure here is worth saying once and
            * is not worth saying two hundred times.
            */
@@ -2039,27 +2092,26 @@ ${value.content}
     async (messageId: string, options?: { label?: string; finalMessage?: Message }) => {
       const pid = projectId.get();
 
-      if (!pid || !db || lastCheckpointedMessage.current === messageId) {
+      if (!pid || lastCheckpointedMessage.current === messageId) {
         /*
          * T17c: a skipped checkpoint says WHY. The `already checkpointed` case is the idempotency
-         * guard doing its job; the other two mean the safety net is OFF for this turn, and a silent
+         * guard doing its job; the other one means the safety net is OFF for this turn, and a silent
          * `return` here is exactly how "checkpoints stopped on CSB" went undiagnosed for a day.
          */
         if (lastCheckpointedMessage.current !== messageId) {
-          logger.warn(`Checkpoint skipped for message ${messageId}: ${!db ? 'no local database' : 'no project id'}`);
+          logger.warn(`Checkpoint skipped for message ${messageId}: no project id`);
 
           /*
            * 🔴 LOUD, like every other way this function can fail (§4.5.4b: a failed save is never
-           * silent). The two branches above are not "nothing to do" — they mean no checkpoint was
+           * silent). The branch above is not "nothing to do" — it means no checkpoint was
            * written, i.e. undo does not cover this change. That was `logger.warn`
            * only, which is invisible to the person whose work it is, and it is the SAME shape as the
            * console-only `.catch(() => {})` that T17c already had to fix one screen below.
            *
-           * `pid` may be absent here, so the guard is keyed on a sentinel rather than the project id.
-           * Once per session either way — the alternative is a toast on every generation of a session
-           * whose database never opened, which is nagging that gets dismissed unread.
+           * There is no project id here, so the guard is keyed on a sentinel. Once per session — a toast on
+           * every generation is nagging that gets dismissed unread.
            */
-          const guardKey = pid ?? '<no-project>';
+          const guardKey = '<no-project>';
 
           if (!warnedCheckpointFailure.has(guardKey)) {
             warnedCheckpointFailure.add(guardKey);
@@ -2082,9 +2134,8 @@ ${value.content}
 
       try {
         /*
-         * 🔴 STRICT. This map becomes the LOCAL CHECKPOINT, and a checkpoint restores with
-         * `protectNothing` — "this map is the whole truth", so anything missing from it is DELETED on
-         * undo (§4.12, `restore-plan.ts`). Serializing while `havok.wasm` was unreadable therefore does
+         * 🔴 STRICT. This photo becomes a CHECKPOINT, and a checkpoint is restored as the whole truth, so
+         * anything missing from it is DELETED on undo (§4.12, `restore-plan.ts`). Serializing while `havok.wasm` was unreadable therefore does
          * not write a slightly-smaller checkpoint; it writes one that destroys the physics engine the
          * moment the user presses undo. Better to have no checkpoint than a poisoned one.
          *
@@ -2095,9 +2146,7 @@ ${value.content}
          * sandbox connection makes `fs` calls hang FOREVER rather than error (measured), so each
          * attempt is time-boxed; transient reads racing the write-queue tail get spaced retries.
          */
-        const outcome = await runCheckpointSerialize({
-          serialize: () => workbenchStore.serializeFiles({ strict: true }),
-
+        const outcome = await photographProject(pid, {
           // One reader, shared with `applyBranchTree`'s strict before-checkpoint (`workbench-settle.ts`).
           waitForWrites: waitForWorkbenchActionsSettled,
         });
@@ -2127,15 +2176,13 @@ ${value.content}
           return;
         }
 
-        const files = outcome.files;
-
         /*
          * `label` is optional and only creation passes one (`CREATION_CHECKPOINT_LABEL`). An ordinary
          * post-generation checkpoint stays unlabelled deliberately — §4.12's restore UI names those from
          * the MESSAGE they follow, so a label here would be a second, competing description of the same
          * row. Creation has no message to name it by, which is exactly why it needs one.
          */
-        await createLocalSnapshot(db, { projectId: pid, files, messageId, label: options?.label });
+        await createCheckpoint({ projectId: pid, photo: outcome.files, messageId, label: options?.label });
         await chatSaved;
 
         /*
@@ -2153,7 +2200,7 @@ ${value.content}
          */
         void refreshRepoStatus(pid);
       } catch (error) {
-        // Reset the guard so the next turn retries, and say so: this is mostly the IndexedDB write itself.
+        // Reset the guard so the next turn retries, and say so: this is mostly the write to the project's folder.
         lastCheckpointedMessage.current = undefined;
         logger.error(`Failed to checkpoint project ${pid}: ${(error as Error).message}`);
 

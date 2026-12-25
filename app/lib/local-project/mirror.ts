@@ -27,6 +27,11 @@
  * as the project is open, and keeps the *Not saved* bar on screen, whatever else was written meanwhile. Nothing
  * reads an outstanding path from the disk into the sandbox (`external-changes.ts`): the disk is behind there.
  * One path that fails never holds up another. Only a newer change to the same path replaces it.
+ *
+ * ## The version it replaces is kept
+ *
+ * Every write to and removal from the project's own files happens here, so this is where the undo history keeps the
+ * bytes that are about to go (`UndoHistory.replacing`).
  */
 import { CoalescedTask } from '~/lib/persistence/coalesce';
 import { toProjectRelativePath } from '~/lib/common/sandbox-paths';
@@ -34,6 +39,7 @@ import type { SandboxProvider, SandboxWatchEvent } from '~/lib/sandbox/types';
 import type { ProjectFolder } from './fsa-store';
 import { sameBytes } from './scan';
 import type { DiskIndex } from './types';
+import type { UndoHistory } from './undo-history';
 
 type ChangeOp = 'write' | 'delete' | 'mkdir';
 
@@ -74,6 +80,9 @@ export interface MirrorDeps {
   folder: ProjectFolder;
   excludeGlobs: readonly string[];
   isRestoreInFlight: () => boolean;
+
+  /** Keeps what a checkpoint needs before it is replaced. */
+  history?: Pick<UndoHistory, 'replacing'>;
   onStatus: (status: MirrorStatus) => void;
   delayMs?: number;
   now?: () => number;
@@ -380,7 +389,7 @@ export class LocalMirror {
   async #apply(rel: string, change: OutstandingChange): Promise<void> {
     switch (change.op) {
       case 'delete':
-        await this.#deps.folder.remove(rel);
+        await this.#remove(rel);
         this.#forget(rel);
         break;
       case 'mkdir':
@@ -393,7 +402,7 @@ export class LocalMirror {
         break;
       case 'write':
         if (change.followsRemoval && (await this.#deps.folder.hasFolder(rel))) {
-          await this.#deps.folder.remove(rel);
+          await this.#remove(rel);
           this.#forget(rel);
         }
 
@@ -418,7 +427,7 @@ export class LocalMirror {
   /** Make room for a folder where the disk still has a file. */
   async #removeFileAt(rel: string): Promise<void> {
     if (await this.#deps.folder.stat(rel)) {
-      await this.#deps.folder.remove(rel);
+      await this.#remove(rel);
       delete this.index[rel];
     }
   }
@@ -427,10 +436,20 @@ export class LocalMirror {
   async #removeLeftovers(folder: string): Promise<void> {
     for (const rel of this.#knownPathsIn(folder)) {
       if (!(await this.#readSandbox(rel)) && !this.#stopped) {
-        await this.#deps.folder.remove(rel);
+        await this.#remove(rel);
         delete this.index[rel];
       }
     }
+  }
+
+  #remove(rel: string): Promise<void> {
+    return this.#replace(rel, () => this.#deps.folder.remove(rel));
+  }
+
+  #replace<Result>(rel: string, write: () => Promise<Result>): Promise<Result> {
+    const { history } = this.#deps;
+
+    return history ? history.replacing(rel, write) : write();
   }
 
   /** A COPY of the sandbox's bytes: the provider's are on loan (spec/sandbox-seam.md). `undefined` = not there. */
@@ -477,7 +496,7 @@ export class LocalMirror {
       }
     }
 
-    this.index[rel] = await folder.writeFile(rel, bytes);
+    this.index[rel] = await this.#replace(rel, () => folder.writeFile(rel, bytes));
     this.#lastWriteAt = (this.#deps.now ?? Date.now)();
   }
 

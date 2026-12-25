@@ -31,13 +31,13 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CREATION_CHECKPOINT_LABEL } from './local-snapshots';
+import { CREATION_CHECKPOINT_LABEL } from './checkpoints';
 
 const RAW = readFileSync(join(process.cwd(), 'app/lib/persistence/useChatHistory.ts'), 'utf8');
 
 /**
  * Comments are documentation, not behaviour — and this function carries several hundred words of it,
- * including prose that names `createLocalSnapshot`, `label` and `toast` while explaining why each
+ * including prose that names `createCheckpoint`, `label` and `toast` while explaining why each
  * exists. An unstripped scan would find every rule below "wired" from the commentary alone.
  */
 const SOURCE = RAW.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
@@ -75,7 +75,7 @@ function block(source: string, from: number): string {
 const CHECKPOINT = block(SOURCE, SOURCE.indexOf('=> {', SOURCE.indexOf('const checkpointProject = useCallback')));
 
 /**
- * The guard that returns without writing anything. Scoped to the `if (!pid || !db || …)` statement, so
+ * The guard that returns without writing anything. Scoped to the `if (!pid || …)` statement, so
  * a `toast` somewhere else in the function cannot satisfy the assertion about THIS branch.
  *
  * ⚠️ Includes the CONDITION, not just the body — `block()` returns what is between the braces, so a
@@ -83,14 +83,14 @@ const CHECKPOINT = block(SOURCE, SOURCE.indexOf('=> {', SOURCE.indexOf('const ch
  * against text that structurally cannot contain it). Second scanner defect the controls caught here.
  */
 const SKIP_BRANCH = (() => {
-  const start = CHECKPOINT.indexOf('if (!pid || !db');
+  const start = CHECKPOINT.indexOf('if (!pid ||');
 
   return start === -1 ? '' : CHECKPOINT.slice(start, start + block(CHECKPOINT, start).length + 200);
 })();
 
-/** The `createLocalSnapshot(...)` call that writes the checkpoint — argument list only. */
+/** The `createCheckpoint(...)` call that writes the checkpoint — argument list only. */
 const SNAPSHOT_CALL = (() => {
-  const start = CHECKPOINT.indexOf('createLocalSnapshot(');
+  const start = CHECKPOINT.indexOf('createCheckpoint(');
 
   if (start === -1) {
     return '';
@@ -110,7 +110,7 @@ describe('CONTROLS — the scanner is looking at the real code', () => {
 
   it('found the real checkpointProject callback', () => {
     expect(CHECKPOINT.length).toBeGreaterThan(500);
-    expect(CHECKPOINT).toContain('createLocalSnapshot(');
+    expect(CHECKPOINT).toContain('createCheckpoint(');
     expect(CHECKPOINT.length).toBeLessThan(SOURCE.length);
   });
 
@@ -120,14 +120,14 @@ describe('CONTROLS — the scanner is looking at the real code', () => {
     expect(SKIP_BRANCH.length).toBeLessThan(CHECKPOINT.length / 2);
   });
 
-  it('found the createLocalSnapshot argument list, and it really is just the call', () => {
+  it('found the createCheckpoint argument list, and it really is just the call', () => {
     expect(SNAPSHOT_CALL).toContain('projectId');
     expect(SNAPSHOT_CALL.length).toBeLessThan(300);
   });
 
   /* A name this file would never legitimately find, proving the matchers can return false. */
   it('does not match something that is not there', () => {
-    expect(CHECKPOINT).not.toMatch(/createLocalSnapshotThatDoesNotExist/);
+    expect(CHECKPOINT).not.toMatch(/createCheckpointThatDoesNotExist/);
   });
 });
 
@@ -153,17 +153,17 @@ describe('the label reaches the snapshot', () => {
    * the creation test stays green. The row lands unlabelled, §4.12's restore list shows an anonymous
    * checkpoint where the baseline should be, and nothing throws.
    */
-  it('forwards it into createLocalSnapshot', () => {
+  it('forwards it into createCheckpoint', () => {
     expect(SNAPSHOT_CALL).toMatch(/label:\s*options\?\.label/);
   });
 
   /**
    * CONTROL — the ordinary checkpoint fields are still there. Without this, a change that passed ONLY
-   * the label (dropping `files` or `messageId`) satisfies the rule above while writing a checkpoint that
+   * the label (dropping `photo` or `messageId`) satisfies the rule above while writing a checkpoint that
    * restores nothing, or one that cannot anchor "restore to before this change".
    */
-  it('CONTROL: still writes the files and the message id', () => {
-    expect(SNAPSHOT_CALL).toContain('files');
+  it('CONTROL: still writes the photo and the message id', () => {
+    expect(SNAPSHOT_CALL).toContain('photo');
     expect(SNAPSHOT_CALL).toContain('messageId');
     expect(SNAPSHOT_CALL).toContain('projectId');
   });
@@ -171,8 +171,7 @@ describe('the label reaches the snapshot', () => {
 
 describe('a skipped checkpoint is loud', () => {
   /**
-   * 🔴 The two branches that return without writing — no project id, no database — mean undo and crash
-   * recovery do not cover this change. They were `logger.warn` only, which is invisible to the person
+   * 🔴 The branch that returns without writing — no project id — means undo does not cover this change. It was `logger.warn` only, which is invisible to the person
    * whose work it is.
    *
    * That is the same shape T17c already had to fix one screen below (a console-only `.catch(() => {})`
@@ -218,9 +217,9 @@ describe('the label constant', () => {
   });
 
   /**
-   * 🔴 Not a `kind`. `LocalSnapshot.kind` is a closed union (`'top-up'`) that changes how the row is
+   * 🔴 Not a `kind`. `Checkpoint.kind` is a closed union (`'top-up'`) that changes how the row is
    * TREATED — `selectRestoreTarget` resolves `'after'` to the last match because of it, and
-   * `amendLocalSnapshot` refuses any row that is not one. A baseline is an ordinary checkpoint that
+   * `UndoHistory.amend` refuses any row that is not one. A baseline is an ordinary checkpoint that
    * happens to have a name; expressing it as a kind would silently opt it into amend-in-place and make
    * the starter overwritable by the next top-up.
    */

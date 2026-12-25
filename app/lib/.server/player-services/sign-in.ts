@@ -30,6 +30,7 @@ import { appUrlForRequest } from '~/lib/.server/platform-urls';
 import type { UserRateLimitRule } from '~/lib/.server/security/user-rate-limit';
 import { getUser } from '~/lib/.server/supabase/auth';
 import { isValidGameId } from '~/lib/game-backend/game-id';
+import { signInReturnAddress } from '~/lib/preview/sign-in-return';
 import { createScopedLogger } from '~/utils/logger';
 import { readPlayerServicesConfig, type PlayerServicesConfig } from './config';
 import { discordAuthorizeAddress, identifyDiscordPlayer } from './discord';
@@ -45,6 +46,7 @@ import {
   sha256Hex,
   type PublicRefusalReason,
 } from './public-answers';
+import { openingAnswer } from './preview-return-page';
 import { pageAnswer, renderQuestionPage, renderRefusalPage, type RefusalKind } from './question-page';
 import { isReturnAddressAllowed, publishedTitleAt } from './return-addresses';
 import { signSignInStatement } from './statement';
@@ -117,6 +119,9 @@ const VERIFIER_PATTERN = /^[A-Za-z0-9_-]{43,128}$/;
 
 /** An id this server made with `randomToken(32)`: a sign-in id, a question id or a code. */
 const ISSUED_ID_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+/** The field that says the opening page was already shown. */
+const OPENED_FIELD = 'opened';
 
 /** The longest return address accepted, in characters. */
 const MAXIMUM_RETURN_ADDRESS_LENGTH = 2048;
@@ -216,17 +221,30 @@ export async function resolveGame(gameKey: unknown, context: unknown, now: numbe
  * page with status 400 and never a redirect. Only after the address passed is anything sent back to it: a server
  * without Player Services, an ended plan or a store fault returns `cwx_error=unavailable`.
  *
+ * A sign-in for a game in the App Builder's preview first answers the opening page, and returns to
+ * `/players/sign-in/preview`, which hands it to the tab with the game open (`lib/preview/sign-in-return.ts`).
+ *
  * @param request - The request of the game's page.
  * @param context - The Remix load context.
  * @param now - The current time, in milliseconds since the epoch.
  * @returns A 302 to Discord's authorize screen, a 302 back to the game with an error, or a refusal page.
  */
 export async function startSignIn(request: Request, context: unknown, now: number): Promise<Response> {
+  const appOrigin = appOriginOf(request, context);
+  const address = new URL(request.url);
+
+  // Before anything is looked up: the game behind the popup needs the popup's first page at once (`openingAnswer`).
+  if (originOf(address.searchParams.get('return') ?? '') === appOrigin && !address.searchParams.has(OPENED_FIELD)) {
+    address.searchParams.set(OPENED_FIELD, '1');
+
+    return openingAnswer(`${address.pathname}${address.search}`);
+  }
+
   if (await isOverPublicLimit(request, 'sign-in', SIGN_IN_PAGE_LIMIT, now)) {
     return refusalPage('busy', HTTP_TOO_MANY_REQUESTS);
   }
 
-  const query = new URL(request.url).searchParams;
+  const query = address.searchParams;
   const gameKey = query.get('game') ?? '';
   const returnTo = query.get('return') ?? '';
   const challenge = query.get('challenge') ?? '';
@@ -249,17 +267,19 @@ export async function startSignIn(request: Request, context: unknown, now: numbe
     return refusalPage('invalid');
   }
 
-  const appOrigin = appOriginOf(request, context);
-
   if (!(await mayReturnTo(game, returnTo, returnOrigin, appOrigin, request, context))) {
     return refusalPage('address');
   }
 
+  // The preview hides its prefix from the game, so the page a game there asks for is one of the App Builder's own.
+  const backTo = returnOrigin === appOrigin ? signInReturnAddress(appOrigin, gameKey, returnTo) : returnTo;
   const config = readPlayerServicesConfig(context);
-  const signInId = config ? await openSignIn(game, config, { returnTo, clientState, challenge }, context, now) : null;
+  const signInId = config
+    ? await openSignIn(game, config, { returnTo: backTo, clientState, challenge }, context, now)
+    : null;
 
   if (!config || !signInId) {
-    return errorReturn(returnTo, clientState, 'unavailable');
+    return errorReturn(backTo, clientState, 'unavailable');
   }
 
   return redirectAnswer(discordAuthorizeAddress(config, signInId, `${appOrigin}${CALLBACK_PATH}`));

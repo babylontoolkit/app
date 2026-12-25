@@ -31,8 +31,6 @@ import { bootProgress } from '~/lib/stores/boot-progress';
  * the file body, so a plain `const` above them is still in its temporal dead zone when they run.
  */
 const seams = vi.hoisted(() => ({
-  db: { name: 'boltHistory' } as unknown as IDBDatabase,
-
   applyBranchTree: vi.fn(),
 
   listBranches: vi.fn(),
@@ -88,7 +86,6 @@ vi.mock('~/lib/persistence/useChatHistory', async () => {
   const { atom: makeAtom } = await import('nanostores');
 
   return {
-    db: seams.db,
     repoStatus: makeAtom<{ linked: boolean; branch?: string; provider?: string } | undefined>(undefined),
     unsavedWork: makeAtom<boolean>(false),
   };
@@ -236,7 +233,6 @@ describe('switching branches', () => {
         files: TREE,
         branch: 'feature/boost-pads',
         operation: 'switch',
-        db: seams.db,
       }),
     );
   });

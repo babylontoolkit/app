@@ -14,6 +14,7 @@ import { bufferWatchEvents } from '~/utils/buffer';
 import { WORK_DIR } from '~/utils/constants';
 import { computeFileModifications } from '~/utils/diff';
 import { planRestore } from '~/lib/persistence/restore-plan';
+import type { ProjectSource } from '~/lib/local-project/undo-history';
 import { createScopedLogger } from '~/utils/logger';
 import { unreachable } from '~/utils/unreachable';
 import {
@@ -1029,6 +1030,37 @@ export class FilesStore {
   }
 
   /**
+   * The whole project as something to read file by file, for a checkpoint (SPEC §4.12): the sandbox's own bytes, one
+   * file in memory at a time, never the project as one map.
+   */
+  async openForReading(): Promise<ProjectSource> {
+    const sandbox = await this.#sandbox;
+    const entries = Object.entries(this.files.get()).map(
+      ([key, dirent]) => [toProjectRelativePath(key), dirent] as const,
+    );
+    const files = new Map(entries.filter(([rel, dirent]) => rel && dirent?.type === 'file'));
+
+    return {
+      files: [...files.keys()],
+      folders: entries.filter(([rel, dirent]) => rel && dirent?.type === 'folder').map(([rel]) => rel),
+      read: async (rel) => {
+        try {
+          return await sandbox.fs.readFile(rel);
+        } catch (error) {
+          const dirent = files.get(rel);
+
+          // The map holds the text of a text file. A binary has its bytes in the sandbox only, so there it is an error.
+          if (dirent?.type === 'file' && !dirent.isBinary) {
+            return new TextEncoder().encode(dirent.content);
+          }
+
+          throw error;
+        }
+      },
+    };
+  }
+
+  /**
    * Serialize the whole project for transport (snapshot / share build / GitHub sync),
    * reading real bytes for every binary file. Binaries arrive base64-encoded; text is
    * carried verbatim. A snapshot→restore round-trip is byte-exact.
@@ -1218,13 +1250,13 @@ export class FilesStore {
      * entry anyway (this used to pass `restorable` wholesale) creates a phantom: a map key with no
      * file behind it. Every later `serializeFiles({ strict: true })` then reads that key off disk,
      * gets ENOENT, and throws `IncompleteSerializationError` — and strict serialize is what
-     * `checkpointProject` runs, so it returns before `createLocalSnapshot`. The
+     * `checkpointProject` runs, so it returns before `createCheckpoint`. The
      * result is a project that silently keeps NO local checkpoint, on every turn, for as long as the phantom survives — and because the phantom is
      * re-recorded from the same incoming map on every mount, it survives forever.
      *
      * That is not hypothetical. MEASURED on a repo-mounted project (2026-08-09): four consecutive
      * file-writing turns, two of them fully settled and billed, produced exactly ONE local
-     * snapshot — the "Loaded from repository" mount itself (`nextSeq: 1`, so `createLocalSnapshot`
+     * snapshot — the "Loaded from repository" mount itself (`nextSeq: 1`, so `createCheckpoint`
      * ran once). On reload the mount read that seq-0 snapshot as the whole truth and every AI edit
      * since was gone. Binaries are the only entries serialize reads from disk (text comes from the
      * map), which is why the symptom presents as "every binary in the project failed at once".

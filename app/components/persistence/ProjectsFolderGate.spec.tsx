@@ -184,7 +184,7 @@ describe('the gate is tied to the workspace', () => {
       /!failure && !isProjectOnDisk\(pid\)[\s\S]{0,300}reportBootFailure\([\s\S]{0,200}return;\s*\}\s*if \(!failure\)/,
     );
     expect(source, 'a mount that ends without a folder fails').toMatch(
-      /await ensureFolderForProject\(pid, .*\);\s*\}\s*if \(!isProjectOnDisk\(pid\)\) \{[\s\S]{0,200}throw new Error/,
+      /await ensureFolderForProject\(pid, .*\);[\s\S]{0,250}\}\s*if \(!isProjectOnDisk\(pid\)\) \{[\s\S]{0,200}throw new Error/,
     );
     expect(source, 'nothing is mounted empty').not.toMatch(/lastMount = \{ source: 'empty' \}/);
 

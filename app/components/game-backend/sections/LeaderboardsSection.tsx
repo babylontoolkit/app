@@ -20,9 +20,25 @@
  * edited or archived here is written back to the file, so the next sync does not undo the panel.
  */
 import { useStore } from '@nanostores/react';
-import { useCallback, useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import { toast } from 'react-toastify';
 import type { BackendCallRefusal, BackendCallResult } from '~/lib/game-backend/backend-api';
+import {
+  MAXIMUM_IMPORT_FILE_BYTES,
+  readBoardImport,
+  type BoardImport,
+  type BoardImportCheck,
+} from '~/lib/game-backend/board-import';
 import { isValidGameId } from '~/lib/game-backend/game-id';
 import { callPlayerServicesRoute } from '~/lib/game-backend/player-services-api';
 import {
@@ -30,7 +46,11 @@ import {
   removePanelBoardFromFile,
   simpleBoardSyncStore,
 } from '~/lib/game-backend/simple-board-sync';
-import { isNoticeableSyncResult } from '~/lib/game-backend/simple-boards';
+import {
+  isNoticeableSyncResult,
+  MAXIMUM_SIMPLE_BOARD_ENTRIES,
+  MAXIMUM_SIMPLE_BOARDS,
+} from '~/lib/game-backend/simple-boards';
 import { openBackendPanel } from '~/lib/stores/game-backend-panel';
 import type {
   BoardEntriesPage,
@@ -40,6 +60,7 @@ import type {
   BoardKind,
   BoardReset,
   BoardScoreFormat,
+  BoardsImportAnswer,
   BoardSortOrder,
   BoardView,
   BoardVisibility,
@@ -86,8 +107,7 @@ export const SIMPLE_BOARDS_HEADING = 'Simple leaderboards (CODEWRX)';
 export const CUSTOM_BOARDS_HEADING = 'Custom leaderboards (your Game Backend)';
 
 /** What a game without a Game Backend reads where its custom boards would be. */
-export const CUSTOM_BOARDS_NEED_BACKEND_TEXT =
-  'Seasons, Competitive boards and more than 5 boards need a Game Backend.';
+export const CUSTOM_BOARDS_NEED_BACKEND_TEXT = `Seasons, Competitive boards, running totals, more than ${MAXIMUM_SIMPLE_BOARDS} boards and more than the top ${MAXIMUM_SIMPLE_BOARD_ENTRIES} scores need a Game Backend.`;
 
 /** What the simple boards read on an App Builder that has no player store yet. */
 const SIMPLE_BOARDS_NOT_SET_UP_TEXT = 'CODEWRX Player Services are not set up on this server yet.';
@@ -95,8 +115,8 @@ const SIMPLE_BOARDS_NOT_SET_UP_TEXT = 'CODEWRX Player Services are not set up on
 /** The badge of a simple board the settings file lists. */
 export const LISTED_IN_FILE_TEXT = 'In game-backend.json';
 
-/** How many simple boards a game may have, as the list says it beside **New board**. */
-const SIMPLE_BOARD_LIMIT_TEXT = '5 at most';
+/** How many simple boards a game may have and what each holds, as the list says it beside **New board**. */
+export const SIMPLE_BOARD_LIMIT_TEXT = `${MAXIMUM_SIMPLE_BOARDS} at most, top ${MAXIMUM_SIMPLE_BOARD_ENTRIES} each`;
 
 /** Where a set of boards lives: the developer's Game Backend, or CODEWRX Player Services. */
 export type BoardsHomeKind = 'backend' | 'codewrx';
@@ -149,6 +169,9 @@ const KEEP_CHOICES: readonly Choice<BoardKeep>[] = [
   { value: 'total', label: 'The total of their scores' },
 ];
 
+/** Which score of a player a simple board keeps: it stores its top scores only, so it cannot add up a total. */
+const SIMPLE_KEEP_CHOICES = KEEP_CHOICES.filter((choice) => choice.value !== 'total');
+
 /** When the board starts a new season. */
 const RESET_CHOICES: readonly Choice<BoardReset>[] = [
   { value: 'never', label: 'Never' },
@@ -194,6 +217,7 @@ export interface BoardFormText extends Omit<BoardForm, 'minimumScore' | 'maximum
 export type LeaderboardsRequest =
   | { action: 'list' }
   | { action: 'save'; create: boolean; board: BoardForm }
+  | { action: 'import'; boards: BoardForm[] }
   | { action: 'visibility'; boardId: string; visibility: BoardVisibility }
   | { action: 'new-season'; boardId: string }
   | { action: 'entries'; boardId: string; season: number | null; page: number }
@@ -505,7 +529,12 @@ function BoardFormCard({ home, editing, otherHomeBoardIds, isBusy, onSave, onCan
   const isSimple = home === 'codewrx';
   const newBoardTitle = isSimple ? 'New simple board' : 'New board';
   const title = isNew ? newBoardTitle : `Edit ${editing.name}`;
-  const [form, setForm] = useState<BoardFormText>(editing === null ? NEW_BOARD_FORM : formTextOf(editing));
+  const [form, setForm] = useState<BoardFormText>(() => {
+    const text = editing === null ? NEW_BOARD_FORM : formTextOf(editing);
+
+    // An older simple board may still say `total`, which its choices no longer offer.
+    return isSimple && text.keep === 'total' ? { ...text, keep: 'best' } : text;
+  });
   const [isBoardIdTouched, setIsBoardIdTouched] = useState(!isNew);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -596,7 +625,7 @@ function BoardFormCard({ home, editing, otherHomeBoardIds, isBusy, onSave, onCan
         />
         <ChoiceField
           label="Each player keeps"
-          choices={KEEP_CHOICES}
+          choices={isSimple ? SIMPLE_KEEP_CHOICES : KEEP_CHOICES}
           value={form.keep}
           onChange={(value) => change('keep', value)}
         />
@@ -711,14 +740,23 @@ function BoardRow({
   onEdit,
   onVisibility,
 }: BoardRowProps) {
+  const [isConfirmingArchive, setIsConfirmingArchive] = useState(false);
+
+  // Archiving a simple board deletes its scores, including any posted since this list was read, so it always asks.
+  const mustConfirmArchive = home === 'codewrx';
+
+  const archive = () => {
+    if (mustConfirmArchive && !isConfirmingArchive) {
+      setIsConfirmingArchive(true);
+      return;
+    }
+
+    setIsConfirmingArchive(false);
+    onVisibility(board, 'archived');
+  };
+
   const hasSeasons = home === 'backend';
-  const rankingRules = [
-    board.sortOrder === 'high' ? 'Highest first' : 'Lowest first',
-    board.scoreFormat === 'time' ? 'time' : 'number',
-    `keeps ${board.keep}`,
-  ];
-  const seasonRules = hasSeasons ? [`new season: ${labelOf(RESET_CHOICES, board.reset).toLowerCase()}`] : [];
-  const rules = [...rankingRules, ...seasonRules].join(' · ');
+  const rules = rulesTextOf(board, hasSeasons);
 
   return (
     <tr
@@ -794,12 +832,17 @@ function BoardRow({
           {board.visibility !== 'archived' && (
             <button
               type="button"
-              className={PANEL_SECONDARY_BUTTON}
-              aria-label={`Archive ${board.name}`}
+              className={isConfirmingArchive ? PANEL_DANGER_BUTTON : PANEL_SECONDARY_BUTTON}
+              aria-label={isConfirmingArchive ? `Archive ${board.name} and delete its scores` : `Archive ${board.name}`}
               disabled={isBusy}
-              onClick={() => onVisibility(board, 'archived')}
+              onClick={archive}
             >
-              Archive
+              {isConfirmingArchive ? 'Archive and delete its scores' : 'Archive'}
+            </button>
+          )}
+          {isConfirmingArchive && (
+            <button type="button" className={PANEL_SECONDARY_BUTTON} onClick={() => setIsConfirmingArchive(false)}>
+              Keep it
             </button>
           )}
         </div>
@@ -822,6 +865,9 @@ interface BoardListCardProps {
   /** The board IDs the settings file's `defaultLeaderboards` lists. */
   listedBoardIds: string[];
   onNew: () => void;
+
+  /** Called with a chosen boards file. A home without it has no **Import boards**. */
+  onImportFile?: (file: File) => void;
   onRefresh: () => void;
   onOpen: (board: BoardView) => void;
   onEdit: (board: BoardView) => void;
@@ -829,7 +875,7 @@ interface BoardListCardProps {
 }
 
 /**
- * Every board of the game in one home, with **New board**.
+ * Every board of the game in one home, with **New board** and, for custom boards, **Import boards**.
  * @param props - The home, its list and what the controls do.
  * @returns The card.
  */
@@ -841,23 +887,57 @@ function BoardListCard({
   openBoardId,
   listedBoardIds,
   onNew,
+  onImportFile,
   onRefresh,
   onOpen,
   onEdit,
   onVisibility,
 }: BoardListCardProps) {
   const isSimple = home === 'codewrx';
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const chooseFile = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+
+    // Emptied, so choosing the same file again after a fix is a change too.
+    event.target.value = '';
+
+    if (file !== undefined) {
+      onImportFile?.(file);
+    }
+  };
 
   return (
     <div className={classNames(PANEL_CARD, 'flex flex-col gap-3')}>
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className={PANEL_HEADING}>This game's boards</h3>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {isSimple && <span className="text-xs text-bolt-elements-textTertiary">{SIMPLE_BOARD_LIMIT_TEXT}</span>}
           <button type="button" className={PANEL_SECONDARY_BUTTON} disabled={isBusy} onClick={onRefresh}>
             <span className="i-ph:arrow-clockwise" aria-hidden="true" />
             Read again
           </button>
+          {onImportFile !== undefined && (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                aria-label="Boards file"
+                onChange={chooseFile}
+              />
+              <button
+                type="button"
+                className={PANEL_SECONDARY_BUTTON}
+                disabled={isBusy || list === null}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <span className="i-ph:upload-simple" aria-hidden="true" />
+                Import boards
+              </button>
+            </>
+          )}
           <button type="button" className={PANEL_PRIMARY_BUTTON} disabled={isBusy} onClick={onNew}>
             <span className="i-ph:plus" aria-hidden="true" />
             New board
@@ -865,8 +945,10 @@ function BoardListCard({
         </div>
       </div>
       <p className={PANEL_TEXT}>
-        Shown boards are listed in the game. Hidden boards take scores while you prepare them; archived boards keep
-        their scores and take no more.
+        Shown boards are listed in the game. Hidden boards take scores while you prepare them;{' '}
+        {isSimple
+          ? `archiving a board deletes its scores, and it takes no more. Each board keeps its top ${MAXIMUM_SIMPLE_BOARD_ENTRIES} scores.`
+          : 'archived boards keep their scores and take no more.'}
       </p>
 
       {list === null && <p className={PANEL_TEXT}>Reading this game's boards…</p>}
@@ -1092,8 +1174,10 @@ function BoardEntriesCard({
         </div>
       </div>
       <p className={PANEL_TEXT}>
-        Removing a score takes it off the board for good. Hiding a player leaves them out of every board of this game;
-        their scores are kept and come back when you show them again.
+        Removing a score takes it off the board for good. Hiding a player leaves them out of every board of this game;{' '}
+        {hasSeasons
+          ? 'their scores are kept and come back when you show them again.'
+          : 'their scores come back when you show them again, unless other players have filled the board.'}
       </p>
 
       {entriesPage === null && <p className={PANEL_TEXT}>Reading the scores…</p>}
@@ -1167,8 +1251,170 @@ function BoardEntriesCard({
   );
 }
 
+/**
+ * A board's rules in one line, e.g. "Lowest first · time · keeps best · new season: never".
+ * @param board - The board.
+ * @param hasSeasons - Whether to say when a new season starts.
+ * @returns The line.
+ */
+function rulesTextOf(board: BoardForm, hasSeasons: boolean): string {
+  const rankingRules = [
+    board.sortOrder === 'high' ? 'Highest first' : 'Lowest first',
+    board.scoreFormat === 'time' ? 'time' : 'number',
+    `keeps ${board.keep}`,
+  ];
+  const resetText = labelOf(RESET_CHOICES, board.reset);
+  const seasonRules = hasSeasons ? [`new season: ${resetText.charAt(0).toLowerCase()}${resetText.slice(1)}`] : [];
+
+  return [...rankingRules, ...seasonRules].join(' · ');
+}
+
+/**
+ * A number of boards in words.
+ * @param count - The number.
+ * @returns "1 board" or "44 boards".
+ */
+function boardCountText(count: number): string {
+  return count === 1 ? '1 board' : `${count} boards`;
+}
+
+/** What the import card shows and does. */
+interface BoardImportCardProps {
+  fileName: string;
+  check: BoardImportCheck;
+  isBusy: boolean;
+  onImport: (boards: BoardForm[]) => void;
+  onCancel: () => void;
+}
+
+/**
+ * A chosen boards file before anything is made: its new boards, the ones the game already has and the ones that
+ * cannot be made, with the button that makes the new ones.
+ * @param props - The file, what it holds and what the buttons do.
+ * @returns The card.
+ */
+function BoardImportCard({ fileName, check, isBusy, onImport, onCancel }: BoardImportCardProps) {
+  const title = `Import ${fileName}`;
+
+  return (
+    <section className={classNames(PANEL_CARD, 'flex flex-col gap-3')} aria-label={title}>
+      <h3 className={classNames(PANEL_HEADING, 'break-all')}>{title}</h3>
+      {check.ok ? (
+        <BoardImportContents boards={check.boards} />
+      ) : (
+        <p className="text-sm text-red-600 dark:text-red-400" role="alert">
+          {check.message}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {check.ok && check.boards.newBoards.length > 0 && (
+          <button
+            type="button"
+            className={PANEL_PRIMARY_BUTTON}
+            disabled={isBusy}
+            onClick={() => onImport(check.boards.newBoards)}
+          >
+            {isBusy ? 'Creating…' : `Create ${boardCountText(check.boards.newBoards.length)}`}
+          </button>
+        )}
+        <button type="button" className={PANEL_SECONDARY_BUTTON} disabled={isBusy} onClick={onCancel}>
+          {check.ok && check.boards.newBoards.length > 0 ? 'Cancel' : 'Close'}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * What a readable boards file holds.
+ * @param props - The file's boards, compared with the game's.
+ * @returns The refused boards, a line on the ones already there, and the list of new ones.
+ */
+function BoardImportContents({ boards }: { boards: BoardImport }) {
+  const { newBoards, existingBoardIds, problems } = boards;
+
+  return (
+    <>
+      {problems.length > 0 && (
+        <div role="alert" className="flex flex-col gap-1 text-sm text-red-600 dark:text-red-400">
+          <p>{boardCountText(problems.length)} cannot be created:</p>
+          <ul className="modern-scrollbar max-h-40 list-disc overflow-y-auto pl-5">
+            {problems.map((problem) => (
+              <li key={problem.position}>
+                {problem.boardId ?? `Entry ${problem.position}`}: {problem.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {existingBoardIds.length > 0 && (
+        <p className={PANEL_TEXT}>
+          Already in this game: {boardCountText(existingBoardIds.length)}. Nothing about them or their scores changes.
+        </p>
+      )}
+      {newBoards.length === 0 ? (
+        <p className={PANEL_TEXT}>Nothing new to create.</p>
+      ) : (
+        <div className="modern-scrollbar max-h-72 overflow-auto">
+          <table className="w-full text-left text-sm text-bolt-elements-textSecondary" aria-label="New boards">
+            <thead className="text-xs uppercase tracking-wide text-bolt-elements-textTertiary">
+              <tr>
+                <th className="pb-2 pr-3 font-medium">New board</th>
+                <th className="pb-2 pr-3 font-medium">Kind</th>
+                <th className="pb-2 pr-3 font-medium">Rules</th>
+                <th className="pb-2 font-medium">Scores taken</th>
+              </tr>
+            </thead>
+            <tbody>
+              {newBoards.map((board) => (
+                <tr key={board.boardId} className="border-t border-bolt-elements-borderColor">
+                  <td className="py-1.5 pr-3">
+                    <div className="flex flex-col">
+                      <span className="text-bolt-elements-textPrimary">{board.name}</span>
+                      <span className="font-mono text-xs text-bolt-elements-textTertiary">{board.boardId}</span>
+                    </div>
+                  </td>
+                  <td className="py-1.5 pr-3 text-xs">{labelOf(KIND_CHOICES, board.kind)}</td>
+                  <td className="py-1.5 pr-3 text-xs">{rulesTextOf(board, true)}</td>
+                  <td className="py-1.5 text-xs tabular-nums">{scoreRangeTextOf(board)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}
+
+/**
+ * The scores a board takes, shown the way it shows a score.
+ * @param board - The board.
+ * @returns "Any", "from 1", "up to 60" or "0:10.000 to 1:00:00.000".
+ */
+function scoreRangeTextOf(board: BoardForm): string {
+  const minimum = board.minimumScore === null ? null : formatScore(board.minimumScore, board.scoreFormat);
+  const maximum = board.maximumScore === null ? null : formatScore(board.maximumScore, board.scoreFormat);
+
+  if (minimum !== null && maximum !== null) {
+    return `${minimum} to ${maximum}`;
+  }
+
+  if (minimum !== null) {
+    return `from ${minimum}`;
+  }
+
+  return maximum === null ? 'Any' : `up to ${maximum}`;
+}
+
 /** Which board form is open: none, a new board, or one board being edited. */
 type FormState = { mode: 'closed' } | { mode: 'new' } | { mode: 'edit'; board: BoardView };
+
+/** A boards file the developer chose: its name and its text, or `null` for one too large to read. */
+interface ChosenBoardsFile {
+  name: string;
+  text: string | null;
+}
 
 /** Where a set of boards lives, and how the panel reaches it. */
 interface BoardsHome {
@@ -1219,6 +1465,7 @@ function BoardsPanel({
   const [entriesPage, setEntriesPage] = useState<BoardEntriesPage | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [refusal, setRefusal] = useState<BackendCallRefusal | null>(null);
+  const [boardsFile, setBoardsFile] = useState<ChosenBoardsFile | null>(null);
 
   const loadList = useCallback(async () => {
     const answer = await home.call<LeaderboardsList>({ action: 'list' });
@@ -1291,6 +1538,21 @@ function BoardsPanel({
     return true;
   };
 
+  const chooseBoardsFile = async (file: File) => {
+    setRefusal(null);
+    setFormState({ mode: 'closed' });
+    setBoardsFile({ name: file.name, text: file.size > MAXIMUM_IMPORT_FILE_BYTES ? null : await file.text() });
+  };
+
+  const importBoards = async (boards: BoardForm[]) => {
+    const imported = await change<BoardsImportAnswer>({ action: 'import', boards });
+
+    if (imported !== null) {
+      toast.success(`${boardCountText(imported.created.length)} created.`);
+      setBoardsFile(null);
+    }
+  };
+
   const setVisibility = async (board: BoardView, visibility: BoardVisibility) => {
     if (await change<BoardView>({ action: 'visibility', boardId: board.boardId, visibility })) {
       toast.success(`${board.name} is ${VISIBILITY_LABELS[visibility].toLowerCase()}.`);
@@ -1341,11 +1603,21 @@ function BoardsPanel({
         openBoardId={openBoardId}
         listedBoardIds={listedBoardIds}
         onNew={() => setFormState({ mode: 'new' })}
+        onImportFile={home.kind === 'backend' ? (file) => void chooseBoardsFile(file) : undefined}
         onRefresh={() => void loadList()}
         onOpen={openBoard}
         onEdit={(board) => setFormState({ mode: 'edit', board })}
         onVisibility={(board, visibility) => void setVisibility(board, visibility)}
       />
+      {boardsFile !== null && (
+        <BoardImportCard
+          fileName={boardsFile.name}
+          check={boardImportCheckOf(boardsFile, list, otherHomeBoardIds)}
+          isBusy={isBusy}
+          onImport={(boards) => void importBoards(boards)}
+          onCancel={() => setBoardsFile(null)}
+        />
+      )}
       {formState.mode !== 'closed' && (
         <BoardFormCard
           key={formState.mode === 'edit' ? formState.board.boardId : 'new'}
@@ -1372,6 +1644,25 @@ function BoardsPanel({
       )}
     </div>
   );
+}
+
+/**
+ * What a chosen boards file holds, compared with the boards the game has now.
+ * @param file - The file.
+ * @param list - The game's custom boards.
+ * @param simpleBoardIds - The IDs of its simple boards.
+ * @returns The boards, or why the file is refused.
+ */
+function boardImportCheckOf(
+  file: ChosenBoardsFile,
+  list: LeaderboardsList | null,
+  simpleBoardIds: readonly string[],
+): BoardImportCheck {
+  if (file.text === null) {
+    return { ok: false, message: 'This file is too large to be a boards file.' };
+  }
+
+  return readBoardImport(file.text, list?.boards.map((board) => board.boardId) ?? [], simpleBoardIds);
 }
 
 /**
@@ -1416,7 +1707,12 @@ export function LeaderboardsSection({ projectId, status }: BackendSectionProps) 
   const writeSimpleBoardToFile = useCallback(
     (change: { board: BoardForm } | { boardId: string; visibility: BoardVisibility }) => {
       if ('board' in change) {
-        void recordPanelBoardInFile(projectId, change.board);
+        const { keep } = change.board;
+
+        // The route refuses a simple board that adds up a total, so none is ever written to the file.
+        if (keep !== 'total') {
+          void recordPanelBoardInFile(projectId, { ...change.board, keep });
+        }
       } else if (change.visibility === 'archived') {
         void removePanelBoardFromFile(projectId, change.boardId);
       }

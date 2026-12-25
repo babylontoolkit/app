@@ -1,11 +1,12 @@
--- CODEWRX Player Services store (codewrx-player-services D12, D13, D15, D17). Runs AFTER the kit's SQL files, on
--- the CODEWRX-owned store project only. Never listed in KIT_SQL_FILES: a developer's backend never gets it.
+-- CODEWRX Player Services (codewrx-player-services D13, D15, D17; one-platform-database D1 to D3). Runs AFTER the kit's
+-- SQL files, on Platform Services only: the one CODEWRX-owned database, which also holds the developers' accounts,
+-- credits and payments in `public`. Never listed in KIT_SQL_FILES: a developer's backend never gets it.
 
 create table if not exists codewrx_private.platform_info (
   id int primary key default 1 check (id = 1),
   version int not null
 );
-insert into codewrx_private.platform_info (id, version) values (1, 1)
+insert into codewrx_private.platform_info (id, version) values (1, 3)
 on conflict (id) do update set version = excluded.version;
 
 -- Which players agreed to tell which game who they are (spec D6).
@@ -42,6 +43,24 @@ create table if not exists codewrx_private.platform_sessions (
 );
 create index if not exists platform_sessions_by_player on codewrx_private.platform_sessions (game_id, discord_id);
 
+-- A player is never an account of the platform: this database also holds the developers' accounts, and an
+-- account in auth.users would get a developer profile. The kit's links to auth.users go, on this database only.
+do $$
+declare
+  account_link record;
+begin
+  for account_link in
+    select link.conrelid::regclass as table_name, link.conname as constraint_name
+      from pg_catalog.pg_constraint as link
+     where link.contype = 'f'
+       and link.confrelid = 'auth.users'::regclass
+       and link.connamespace in ('codewrx'::regnamespace, 'codewrx_private'::regnamespace)
+  loop
+    execute format('alter table %s drop constraint %I', account_link.table_name, account_link.constraint_name);
+  end loop;
+end;
+$$;
+
 alter table codewrx_private.platform_info enable row level security;
 alter table codewrx_private.platform_consents enable row level security;
 alter table codewrx_private.platform_sign_ins enable row level security;
@@ -77,16 +96,24 @@ begin
 end;
 $$;
 
--- Keeps what Discord said about a player, the way the kit's access-token hook writes it.
+-- The user id of a player, from the players alone. The kit's own version reads auth.users, where a developer who signs
+-- in with Discord would be taken for a player.
+create or replace function codewrx_private.user_id_for_discord(discord_id text)
+returns uuid language sql stable security definer set search_path = '' as $$
+  select player.user_id from codewrx_private.players as player where player.discord_id = user_id_for_discord.discord_id;
+$$;
+
+-- Keeps what Discord said about a player. The first sign-in gives them a random user id, which is no account; two first
+-- sign-ins at once end in one row.
 create or replace function codewrx_private.platform_record_player(
-  user_id uuid, discord_id text, username text, display_name text, avatar_url text)
+  discord_id text, username text, display_name text, avatar_url text)
 returns void language plpgsql security definer set search_path = '' as $$
 begin
   insert into codewrx_private.players (user_id, discord_id, username, display_name, avatar_url)
-  values (platform_record_player.user_id, platform_record_player.discord_id,
+  values (gen_random_uuid(), platform_record_player.discord_id,
           left(lower(trim(coalesce(platform_record_player.username, ''))), 32),
           coalesce(nullif(platform_record_player.display_name, ''), 'Player'), platform_record_player.avatar_url)
-  on conflict on constraint players_pkey do update
+  on conflict on constraint players_discord_id_key do update
     set username = excluded.username, display_name = excluded.display_name, avatar_url = excluded.avatar_url;
 end;
 $$;
@@ -111,13 +138,70 @@ begin
 end;
 $$;
 
+-- How many scores one simple board holds: its top 10, so at most 50 a game with the 5 boards. CODEWRX's own limit,
+-- never a game's setting. 🔴 The same number as MAXIMUM_SIMPLE_BOARD_ENTRIES in app/lib/game-backend/simple-boards.ts;
+-- simple-board-cap.spec.ts fails when they differ. A developer's own Game Backend never gets this file: no limit there.
+create or replace function codewrx_private.platform_most_board_entries()
+returns int language sql immutable security definer set search_path = '' as $$
+  select 10;
+$$;
+
+-- Makes the posts to one board, and its archiving, wait for each other until the transaction ends, so two posts at
+-- once cannot leave an eleventh score.
+create or replace function codewrx_private.platform_lock_board(game_id text, board_id text)
+returns void language sql security definer set search_path = '' as $$
+  select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(
+    'platform_board:' || platform_lock_board.game_id || ':' || platform_lock_board.board_id, 0));
+$$;
+
+-- Deletes every row of a board but its best ones: scores below the top 10, scores that were only marked removed, and
+-- everything on an archived board. Equal scores rank by who was first. A hidden player's score comes last, so it
+-- never takes a place from a player the board shows.
+create or replace function codewrx_private.platform_trim_board(game_id text, board_id text)
+returns void language sql security definer set search_path = '' as $$
+  delete from codewrx_private.scores as entry
+   where entry.game_id = platform_trim_board.game_id
+     and entry.board_id = platform_trim_board.board_id
+     and entry.id not in (
+       select kept.id
+         from codewrx_private.scores as kept
+         join codewrx_private.boards as board on board.game_id = kept.game_id and board.board_id = kept.board_id
+        where kept.game_id = platform_trim_board.game_id
+          and kept.board_id = platform_trim_board.board_id
+          and kept.season = board.current_season
+          and kept.removed_at is null
+          and board.visibility <> 'archived'
+        order by exists (select 1 from codewrx_private.hidden_players as hidden
+                          where hidden.game_id = kept.game_id and hidden.discord_id = kept.discord_id),
+                 case when board.sort_order = 'low' then kept.score else -kept.score end,
+                 kept.achieved_at, kept.id
+        limit codewrx_private.platform_most_board_entries());
+$$;
+
+-- Posts a score with the kit's own rules, then keeps the board to its top 10. Answers `{ "rank": null }` when the
+-- score did not make the board: nothing of it is stored.
 create or replace function codewrx_private.platform_post_score(
   game_id text, discord_id text, board_id text, score numeric, metadata jsonb)
 returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  posted jsonb;
 begin
   perform codewrx_private.platform_act_as(platform_post_score.discord_id);
-  return codewrx.post_score(platform_post_score.game_id, platform_post_score.board_id,
-                            platform_post_score.score, platform_post_score.metadata);
+  perform codewrx_private.platform_lock_board(platform_post_score.game_id, platform_post_score.board_id);
+
+  posted := codewrx.post_score(platform_post_score.game_id, platform_post_score.board_id,
+                               platform_post_score.score, platform_post_score.metadata);
+
+  perform codewrx_private.platform_trim_board(platform_post_score.game_id, platform_post_score.board_id);
+
+  if not exists (select 1 from codewrx_private.scores as entry
+                  where entry.game_id = platform_post_score.game_id
+                    and entry.board_id = platform_post_score.board_id
+                    and entry.discord_id = platform_post_score.discord_id) then
+    return jsonb_build_object('rank', null);
+  end if;
+
+  return posted;
 end;
 $$;
 
@@ -138,6 +222,7 @@ end;
 $$;
 
 -- Saves a simple board: Casual, never reset (the store runs no schedule), at most 5 that are not archived (spec D8).
+-- It cannot add up a total: a player outside the top 10 has no stored score to add to.
 create or replace function codewrx_private.platform_save_board(game_id text, board jsonb)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
@@ -146,6 +231,10 @@ declare
 begin
   if coalesce(board ->> 'kind', 'casual') <> 'casual' then
     raise exception using message = 'competitive_board', errcode = 'P0001';
+  end if;
+
+  if board ->> 'keep' = 'total' then
+    raise exception using message = 'invalid_request', errcode = 'P0001';
   end if;
 
   is_new_board := not exists (
@@ -163,7 +252,8 @@ begin
 end;
 $$;
 
--- Shows, hides or archives a simple board. Bringing an archived board back counts against the 5.
+-- Shows, hides or archives a simple board. Bringing an archived board back counts against the 5. Archiving deletes
+-- the board's scores, so archived boards hold none.
 create or replace function codewrx_private.platform_set_board_visibility(game_id text, board_id text, visibility text)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
@@ -182,21 +272,30 @@ begin
     raise exception using message = 'limit_reached', errcode = 'P0001';
   end if;
 
+  if platform_set_board_visibility.visibility = 'archived' then
+    perform codewrx_private.platform_lock_board(
+      platform_set_board_visibility.game_id, platform_set_board_visibility.board_id);
+
+    delete from codewrx_private.scores as entry
+     where entry.game_id = platform_set_board_visibility.game_id
+       and entry.board_id = platform_set_board_visibility.board_id;
+  end if;
+
   return codewrx_private.board_set_visibility(
     platform_set_board_visibility.game_id, platform_set_board_visibility.board_id,
     platform_set_board_visibility.visibility);
 end;
 $$;
 
--- Removes one live score of one game. The kit's score_remove takes no game, and the store keeps every game's
--- scores under one id sequence, so the score is found through its own game first.
+-- Deletes one score of one game. The kit's score_remove takes no game and only marks the row, and the store keeps every
+-- game's scores under one id sequence, so the score is found through its own game and really deleted. `reason` is
+-- accepted and not kept.
 create or replace function codewrx_private.platform_remove_score(game_id text, score_id bigint, reason text)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 begin
-  perform codewrx_private.score_remove(entry.id, platform_remove_score.reason)
-     from codewrx_private.scores as entry
-    where entry.id = platform_remove_score.score_id and entry.game_id = platform_remove_score.game_id
-      and entry.removed_at is null;
+  delete from codewrx_private.scores as entry
+   where entry.id = platform_remove_score.score_id and entry.game_id = platform_remove_score.game_id
+     and entry.removed_at is null;
 
   if not found then
     raise exception using message = 'score_missing', errcode = 'P0001';
@@ -407,26 +506,32 @@ returns void language sql security definer set search_path = '' as $$
   delete from codewrx_private.games as game where game.game_id = platform_delete_game.game_id;
 $$;
 
--- Removes everything about one player but the account, and answers the account id for the caller to delete.
+-- Removes everything about one player, and answers whether the player was known.
 create or replace function codewrx_private.platform_delete_player(discord_id text)
-returns uuid language plpgsql security definer set search_path = '' as $$
+returns boolean language plpgsql security definer set search_path = '' as $$
 declare
-  player_user_id uuid;
+  player_user_id uuid := codewrx_private.user_id_for_discord(discord_id);
 begin
-  select player.user_id into player_user_id
-    from codewrx_private.players as player where player.discord_id = platform_delete_player.discord_id;
-
   delete from codewrx_private.platform_consents as consent where consent.discord_id = platform_delete_player.discord_id;
   delete from codewrx_private.platform_sessions as held where held.discord_id = platform_delete_player.discord_id;
   delete from codewrx_private.platform_sign_ins as waiting where waiting.discord_id = platform_delete_player.discord_id;
   delete from codewrx_private.scores as kept where kept.discord_id = platform_delete_player.discord_id;
   delete from codewrx_private.hidden_players as hidden where hidden.discord_id = platform_delete_player.discord_id;
+  delete from codewrx_private.score_post_rate as rate where rate.user_id = player_user_id;
+  delete from codewrx_private.players as player where player.user_id = player_user_id;
 
-  return player_user_id;
+  return player_user_id is not null;
 end;
 $$;
 
-revoke all on all tables in schema codewrx_private from public, anon, authenticated;
-grant all on all tables in schema codewrx_private to service_role;
-revoke execute on all functions in schema codewrx_private from public, anon, authenticated;
-grant execute on all functions in schema codewrx_private to service_role;
+-- 🔴 Deletes the scores over the limit, for a day when the limit is lowered. `player-services-store.mjs check` counts
+-- them first. A store already within the limit loses nothing, so this file stays safe to run again.
+select codewrx_private.platform_trim_board(board.game_id, board.board_id) from codewrx_private.boards as board;
+
+-- Only the server calls these schemas here, so the browser roles lose what the kit grants them on a developer's backend.
+revoke all on all tables in schema codewrx, codewrx_private from public, anon, authenticated;
+revoke all on all functions in schema codewrx, codewrx_private from public, anon, authenticated;
+revoke usage on schema codewrx, codewrx_private from public, anon, authenticated;
+grant usage on schema codewrx, codewrx_private to service_role;
+grant all on all tables in schema codewrx, codewrx_private to service_role;
+grant all on all functions in schema codewrx, codewrx_private to service_role;

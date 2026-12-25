@@ -23,8 +23,17 @@
  * tab's port and you'd get "No server on {instanceId}/{port}" 503s.
  */
 
-const SW_VERSION = 17;
+const SW_VERSION = 18;
 const DEFAULT_INSTANCE = "default";
+
+// Addresses of the HOST app that a game in a preview calls: CODEWRX Player
+// Services (sign-in, session, leaderboards). A preview shares the host's origin,
+// so without this list a game's call to them reached the pod's own dev server,
+// which answered 404 -- and no player could ever sign in from a preview. Exact
+// paths only: every other /api/... path of the game stays the pod's, and an
+// explicit /__virtual__/ or /__preview__/ address still names the pod.
+const HOST_SERVICE_PATH_RE =
+  /^\/(?:api\/players\/(?:services|session|leaderboards)|players\/sign-in(?:\/(?:callback|question|preview))?)\/?$/;
 
 let nextId = 1;
 // id -> { resolve, reject, port }
@@ -847,6 +856,9 @@ self.addEventListener("fetch", (event) => {
     if (request.mode === "navigate") markHostClient(resultingClientId);
     return;
   }
+
+  // 1c. the host's own player services, called by a game in a preview.
+  if (url.origin === self.location.origin && HOST_SERVICE_PATH_RE.test(url.pathname)) return;
 
   // 2. only same-origin (and localhost-alias) URLs can belong to a pod;
   //    cross-origin (fonts, CDNs) always passes through.

@@ -31,6 +31,13 @@ describe('detecting a platform-pointed backend', () => {
     expect(isPlatformBackend('https://plat4orm.supabase.co', ctx('https://plat4orm.supabase.co'))).toBe(true);
   });
 
+  it('flags it without any Player Services setting, since players live in the same project', () => {
+    vi.stubEnv('PLAYER_SERVICES_DISCORD_CLIENT_ID', '');
+    vi.stubEnv('PLAYER_SERVICES_DISCORD_CLIENT_SECRET', '');
+
+    expect(isPlatformBackend('https://plat4orm.supabase.co/rest/v1', ctx('https://plat4orm.supabase.co/'))).toBe(true);
+  });
+
   it('allows a genuinely different user backend', () => {
     expect(isPlatformBackend('user1234', ctx('https://plat4orm.supabase.co'))).toBe(false);
   });

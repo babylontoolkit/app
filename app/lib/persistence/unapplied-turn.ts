@@ -50,7 +50,7 @@ export interface UnappliedTurnFacts {
   hasFileActions: boolean;
 
   /**
-   * The message id recorded on the copy that was mounted (`LocalSnapshot.messageId`).
+   * The message id recorded on the copy that was mounted (`Checkpoint.messageId`).
    *
    * Equal to `lastAssistantMessageId` means that turn is already in the files — the ordinary, healthy
    * case after every successful generation, and the one that must never trigger anything.

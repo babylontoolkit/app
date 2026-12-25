@@ -51,7 +51,7 @@ vi.mock('~/lib/persistence/projects', () => ({ linkProjectToRepo: seams.linkProj
 vi.mock('~/lib/local-project', () => ({ projectFacts: atom<unknown>(undefined) }));
 
 vi.mock('~/lib/persistence/useChatHistory', () => ({ db: undefined }));
-vi.mock('~/lib/persistence/local-snapshots', () => ({ createLocalSnapshot: vi.fn() }));
+vi.mock('~/lib/persistence/checkpoints', () => ({ markSynced: vi.fn() }));
 vi.mock('~/lib/stores/workbench', () => ({ workbenchStore: { serializeFiles: vi.fn(), restoreFiles: vi.fn() } }));
 
 vi.mock('react-toastify', () => ({

@@ -2,10 +2,11 @@
  * Game Backend hard separation (SPEC §4.15, §5).
  *
  * A "Game Backend" is the user's OWN Supabase project — their account, their keys, their data. The
- * platform Supabase (accounts, credits, projects) is a DIFFERENT Supabase entirely, and **user game
- * code must never be able to reach it.** The two are already separated structurally: the platform uses
- * unprefixed server-only env (`SUPABASE_URL`, service-role key), while the game backend uses the
- * upstream connector's `VITE_SUPABASE_*` public values that live in the user's browser.
+ * platform Supabase, Platform Services (accounts, credits, projects, and every game's players in CODEWRX
+ * Player Services), is a DIFFERENT Supabase entirely, and **user game code must never be able to reach
+ * it.** The two are already separated structurally: the platform uses unprefixed server-only env
+ * (`SUPABASE_URL`, service-role key), while the game backend uses the upstream connector's
+ * `VITE_SUPABASE_*` public values that live in the user's browser.
  *
  * This module is the belt to that architectural braces: it refuses to treat a backend as connected if
  * its project ref resolves to OUR platform. A misconfiguration (or a malicious client posting our
@@ -14,7 +15,6 @@
  * behave as if NO backend is connected, and log loudly.
  */
 import { env } from '~/lib/.server/env';
-import { readPlayerServicesConfig } from '~/lib/.server/player-services/config';
 import { createScopedLogger } from '~/utils/logger';
 import type { GameBackendState } from '~/lib/.server/agent/project-notes';
 import type { Project } from '~/lib/.server/projects/types';
@@ -42,18 +42,7 @@ export function platformProjectRef(context?: unknown): string | null {
 }
 
 /**
- * The project ref of the CODEWRX Player Services store (codewrx-player-services D12), which is platform
- * infrastructure exactly like the accounts database.
- * @param context - The Remix load context.
- * @returns The ref, or `null` when Player Services are not configured.
- */
-function playerServicesStoreRef(context?: unknown): string | null {
-  return projectRefOfUrl(readPlayerServicesConfig(context)?.storeUrl);
-}
-
-/**
- * True when a claimed game-backend ref is actually one of the platform's own projects: the accounts
- * database, or the CODEWRX Player Services store.
+ * True when a claimed game-backend ref is actually the platform's own project, Platform Services.
  *
  * Compares against the platform ref AND the raw URL host, because a client could send either the ref
  * or the full URL as `projectRef`. Case-insensitive; whitespace-trimmed.
@@ -73,14 +62,7 @@ export function isPlatformBackend(projectRef: string | undefined, context?: unkn
   // Also refuse if the claimed ref is literally the platform URL.
   const platformUrl = env(context, 'SUPABASE_URL')?.trim().toLowerCase();
 
-  if (platformUrl && claimed === platformUrl) {
-    return true;
-  }
-
-  // The player-services store holds every game's players: game code must never be scaffolded against it.
-  const store = playerServicesStoreRef(context);
-
-  return store !== null && (claimed === store || claimed.includes(`${store}.supabase.`));
+  return platformUrl !== undefined && claimed === platformUrl;
 }
 
 /**

@@ -9,6 +9,7 @@
  * (`ProjectsFolderGate.client.tsx`), so an open project always has a folder, or a reason it lost it.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { GIT_SYNC_ENABLED } from '~/lib/git/git-sync';
 import { describeFolderSave, shouldWarnBeforeUnload } from '~/lib/persistence/save-status';
 import { saveToFolderAgain, useFolderSaveFacts } from '~/lib/persistence/useFolderSave';
 import { SaveDivergenceDialog } from './SaveDivergenceDialog.client';
@@ -18,7 +19,7 @@ import { UnappliedTurnDialog } from './UnappliedTurnDialog.client';
 export function SavingSurface() {
   return (
     <>
-      <SaveDivergenceDialog />
+      {GIT_SYNC_ENABLED && <SaveDivergenceDialog />}
       <UnappliedTurnDialog />
       <NotSavedBar />
       <UnloadWarning />

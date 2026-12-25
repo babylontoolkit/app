@@ -62,9 +62,6 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
  * the file body, so a plain `const` above them is still in its temporal dead zone when they run.
  */
 const seams = vi.hoisted(() => ({
-  /** A distinguishable sentinel, so "the door passed ITS db" is checkable rather than `undefined`. */
-  db: { name: 'boltHistory' } as unknown as IDBDatabase,
-
   unsavedWorkSet: vi.fn(),
 
   applyBranchTree: vi.fn(),
@@ -78,7 +75,7 @@ const seams = vi.hoisted(() => ({
    * `unsavedWork.set(false)`, is `unsavedWorkSet` above). Spied so ZERO calls is an assertion.
    */
   restoreFiles: vi.fn(),
-  createLocalSnapshot: vi.fn(),
+  createCheckpoint: vi.fn(),
   markSynced: vi.fn(),
 
   // Legitimately still used by the PUSH arms — present so those paths behave, never asserted as absent.
@@ -121,11 +118,11 @@ vi.mock('~/lib/local-project', async () => {
   return { projectFacts: makeAtom<unknown>(undefined), FOLDER_NOT_OPEN_MESSAGE: 'Open the project folder first.' };
 });
 
-vi.mock('~/lib/persistence/useChatHistory', () => ({ db: seams.db }));
+vi.mock('~/lib/persistence/useChatHistory', () => ({ db: undefined }));
 vi.mock('~/lib/persistence/apply-branch-tree', () => ({ applyBranchTree: seams.applyBranchTree }));
 
-vi.mock('~/lib/persistence/local-snapshots', () => ({
-  createLocalSnapshot: seams.createLocalSnapshot,
+vi.mock('~/lib/persistence/checkpoints', () => ({
+  createCheckpoint: seams.createCheckpoint,
   markSynced: seams.markSynced,
 }));
 
@@ -149,7 +146,7 @@ import { SaveDivergenceDialog } from '~/components/persistence/SaveDivergenceDia
 import { mountDivergence, repoStatus } from '~/lib/persistence';
 import { projectFacts } from '~/lib/local-project';
 
-const { unsavedWorkSet, db: DB } = seams;
+const { unsavedWorkSet } = seams;
 
 /** One file, so a matcher cannot silently drift from what the doors were handed. */
 const PULLED = { 'src/main.ts': { type: 'file', content: 'from the repo', isBinary: false } } as never;
@@ -223,10 +220,10 @@ async function resolve() {
 }
 
 describe('the Pull door goes through applyBranchTree', () => {
-  it('hands it the pulled tree, the linked branch, operation "pull" and this browser’s db', async () => {
+  it('hands it the pulled tree, the linked branch, and operation "pull"', async () => {
     const input = await pull();
 
-    expect(input).toMatchObject({ projectId: 'prj_1', files: PULLED, operation: 'pull', db: DB });
+    expect(input).toMatchObject({ projectId: 'prj_1', files: PULLED, operation: 'pull' });
   });
 
   /**
@@ -257,7 +254,7 @@ describe('the Pull door goes through applyBranchTree', () => {
     await pull();
 
     expect(seams.restoreFiles).not.toHaveBeenCalled();
-    expect(seams.createLocalSnapshot).not.toHaveBeenCalled();
+    expect(seams.createCheckpoint).not.toHaveBeenCalled();
     expect(seams.markSynced).not.toHaveBeenCalled();
     expect(unsavedWorkSet).not.toHaveBeenCalled();
   });
@@ -341,10 +338,10 @@ describe('the narration is actually visible — the modal is gone before the wor
 });
 
 describe('the divergence resolve door goes through the same applyBranchTree', () => {
-  it('hands it the repo’s tree, the repo’s branch, operation "pull" and the db', async () => {
+  it('hands it the repo’s tree, the repo’s branch, and operation "pull"', async () => {
     const input = await resolve();
 
-    expect(input).toMatchObject({ projectId: 'prj_1', files: PULLED, operation: 'pull', db: DB });
+    expect(input).toMatchObject({ projectId: 'prj_1', files: PULLED, operation: 'pull' });
   });
 
   it('always passes a branch', async () => {
@@ -366,7 +363,7 @@ describe('the divergence resolve door goes through the same applyBranchTree', ()
     await resolve();
 
     expect(seams.restoreFiles).not.toHaveBeenCalled();
-    expect(seams.createLocalSnapshot).not.toHaveBeenCalled();
+    expect(seams.createCheckpoint).not.toHaveBeenCalled();
     expect(seams.markSynced).not.toHaveBeenCalled();
     expect(unsavedWorkSet).not.toHaveBeenCalled();
   });
@@ -491,8 +488,9 @@ const code = (file: string) => stripComments(raw(file));
  * have no other option left. It is the upgrade both doors gained, not a side effect of tidying.
  */
 describe('what both doors inherit from the module they now share', () => {
-  it('the before-checkpoint is STRICT', () => {
-    expect(code(APPLY)).toMatch(/serializeFiles\(\{\s*strict:\s*true\s*\}\)/);
+  it('takes the before-checkpoint from a complete photo, or not at all', () => {
+    expect(code(APPLY)).toMatch(/photographProject\(projectId/);
+    expect(code(APPLY)).not.toMatch(/serializeFiles\(/);
   });
 
   /**
@@ -503,7 +501,7 @@ describe('what both doors inherit from the module they now share', () => {
   it('carries the markSynced + unsavedWork(false) the divergence dialog gave up', () => {
     const source = code(APPLY);
 
-    expect(source).toMatch(/markSynced\(db,\s*projectId\)/);
+    expect(source).toMatch(/markSynced\(projectId\)/);
     expect(source).toMatch(/unsavedWork\.set\(false\)/);
   });
 
@@ -523,7 +521,7 @@ describe('what both doors inherit from the module they now share', () => {
       const source = code(file);
 
       expect(source, `${file} still restores`).not.toMatch(/restoreFiles\(/);
-      expect(source, `${file} still checkpoints`).not.toMatch(/createLocalSnapshot\(/);
+      expect(source, `${file} still checkpoints`).not.toMatch(/createCheckpoint\(/);
       expect(source, `${file} still chooses the protect`).not.toMatch(/protectForRepoRestore/);
       expect(source, `${file} still marks synced`).not.toMatch(/markSynced\(/);
     }
@@ -539,20 +537,6 @@ describe('what both doors inherit from the module they now share', () => {
  * component tree instead, so a fifth door added later has to argue for itself here.
  */
 describe('no component reaches past the module to replace a tree', () => {
-  /**
-   * The one allowed caller, with its reason — the `outbound-enumerate.spec.ts` `PUBLIC_BY_DESIGN`
-   * shape.
-   *
-   * `Messages.client.tsx` restores a LOCAL CHECKPOINT for §4.12 undo, with `protectNothing`. That is
-   * not a repo tree replacement and must not become one: the incoming map really is the whole truth
-   * (it was photographed from this same project), whereas a repo map has no `.env` — which is why
-   * `applyBranchTree` uses `protectForRepoRestore` and why routing undo through it would be wrong,
-   * not merely unnecessary.
-   */
-  const ALLOWED = new Map([
-    ['app/components/chat/Messages.client.tsx', '§4.12 checkpoint undo — a local snapshot, protectNothing'],
-  ]);
-
   const componentFiles = () => {
     const out: string[] = [];
 
@@ -573,26 +557,20 @@ describe('no component reaches past the module to replace a tree', () => {
     return out;
   };
 
-  it('only the allow-listed component calls workbenchStore.restoreFiles', () => {
+  it('no component calls workbenchStore.restoreFiles: undo goes through `restoreCheckpoint`', () => {
     const files = componentFiles();
 
     expect(files.length, 'the walker found no components — this scan is reading nothing').toBeGreaterThan(50);
 
     const callers = files.filter((file) => /workbenchStore\.restoreFiles\(/.test(code(file)));
 
-    expect(callers.sort()).toEqual([...ALLOWED.keys()].sort());
+    expect(callers).toEqual([]);
   });
 
-  /**
-   * The allow-list is LIVE, not folklore. An entry for a file that no longer calls it would silently
-   * turn the assertion above into "nobody calls it", which passes forever — the same shape as a
-   * scanner that matches nothing and reports a clean bill of health.
-   */
-  it('CONTROL — the allow-listed caller really is one', () => {
-    for (const file of ALLOWED.keys()) {
-      expect(code(file), `${file} no longer restores — retire its allow-list entry`).toMatch(
-        /workbenchStore\.restoreFiles\(/,
-      );
+  /** CONTROL: the scan finds the call where it really is. */
+  it('CONTROL — the modules that do replace files are found by the same pattern', () => {
+    for (const file of [APPLY, 'app/lib/persistence/checkpoints.ts']) {
+      expect(code(file), file).toMatch(/workbenchStore\.restoreFiles\(/);
     }
   });
 });

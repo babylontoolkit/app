@@ -1,3 +1,4 @@
+import type { ProjectSource } from '~/lib/local-project/undo-history';
 import { atom, map, type MapStore, type ReadableAtom, type WritableAtom } from 'nanostores';
 import type { EditorDocument, ScrollPosition } from '~/components/editor/codemirror/CodeMirrorEditor';
 import { ActionRunner } from '~/lib/runtime/action-runner';
@@ -201,6 +202,11 @@ export class WorkbenchStore {
    * Serialize the project for transport (snapshots, share builds, GitHub sync), reading
    * real bytes for binaries from the sandbox (SPEC §1.3 principle 10).
    */
+  /** The project file by file, for a checkpoint — see `FilesStore.openForReading`. */
+  openForReading(): Promise<ProjectSource> {
+    return this.#filesStore.openForReading();
+  }
+
   /** `strict` refuses a map missing binaries it could not read — see `FilesStore.serializeFiles`. */
   serializeFiles(options?: { strict?: boolean }): Promise<SerializedFileMap> {
     return this.#filesStore.serializeFiles(options);

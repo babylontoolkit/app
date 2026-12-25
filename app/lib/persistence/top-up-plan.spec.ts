@@ -43,7 +43,7 @@ import { planTopUp, type TopUpCurrentSnapshot, type TopUpFacts, type TopUpPlan }
 /** A project that is open, idle, and free to be topped up. Each test perturbs one fact. */
 const ready: TopUpFacts = {
   hasProject: true,
-  hasDb: true,
+  hasFolder: true,
   streaming: false,
   restoreInFlight: false,
 };
@@ -72,8 +72,8 @@ describe('there is nowhere to write (§4.5.4c)', () => {
     expect(planTopUp({ ...ready, hasProject: false })).toEqual({ action: 'skip', reason: 'no-project' });
   });
 
-  it('skips when the database is unavailable', () => {
-    expect(planTopUp({ ...ready, hasDb: false })).toEqual({ action: 'skip', reason: 'no-db' });
+  it('skips when the project has no folder', () => {
+    expect(planTopUp({ ...ready, hasFolder: false })).toEqual({ action: 'skip', reason: 'no-folder' });
   });
 
   /*
@@ -92,13 +92,13 @@ describe('there is nowhere to write (§4.5.4c)', () => {
     });
   });
 
-  it('skips rather than defers when the database is unavailable', () => {
-    expect(planTopUp({ ...ready, hasDb: false, streaming: true })).toEqual({ action: 'skip', reason: 'no-db' });
+  it('skips rather than defers when the project has no folder', () => {
+    expect(planTopUp({ ...ready, hasFolder: false, streaming: true })).toEqual({ action: 'skip', reason: 'no-folder' });
   });
 
   /* A missing project is reported as such even when the database is missing too — the caller logs it. */
   it('names the project before the database when both are missing', () => {
-    expect(planTopUp({ ...ready, hasProject: false, hasDb: false })).toEqual({
+    expect(planTopUp({ ...ready, hasProject: false, hasFolder: false })).toEqual({
       action: 'skip',
       reason: 'no-project',
     });
@@ -107,7 +107,7 @@ describe('there is nowhere to write (§4.5.4c)', () => {
   /* Nothing to write to means nothing to write, however amendable the history looks. */
   it('never reaches the checkpoint history at all', () => {
     expect(planTopUp({ ...ready, hasProject: false, current: amendable })).toMatchObject({ action: 'skip' });
-    expect(planTopUp({ ...ready, hasDb: false, current: amendable })).toMatchObject({ action: 'skip' });
+    expect(planTopUp({ ...ready, hasFolder: false, current: amendable })).toMatchObject({ action: 'skip' });
   });
 });
 
@@ -201,7 +201,7 @@ describe('amending the previous top-up (the 20-slot trim)', () => {
   it('amends the row in place, carrying its id, seq and messageId', () => {
     expect(planTopUp({ ...ready, current: amendable })).toEqual({
       action: 'amend',
-      snapshotId: 'snap_topup',
+      checkpointId: 'snap_topup',
       seq: 7,
       messageId: 'msg_boost',
     });
@@ -221,7 +221,7 @@ describe('amending the previous top-up (the 20-slot trim)', () => {
   it('amends a first-checkpoint top-up that has no messageId', () => {
     expect(planTopUp({ ...ready, current: { ...amendable, messageId: undefined } })).toEqual({
       action: 'amend',
-      snapshotId: 'snap_topup',
+      checkpointId: 'snap_topup',
       seq: 7,
     });
   });
@@ -349,7 +349,7 @@ describe('purity', () => {
    * forever, including for a version of the module that had grown an IndexedDB import.
    */
   it('CONTROL — the scanner does detect imports in a neighbouring module', () => {
-    expect(IMPORTS.test(sourceOf('./local-snapshots.ts'))).toBe(true);
+    expect(IMPORTS.test(sourceOf('./checkpoints.ts'))).toBe(true);
   });
 });
 
@@ -368,7 +368,7 @@ describe('CONTROL — the suite measures something', () => {
   /** One fixture per rule that is NOT an append, named so a failure says which rule stopped mattering. */
   const cases: Array<[string, TopUpFacts]> = [
     ['no project', { ...ready, hasProject: false }],
-    ['no database', { ...ready, hasDb: false }],
+    ['no folder', { ...ready, hasFolder: false }],
     ['restore in flight', { ...ready, restoreInFlight: true }],
     ['streaming', { ...ready, streaming: true }],
     ['an amendable top-up row', { ...ready, current: amendable }],

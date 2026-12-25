@@ -26,7 +26,7 @@
  *
  * ⚠️ That is also why the project's folder holds every file before the hand-off. `importChat` ends in a full page load,
  * and a tab-local sandbox does not survive it: the folder is what the reload mounts from (`selectMountSource` →
- * `disk`). A local checkpoint is taken beside it, as the first undo point and the fallback when the disk refuses.
+ * `disk`). A checkpoint is taken beside it, as the first undo point.
  *
  * ## What it does not do
  *
@@ -37,10 +37,10 @@
 import type { Message } from 'ai';
 import { toast } from 'react-toastify';
 import { generateId } from '~/utils/fileUtils';
+import { GIT_SYNC_ENABLED } from '~/lib/git/git-sync';
 import { cloneRepoIntoProject, linkProjectToRepo } from '~/lib/persistence/projects';
-import { markSynced } from '~/lib/persistence/local-snapshots';
+import { markSynced } from '~/lib/persistence/checkpoints';
 import { checkpointImportedProject } from '~/lib/persistence/import-checkpoint';
-import { db } from '~/lib/persistence/useChatHistory';
 import { ensureFolderForProject } from '~/lib/local-project';
 import { projectFilesFromMap } from '~/lib/local-project/project-files';
 import { openImportWorkspace, recordImportPlatform } from '~/lib/registry/import-project';
@@ -247,17 +247,15 @@ export async function importRepositoryIntoWorkspace(input: {
 
     /*
      * The first undo point (`import-checkpoint.ts`), shared with the folder door. Best-effort: a failed
-     * checkpoint must not fail an import whose files are already correctly on disk. The clone's own tree is
-     * handed in because it IS the project, so there is nothing to re-read out of the sandbox.
+     * checkpoint must not fail an import whose files are already correctly on disk.
      */
     await checkpointImportedProject({
       projectId: workspace.projectId,
       name: cloned.repo ?? name,
-      files: cloned.files,
     });
 
     /*
-     * 🔴 AN IMPORTED PROJECT IS BORN LINKED (§4.5.4b).
+     * 🔴 AN IMPORTED PROJECT IS BORN LINKED (§4.5.4b), while saving to a repository is on (`git-sync.ts`).
      *
      * The documented lifecycle is UNLINKED → SAVE = LINK → LINKED, and an import is a fourth entry
      * point into it: this project's code demonstrably already lives in a repository — we just read it
@@ -271,7 +269,7 @@ export async function importRepositoryIntoWorkspace(input: {
      * The provider is sent EXPLICITLY. A GitLab import that let the route's `github` default stand
      * would record a project whose every later push resolves the wrong token against the wrong host.
      */
-    if (cloned.repo && cloned.branch && cloned.provider) {
+    if (GIT_SYNC_ENABLED && cloned.repo && cloned.branch && cloned.provider) {
       /*
        * ⚠️ The `try` is not politeness, and it is not redundant with `linkProjectToRepo`'s own
        * never-throws contract. This block sits INSIDE the function's outer `catch`, whose job is to
@@ -297,7 +295,7 @@ export async function importRepositoryIntoWorkspace(input: {
 
         if (!linked.ok) {
           reportMissingLink(cloned.repo, linked.message);
-        } else if (db && cloned.head) {
+        } else if (cloned.head) {
           /*
            * The checkpoint written above IS the repo's bytes, so it is not unsaved work.
            *
@@ -312,7 +310,7 @@ export async function importRepositoryIntoWorkspace(input: {
            * honestly unlinked and there is nothing for this to be true against.
            */
           try {
-            await markSynced(db, workspace.projectId);
+            await markSynced(workspace.projectId);
           } catch (error) {
             // A missing sync mark costs an inaccurate badge, never bytes. Never fail an import for it.
             logger.error(`Imported ${cloned.repo} but could not mark the checkpoint synced`, error);

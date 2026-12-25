@@ -50,6 +50,7 @@ import { writeProjectFiles, type ProjectFiles } from './project-files';
 import { PROJECT_DATA_VERSION, type LocalProjectData, type LocalProjectEntry } from './project-format';
 import { saving } from '~/config/saving';
 import type { DiskIndex, LocalDirectoryHandle } from './types';
+import { UndoHistory } from './undo-history';
 import { queueProjectWrite } from './write-queue';
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
 
@@ -78,7 +79,9 @@ let parentHandle: LocalDirectoryHandle | undefined;
 /** What `.btk/project.json` says about the open project. `undefined` until its folder is attached. */
 export const projectFacts = atom<LocalProjectData | undefined>(undefined);
 
-let active: { projectId: string; folder: ProjectFolder; mirror: LocalMirror; stopPoll: () => void } | undefined;
+let active:
+  | { projectId: string; folder: ProjectFolder; mirror: LocalMirror; history: UndoHistory; stopPoll: () => void }
+  | undefined;
 
 /* ------------------------------------------------------------------------------ the parent folder */
 
@@ -436,6 +439,24 @@ function publishProject(): void {
 }
 
 /**
+ * The undo history of a project, open in the workspace or not.
+ * @throws When its folder cannot be reached: "we could not look" is never "there is no history".
+ */
+export async function openUndoHistory(projectId: string): Promise<UndoHistory> {
+  if (active?.projectId === projectId) {
+    return active.history;
+  }
+
+  const folder = await findLocalProjectFolder(projectId);
+
+  if (!folder) {
+    throw new Error(FOLDER_NOT_OPEN_MESSAGE);
+  }
+
+  return UndoHistory.open(folder);
+}
+
+/**
  * Start mirroring the open project into its folder. `initialIndex` is what a disk mount just read, so
  * the replayed watcher events compare as identical rather than rewriting the project.
  */
@@ -448,6 +469,7 @@ export async function attachFolder(
 
   const sandbox = await runtime();
   const facts = await readFactsOf(folder);
+  const history = await UndoHistory.open(folder);
   let isFailing = false;
 
   const mirror = new LocalMirror(
@@ -456,6 +478,7 @@ export async function attachFolder(
       folder,
       excludeGlobs: MAP_EXCLUDE_GLOBS,
       isRestoreInFlight,
+      history,
       onStatus: (status) => {
         publishProject();
 
@@ -476,6 +499,7 @@ export async function attachFolder(
     folder,
     mirror,
     sandbox,
+    history,
     isBusy: () => streamingState.get() || isRestoreInFlight(),
     isVisible: () => typeof document === 'undefined' || document.visibilityState === 'visible',
     onApplied: (diff) => {
@@ -486,7 +510,7 @@ export async function attachFolder(
     onError: (error) => logger.warn(`External change poll failed: ${(error as Error)?.message}`),
   });
 
-  active = { projectId, folder, mirror, stopPoll };
+  active = { projectId, folder, mirror, history, stopPoll };
   projectFacts.set(facts);
   publishProject();
   logger.info(`Project ${projectId} is mirrored to ${folder.name}`);
@@ -709,7 +733,8 @@ export async function reloadFromDisk(): Promise<void> {
   }
 
   try {
-    const diff = await applyExternalChanges({ folder: active.folder, mirror: active.mirror, sandbox: await runtime() });
+    const { folder, mirror, history } = active;
+    const diff = await applyExternalChanges({ folder, mirror, history, sandbox: await runtime() });
     const n = diff.changed.length + diff.removed.length;
     const unsaved = active?.mirror.status.failed ?? 0;
 

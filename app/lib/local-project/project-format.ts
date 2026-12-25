@@ -8,11 +8,12 @@
  *   .btk/project.json          LocalProjectData
  *   .btk/chats/<chatId>.json   LocalChat, one file per conversation
  *   .btk/chats/index.json      a cache of the chat summaries, for fast listing
+ *   .btk/history/              the undo history (`undo-history.ts`)
  * ```
  *
  * 🔴 `.btk/` never leaves the computer: not into the file map, a commit, a published build or the AI.
- * `ProjectFolder` refuses it at every ordinary door (`isProjectDataPath`), and `project-data.ts` and
- * `project-chats.ts` are the only readers and writers.
+ * `ProjectFolder` refuses it at every ordinary door (`isProjectDataPath`), and `project-data.ts`,
+ * `project-chats.ts` and `undo-history.ts` are the only readers and writers.
  *
  * This file has no browser, sandbox or store in it, and no TypeScript that needs compiling, so a plain
  * Node script and the browser share one definition of the format.

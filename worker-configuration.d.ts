@@ -190,14 +190,11 @@ interface Env {
   SUPABASE_OAUTH_CLIENT_SECRET: string;
 
   /*
-   * CODEWRX Player Services (codewrx-player-services T1). All five are optional at run time: a missing one of
-   * the first four means "not configured". They are still declared `NAME: string` like every other name here,
+   * CODEWRX Player Services (codewrx-player-services T1). They keep their data in Platform Services, so they also
+   * need `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`. All three here are optional at run time: a missing one of
+   * the first two means "not configured". They are still declared `NAME: string` like every other name here,
    * because `bindings.sh` forwards only lines of that exact shape (`NAME?:` would never reach production).
    */
-  /** `https://<ref>.supabase.co` of the CODEWRX-owned store project. */
-  PLAYER_SERVICES_SUPABASE_URL: string;
-  /** A secret API key of that project (acts as service_role). */
-  PLAYER_SERVICES_SUPABASE_SECRET_KEY: string;
   /** The CODEWRX Discord application's client id. */
   PLAYER_SERVICES_DISCORD_CLIENT_ID: string;
   /** Its client secret. */

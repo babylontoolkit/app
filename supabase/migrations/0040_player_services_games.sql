@@ -13,7 +13,7 @@
 -- sweep of an ended plan visits only owners of games that were used, D16).
 --
 -- 🔴 Nothing here is about a player: players, their agreements, their tokens and their scores live only in the
--- CODEWRX-owned store, a second Supabase project. Nothing here is a secret either.
+-- schemas `codewrx` and `codewrx_private` of this database (0042). Nothing here is a secret either.
 --
 -- There is no policy, so only the server (service role) reads or writes this table. There is no foreign key to
 -- `auth.users` or to `projects`, like the backends (0038) and the developer API keys (0039): deleting a project

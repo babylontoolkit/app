@@ -112,12 +112,12 @@ export interface Brand {
 
 export const brand: Brand = {
   productName: 'Project Manager',
-  productTitle: 'WEB GAME BUILDER',
+  productTitle: 'AI GAME BUILDER',
   productFullName: 'Web Game Development Studio',
   productSlug: 'codewrx-web-game-builder',
   tagline: 'Create WebGames With AI',
   metaDescription:
-    'Create web games with AI using your favorite html platform — describe your game and watch it come to life.',
+    'Create web games with AI using your favorite HTML platform — describe your game and watch it come to life.',
   intro: {
     heading: 'Build A Web Game',
     subheading: 'Describe your game and watch it come to life — ready in minutes, exportable as real projects.',

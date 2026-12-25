@@ -20,6 +20,16 @@ import { isValidGameId } from './game-id';
 /** How many simple boards a game may have that are not archived. */
 export const MAXIMUM_SIMPLE_BOARDS = 5;
 
+/**
+ * How many scores one simple board holds: its top 10, so CODEWRX stores at most 50 a game (5 boards × 10). This is the
+ * platform's own limit, never a field of a game's settings; more needs the developer's own Game Backend.
+ *
+ * 🔴 The store enforces it. Change `platform_most_board_entries` in
+ * `game-backend-kit/player-services/100_player_services.sql` to the same number, raise that file's version, and run
+ * `player-services-store.mjs setup`; `simple-board-cap.spec.ts` fails when the numbers differ.
+ */
+export const MAXIMUM_SIMPLE_BOARD_ENTRIES = 10;
+
 /** The board CODEWRX gives every new game, with nothing to set up. */
 export const AUTOMATIC_BOARD_ID = 'high-scores';
 
@@ -32,8 +42,14 @@ export type SimpleBoardSortOrder = 'high' | 'low';
 /** How a board's scores are shown: a number, or a time in milliseconds. */
 export type SimpleBoardScoreFormat = 'number' | 'time';
 
-/** Which score stands for a player. */
-export type SimpleBoardKeep = 'best' | 'latest' | 'total';
+/**
+ * Which score stands for a player. Not `total`, which a Game Backend's boards have: a player outside the top 10 has no
+ * stored score to add to.
+ */
+export type SimpleBoardKeep = 'best' | 'latest';
+
+/** Why a simple board cannot add up a total, and what to do instead. */
+export const TOTAL_NEEDS_BACKEND_TEXT = `A simple leaderboard stores only its top ${MAXIMUM_SIMPLE_BOARD_ENTRIES} scores, so it cannot add up a total. Use best or latest, or make the board in a Game Backend.`;
 
 /** One entry of `defaultLeaderboards` as the settings file may write it: only `boardId` and `name` are required. */
 export interface SimpleBoardSetting {
@@ -49,7 +65,7 @@ export interface SimpleBoardSetting {
   /** `number` (the default) or `time` (milliseconds). */
   scoreFormat?: SimpleBoardScoreFormat;
 
-  /** `best` (the default), `latest`, or `total` (the sum of every post). */
+  /** `best` (the default) or `latest`. */
   keep?: SimpleBoardKeep;
 
   /** The lowest score the board takes; absent or `null` for no limit. */
@@ -91,7 +107,10 @@ export interface SimpleBoardsCheck {
 }
 
 /** One board the game already has, as the Player Services route lists it. */
-export interface ExistingSimpleBoard extends SimpleBoard {
+export interface ExistingSimpleBoard extends Omit<SimpleBoard, 'keep'> {
+  /** `total` only on a board made before simple boards were limited to their top scores. */
+  keep: SimpleBoardKeep | 'total';
+
   visibility: 'shown' | 'hidden' | 'archived';
 
   /** The number of live scores on the board. */
@@ -258,15 +277,19 @@ function checkSimpleBoardEntry(
     );
   }
 
+  if (fields.keep === 'total') {
+    return refuse(boardId, 'board_invalid', `"${boardId}": ${TOTAL_NEEDS_BACKEND_TEXT}`);
+  }
+
   const sortOrder = choiceOf(fields.sortOrder, ['high', 'low'] as const, 'high');
   const scoreFormat = choiceOf(fields.scoreFormat, ['number', 'time'] as const, 'number');
-  const keep = choiceOf(fields.keep, ['best', 'latest', 'total'] as const, 'best');
+  const keep = choiceOf(fields.keep, ['best', 'latest'] as const, 'best');
 
   if (sortOrder === null || scoreFormat === null || keep === null) {
     return refuse(
       boardId,
       'board_invalid',
-      `"${boardId}": sortOrder is high or low, scoreFormat is number or time, keep is best, latest or total.`,
+      `"${boardId}": sortOrder is high or low, scoreFormat is number or time, keep is best or latest.`,
     );
   }
 
@@ -334,7 +357,7 @@ function scoreLimitOf(value: unknown): number | null | undefined {
  * @param existing - The board as the game has it.
  * @returns True when the rules match.
  */
-function hasSameRules(listed: SimpleBoard, existing: SimpleBoard): boolean {
+function hasSameRules(listed: SimpleBoard, existing: ExistingSimpleBoard): boolean {
   return (
     listed.sortOrder === existing.sortOrder &&
     listed.scoreFormat === existing.scoreFormat &&

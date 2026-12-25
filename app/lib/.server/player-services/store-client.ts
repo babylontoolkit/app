@@ -1,8 +1,9 @@
 /**
- * The HTTP side of the player-services store (codewrx-player-services D12): database functions through
- * PostgREST (`POST /rest/v1/rpc/<name>`) and accounts through the Auth admin API.
+ * The HTTP side of the player-services store, the two `codewrx` schemas of Platform Services: database functions
+ * through PostgREST (`POST /rest/v1/rpc/<name>`). Nothing here calls Supabase Auth: a player is never an account
+ * (one-platform-database D2).
  *
- * Every call carries the store's secret key, so it runs as `service_role`. The wire format is the kit's own
+ * Every call carries the project's service-role key, so it runs as `service_role`. The wire format is the kit's own
  * (`game-backend-kit/functions/codewrx/postgrest.ts`). Nothing here throws and nothing here logs: the key and
  * the bodies never leave this module.
  */
@@ -22,27 +23,6 @@ const UNREACHABLE_CODE = 'unreachable';
 
 /** The code answered when PostgREST said yes with a body that is not JSON. */
 const INVALID_ANSWER_CODE = 'invalid_answer';
-
-/** The path of the Auth admin API's accounts. */
-const ACCOUNTS_PATH = '/auth/v1/admin/users';
-
-/** The status Supabase Auth answers when an address already has an account. */
-const EMAIL_TAKEN_STATUS = 422;
-
-/** The error codes Supabase Auth uses for an address that already has an account. */
-const EMAIL_TAKEN_CODES: ReadonlySet<string> = new Set(['email_exists', 'user_already_exists']);
-
-/** How creating a store account ended. */
-export type StoreAccountResult =
-  | { status: 'created'; accountId: string }
-  | { status: 'email_taken' }
-  | { status: 'failed' };
-
-/** The body Supabase Auth sends when it refuses an account. */
-interface AuthRefusal {
-  error_code?: unknown;
-  msg?: unknown;
-}
 
 /** The body PostgREST sends with an error. */
 interface PostgrestError {
@@ -101,66 +81,7 @@ export async function callStore<Value>(
 }
 
 /**
- * Creates a confirmed store account.
- * @param config - The Player Services settings.
- * @param email - The account's address (a placeholder: the store never sends mail).
- * @param appMetadata - What the account says about the player; players cannot edit it.
- * @returns `created` with the account's id; `email_taken` when the address already has an account (another
- * request is making, or made, the same one); `failed` when Auth refused otherwise or could not be reached.
- */
-export async function createStoreAccount(
-  config: PlayerServicesConfig,
-  email: string,
-  appMetadata: Record<string, unknown>,
-): Promise<StoreAccountResult> {
-  const response = await sendToStore(config, ACCOUNTS_PATH, {
-    method: 'POST',
-    body: JSON.stringify({ email, email_confirm: true, app_metadata: appMetadata }),
-  });
-
-  if (!response) {
-    return { status: 'failed' };
-  }
-
-  const answer = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-
-  if (!response.ok) {
-    return isEmailTaken(response.status, answer) ? { status: 'email_taken' } : { status: 'failed' };
-  }
-
-  return typeof answer?.id === 'string' ? { status: 'created', accountId: answer.id } : { status: 'failed' };
-}
-
-/**
- * Whether Supabase Auth refused an account because its address already has one, recognised the way the kit's own
- * `createAccount` does (`game-backend-kit/functions/codewrx/auth-admin.ts`).
- * @param status - The HTTP status of the refusal.
- * @param refusal - The refusal's JSON body, or `null` when it had none.
- * @returns True for an address that is taken.
- */
-function isEmailTaken(status: number, refusal: AuthRefusal | null): boolean {
-  const errorCode = typeof refusal?.error_code === 'string' ? refusal.error_code : '';
-  const errorMessage = typeof refusal?.msg === 'string' ? refusal.msg : '';
-
-  return EMAIL_TAKEN_CODES.has(errorCode) || (status === EMAIL_TAKEN_STATUS && /already/i.test(errorMessage));
-}
-
-/**
- * Deletes a store account.
- * @param config - The Player Services settings.
- * @param accountId - The account's id.
- * @returns True when it is gone.
- */
-export async function deleteStoreAccount(config: PlayerServicesConfig, accountId: string): Promise<boolean> {
-  const response = await sendToStore(config, `${ACCOUNTS_PATH}/${encodeURIComponent(accountId)}`, {
-    method: 'DELETE',
-  });
-
-  return response?.ok === true;
-}
-
-/**
- * Sends one request to the store with the secret key, through the injected fetch when a test set one.
+ * Sends one request to the store with the service-role key, through the injected fetch when a test set one.
  * @param config - The Player Services settings.
  * @param path - The path on the store, starting with a slash.
  * @param request - The method, the body and any headers beyond the key and the content type.

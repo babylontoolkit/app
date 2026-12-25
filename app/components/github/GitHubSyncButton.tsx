@@ -23,7 +23,6 @@ import { toast } from 'react-toastify';
 import { Dialog, DialogRoot, DialogTitle, DialogDescription, DialogButton } from '~/components/ui/Dialog';
 import { projectFacts } from '~/lib/local-project';
 import { projectId as projectIdStore } from '~/lib/persistence';
-import { db } from '~/lib/persistence/useChatHistory';
 import {
   linkProjectToRepo,
   pullFromRepo,
@@ -230,7 +229,6 @@ export function GitHubSyncDialog({
       files,
       branch: gitLink?.branch ?? 'the linked branch',
       operation: 'pull',
-      db,
     });
 
     if (!applied.ok) {

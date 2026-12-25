@@ -53,6 +53,7 @@ import { DeployButton } from '~/components/deploy/DeployButton';
 import { ShareButton } from '~/components/share/ShareButton';
 import { MediaButton } from '~/components/media/MediaButton';
 import { BackendPanelHost } from '~/components/game-backend/BackendPanelHost';
+import { GIT_SYNC_ENABLED } from '~/lib/git/git-sync';
 import { GitStatusChip } from './GitStatusChip.client';
 import { OverflowMenu } from './OverflowMenu.client';
 import { TOOLBAR_ICON_BUTTON } from './toolbar-button';
@@ -128,7 +129,7 @@ export function HeaderActionButtons({ chatStarted: _chatStarted }: HeaderActionB
        * Deliberately NOT preview-gated. Everything above needs a build; this is the opposite — a project
        * that failed to build is precisely the one whose code the user cannot afford to lose.
        */}
-      <GitStatusChip />
+      {GIT_SYNC_ENABLED && <GitStatusChip />}
 
       {/*
        * The MAIN MENU (last, so it reads as "everything else"): New chat, Export ZIP, bug report, debug

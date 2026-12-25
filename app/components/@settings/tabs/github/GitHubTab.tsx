@@ -128,8 +128,7 @@ export default function GitHubTab() {
           <h2 className="text-lg font-medium text-bolt-elements-textPrimary">GitHub Integration</h2>
         </div>
         <p className="text-sm text-bolt-elements-textSecondary">
-          Connect your GitHub account to enable advanced repository management features, statistics, and seamless
-          integration.
+          Connect your GitHub account to import your private repositories.
         </p>
         <GitHubConnection connectionTest={connectionTest} onTestConnection={handleTestConnection} />
       </div>
@@ -165,7 +164,7 @@ export default function GitHubTab() {
         </motion.div>
 
         <p className="text-sm text-bolt-elements-textSecondary dark:text-bolt-elements-textSecondary">
-          Manage your GitHub integration with advanced repository features and comprehensive statistics
+          Your connected GitHub account. It is used to import your repositories.
         </p>
 
         {/* Connection Test Results */}

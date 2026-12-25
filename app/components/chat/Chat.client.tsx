@@ -19,7 +19,7 @@ import {
   startRow,
 } from '~/lib/agent-workspace/activity';
 import { chatMetadata, description, projectId, repoStatus, useChatHistory } from '~/lib/persistence';
-import { CREATION_CHECKPOINT_LABEL } from '~/lib/persistence/local-snapshots';
+import { CREATION_CHECKPOINT_LABEL } from '~/lib/persistence/checkpoints';
 import {
   createFolderForNewProject,
   detachFolder,

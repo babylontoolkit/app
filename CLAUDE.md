@@ -129,11 +129,11 @@
 | MCP live tool-call relay (client-executed, ownership-checked) | `app/lib/.server/agent/mcp-relay.ts` + `mcp-tools.ts` | SPEC §4.14 |
 | Templates / game registry | `app/lib/.server/templates` | — |
 | **The project folder: files, chats, facts, dashboard list** | `app/lib/local-project` | `spec/local-project.md`, SPEC §4.5.4d |
-| Conversations (load, save, missed reply), undo history, mount source | `app/lib/persistence` (`chat-folder.ts`, `missed-reply.ts`, `local-snapshots.ts`, `mount-source.ts`) | SPEC §4.5.6, §4.12 |
+| Conversations (load, save, missed reply), undo history, mount source | `app/lib/persistence` (`chat-folder.ts`, `missed-reply.ts`, `checkpoints.ts`, `mount-source.ts`), the history itself in `app/lib/local-project/undo-history.ts` | SPEC §4.5.6, §4.12 |
 | Shared games, gallery, reports, remix source | `app/lib/.server/share` (client: `app/components/share`) | SPEC §4.8 |
 | **Share switch:** `ENABLE_PROJECT_SHARING`, on unless `false`/`0`; controls Share only (Deploy is always there), and a live server also needs the codewrx.games service — off means no Share button and a 403 on any build | `isSharingEnabled` (`app/lib/.server/share/`), `sharingEnabled` on `/api/me` | SPEC §4.8 |
 | **codewrx.games:** shared games' own hosting service in its own AWS account (bucket + CloudFront); five `GAMES_*` settings, all or none, never `S3_BUCKET`; the live App Builder serves no game file | `app/lib/.server/share/game-host.ts`, `infra/codewrx-games/` | `spec/hosting.md`, SPEC §4.8 |
-| GitHub / GitLab sync, public repository download | `app/lib/.server/git` | SPEC §4.13 |
+| Importing from GitHub / GitLab; saving to them (OFF, `app/lib/git/git-sync.ts`) | `app/lib/.server/git` | SPEC §4.13 |
 | MCP (project `.mcp.json` → WebContainer-hosted servers → tool bridge) | bridge in agent proxy; launcher in runtime layer | SPEC §4.14 |
 | Game Backends (user Supabase, per project) | `app/components/game-backend/`, `app/lib/.server/game-backend/`, `game-backend-kit/`; public settings in the project's `src/config/game-backend.json`; client `@codewrx/discord-game-client` (`Runtime/CLI/`) | SPEC §4.15 |
 | Wizard config (data, not code) | `app/config/wizard.json` | `spec/wizard-config.md` |
@@ -181,6 +181,7 @@ Owner: *"THE APP BUILDER IS LOCAL PROJECT THING, INCLUDING THE CHATS"*. `<projec
 - **A missed reply is read back from Anthropic, never stored** (`/api/agent/managed/reply`): no write, no charge, its id comes from the turn, marked never-replay. An error is never "no reply".
 - **The mirror:** paths are validated at the folder; bytes are copied before writing; a disk mount never rewrites itself (compare before write, start with the mount's stamps); an outside edit never bounces back out (`expectEcho`); a failed write is LOUD, is retried and never poisons the queue; creation ends only when the new project's folder cannot be written, and then keeps nothing; `MAP_EXCLUDED_DIRS` is the one exclusion list. `~/lib/local-project/index.ts` imports the sandbox and the workbench LAZILY, because their modules run at import.
 - **🔴 THE FOLDER IS A PRECONDITION OF THE WORKSPACE, NOT A COVER ON A PAGE.** Both doors (`runStartProject`, before the row, the debit and the first byte; `mountProjectFiles`) await `requireProjectsFolderForWorkspace`. Never a route list: `/` is both the front page and the builder, and a list cannot see the door nobody listed. The gate always settles; its ceiling PROCEEDS; a failed refresh still asks; signed-out passes; a browser that cannot write folders gets one screen naming the ones that can. Declining THROWS `ProjectsFolderDeclinedError` — a refusal that resolves is read as success, and the workbench opens over it.
+- **🔴 SAVING TO GITHUB / GITLAB IS OFF (owner, 2026-12-23, SPEC §4.13).** Users keep version control in their own Git program, on the project's folder. `GIT_SYNC_ENABLED` (`app/lib/git/git-sync.ts`) hides every control and the server refuses every operation except `clone`: importing is always allowed. Do not add Git features; the rules below about the chip and pushing hold for the day it is switched on.
 - **🔴 NOTHING IS PUSHED WITHOUT A BUTTON, AND LINKED ≠ SYNCED.** A checkpoint only READS the repository's state (`refreshRepoStatus`). The chip says "Linked to GitHub", never "Synced". The action is "Commit changes", the one sanctioned piece of git jargon (`save-status.spec.ts`). *Saved* means files and conversations are on the disk; it claims nothing about the repository.
 - **The Git link is in the folder and is a TUPLE** (provider, repository, branch: all or none, 400 otherwise, `git/request-link.ts`). The browser sends it with each request and writes back the answer; the server keeps nothing. A remix or a duplicate starts UNLINKED.
 - **The client never holds a Git token.** The server resolves it from `git_tokens` (encrypted, RLS with NO POLICY). `no-client-token.spec.ts`.
@@ -211,7 +212,7 @@ S3 keeps starters, skills and media in transit; shared builds are in the codewrx
 
 ## Pro vs. credits feature split (never-violate)
 
-**Pro gates EXACTLY ONE thing: BYOK + model selection.** Nothing else, ever. Every other feature — including **Export ZIP and GitHub Sync** — is available to ALL users regardless of Pro status. Never hold a user's project hostage to the platform. Credits users (the default, `PRO_FEATURES_ENABLED=false`) get the complete product on platform credits with a fixed model and no keys to manage (SPEC §4.6.1, §4.13).
+**Pro gates EXACTLY ONE thing: BYOK + model selection.** Nothing else, ever. Every other feature — including **Export ZIP** — is available to ALL users regardless of Pro status. Never hold a user's project hostage to the platform. Credits users (the default, `PRO_FEATURES_ENABLED=false`) get the complete product on platform credits with a fixed model and no keys to manage (SPEC §4.6.1, §4.13).
 
 ## Play contract & bundle integrity (never-violate)
 

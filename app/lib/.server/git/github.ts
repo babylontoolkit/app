@@ -16,7 +16,14 @@
  */
 import { Octokit } from '@octokit/rest';
 import type { SerializedFileMap } from '~/lib/binary/binary-files';
-import { buildCommitMessage, detectPushDivergence, findOversizedBlob, mapToTreeBlobs } from './sync-logic';
+import {
+  buildCommitMessage,
+  describeOversizedBlob,
+  detectPushDivergence,
+  findOversizedBlob,
+  mapToTreeBlobs,
+  type TreeBlob,
+} from './sync-logic';
 import {
   GitProviderError,
   firstLine,
@@ -33,6 +40,8 @@ import {
   type ListCommitsResult,
   type PushResult,
   type RepoRef,
+  type StagedPush,
+  type StoredFile,
 } from './provider';
 import { classifyFetchedBlob } from './fetch-decode';
 import { runBounded, withRetry } from './bounded-queue';
@@ -621,11 +630,11 @@ export class GitHubProvider implements GitProvider {
     if (oversized) {
       throw new GitProviderError({
         kind: 'invalid',
-        message: `${oversized.path} is ${Math.round(oversized.bytes / 1048576)} MB — GitHub refuses files over 100 MB, so nothing was pushed. Remove it or keep it out of the repository.`,
+        message: describeOversizedBlob(oversized),
       });
     }
 
-    const tree = await runBounded(
+    const stored = await runBounded(
       blobs,
       async (blob) => {
         const { data } = await mapErrors(() =>
@@ -637,10 +646,77 @@ export class GitHubProvider implements GitProvider {
           }),
         );
 
-        return { path: blob.path, mode: '100644' as const, type: 'blob' as const, sha: data.sha };
+        return { path: blob.path, sha: data.sha };
       },
       { onRetry: (attempt, error) => logger.warn(`Blob upload retry ${attempt}: ${error.message}`) },
     );
+
+    return {
+      ok: true,
+      ...(await this._commitStoredFiles({ ref, files: stored, parent: remoteHead, summary: input.summary })),
+    };
+  }
+
+  /** A push in steps (see `StagedPush`): the browser sends the files one by one, then asks for the commit. */
+  readonly stagedPush: StagedPush = {
+    listStoredFiles: (ref, commitSha) => this._listStoredFiles(ref, commitSha),
+    storeFiles: (ref, files) => this._storeFiles(ref, files),
+    commitStoredFiles: (input) => this._commitStoredFiles(input),
+  };
+
+  private async _listStoredFiles(ref: RepoRef, commitSha: string): Promise<StoredFile[]> {
+    const { owner, repo } = ref;
+    const { data: commit } = await mapErrors(() => this._octokit.git.getCommit({ owner, repo, commit_sha: commitSha }));
+    const { data } = await mapErrors(() =>
+      this._octokit.git.getTree({ owner, repo, tree_sha: commit.tree.sha, recursive: 'true' }),
+    );
+
+    // A truncated list is still true, and a file missing from it is only sent again.
+    return data.tree.flatMap(({ type, path, sha }) => (type === 'blob' && path && sha ? [{ path, sha }] : []));
+  }
+
+  /**
+   * One file is a blob. Several text files are one tree with their contents inline: GitHub writes each as a
+   * blob, and the tree itself is never used. That is one request instead of hundreds, and GitHub allows only
+   * about 80 a minute and 500 an hour that create content.
+   *
+   * Storing the same bytes twice is harmless, so an outage is retried here. A rate limit is not: the wait can
+   * be minutes, and the browser does it (`persistence/staged-push.ts`).
+   */
+  private async _storeFiles(ref: RepoRef, files: TreeBlob[]): Promise<{ sha?: string }> {
+    const { owner, repo } = ref;
+    const retry = { maxAttempts: 3, retryOn: (error: GitProviderError) => error.kind === 'unavailable' };
+
+    if (files.length === 1) {
+      const [{ content, encoding }] = files;
+      const { data } = await withRetry(
+        () => mapErrors(() => this._octokit.git.createBlob({ owner, repo, content, encoding })),
+        retry,
+      );
+
+      return { sha: data.sha };
+    }
+
+    const tree = files.map(({ path, content }) => ({
+      path,
+      mode: '100644' as const,
+      type: 'blob' as const,
+      content,
+    }));
+
+    await withRetry(() => mapErrors(() => this._octokit.git.createTree({ owner, repo, tree })), retry);
+
+    return {};
+  }
+
+  private async _commitStoredFiles(input: {
+    ref: RepoRef;
+    files: StoredFile[];
+    parent: string | null;
+    summary?: string;
+  }): Promise<{ commitSha: string }> {
+    const { ref, parent } = input;
+    const tree = input.files.map(({ path, sha }) => ({ path, sha, mode: '100644' as const, type: 'blob' as const }));
 
     /*
      * The terminal writes retry too, but only on a rate limit — see `withRetry`. Without this a 403
@@ -657,12 +733,12 @@ export class GitHubProvider implements GitProvider {
           repo: ref.repo,
           message: buildCommitMessage(input.summary),
           tree: createdTree.sha,
-          parents: remoteHead ? [remoteHead] : [],
+          parents: parent ? [parent] : [],
         }),
       ),
     );
 
-    if (remoteHead) {
+    if (parent) {
       await withRetry(() =>
         mapErrors(() =>
           this._octokit.git.updateRef({
@@ -687,8 +763,8 @@ export class GitHubProvider implements GitProvider {
       );
     }
 
-    logger.info(`Pushed ${blobs.length} files to ${ref.owner}/${ref.repo}@${ref.branch} → ${commit.sha}`);
+    logger.info(`Pushed ${tree.length} files to ${ref.owner}/${ref.repo}@${ref.branch} → ${commit.sha}`);
 
-    return { ok: true, commitSha: commit.sha };
+    return { commitSha: commit.sha };
   }
 }

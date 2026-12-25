@@ -1,24 +1,34 @@
 #!/usr/bin/env node
 /**
- * Operator script for the CODEWRX Player Services store (codewrx-player-services D12).
+ * Operator script for CODEWRX Player Services: sign-in and simple leaderboards, inside the Platform Services database
+ * (codewrx-player-services D12; one-platform-database D1, D4, D6).
  *
- * The store is a CODEWRX-owned Supabase project that runs the Game Backend kit's SQL plus one overlay file
- * (`game-backend-kit/player-services/100_player_services.sql`). It gets no Edge Function, no access-token hook
- * and no schedule, so `090_schedule.sql` is skipped.
+ * Platform Services is the one CODEWRX-owned Supabase project of a site. It holds the developers' accounts, credits and
+ * payments in `public`, and Player Services in two schemas of their own, `codewrx` and `codewrx_private`: "the store"
+ * in this script. The store is the Game Backend kit's SQL plus one overlay file
+ * (`game-backend-kit/player-services/100_player_services.sql`). It gets no Edge Function, no access-token hook and no
+ * schedule, so `090_schedule.sql` is skipped.
  *
  *   node scripts/player-services-store.mjs setup
- *     → runs the kit's SQL files in name order and then the overlay, exposes the `codewrx` schemas to the
- *       store's API, and prints the overlay version. Safe to run again after a kit or overlay change.
+ *     → run it after `supabase db push --remote`. Runs the kit's SQL files in name order and then the overlay, exposes the
+ *       `codewrx` schemas to the project's API, and prints the overlay version. Safe to run again after a kit or overlay
+ *       change. It stops, before any change, on a project that holds the old, separate store (overlay version 1 or 2).
+ *       🔴 It deletes every score over the platform's limit (each board's top 10); run `check` first to see how many.
  *   node scripts/player-services-store.mjs check
- *     → prints the overlay version the store runs, then proves the store lets the overlay act as a player
- *       (`acting as a player: ok`). On a store that does not, it prints the database's message and exits 1.
+ *     → prints the overlay version, then proves that the overlay can act as a player (`acting as a player: ok`) and
+ *       that players are apart from accounts and closed to browsers (`players are apart from accounts: ok`). When one
+ *       of them does not hold it says why and exits 1. Last, it prints how many stored scores are over the limit. It
+ *       changes nothing.
  *   node scripts/player-services-store.mjs delete-player <discordId>
- *     → removes everything the store holds about one player, then their store account.
+ *     → removes everything Player Services hold about one player.
+ *   node scripts/player-services-store.mjs sql
+ *     → prints the SQL that `setup` runs, for a local database: pipe it into `psql -v ON_ERROR_STOP=1`. Needs no
+ *       settings and sends nothing.
  *
  * Settings come from the environment (for local work: `node --env-file=.env.local scripts/…`):
- *   PLAYER_SERVICES_SUPABASE_URL         the store's address, for every command
- *   SUPABASE_ACCESS_TOKEN                a personal access token of the account that owns the store (setup, check)
- *   PLAYER_SERVICES_SUPABASE_SECRET_KEY  the store's secret key (delete-player)
+ *   SUPABASE_URL               the address of the Platform Services project (setup, check, delete-player)
+ *   SUPABASE_ACCESS_TOKEN      a personal access token of the account that owns the project (setup, check)
+ *   SUPABASE_SERVICE_ROLE_KEY  the project's service-role key (delete-player)
  *
  * Both keys are SECRETS. This script sends them only to Supabase and never prints one. It also never prints
  * a response body, only a file name and an HTTP status. The one exception is `check`, which prints the
@@ -34,14 +44,17 @@ const USAGE = [
   'Usage: node scripts/player-services-store.mjs <command>',
   '',
   'Commands:',
-  "  setup                     install the kit's SQL and the Player Services overlay on the store",
-  '  check                     print the overlay version the store runs, and prove it can act as a player',
-  '  delete-player <discordId> remove one player from the store, with their store account',
+  "  setup                     install the kit's SQL and the Player Services overlay on Platform Services, after",
+  '                            `supabase db push --remote`; deletes the scores over the limit (each board keeps its top 10)',
+  '  check                     print the installed overlay version, prove it can act as a player and that players are',
+  '                            apart from accounts, and count the scores over the limit; changes nothing',
+  '  delete-player <discordId> remove everything Player Services hold about one player',
+  '  sql                       print the SQL that setup runs, for a local database; needs no settings',
   '',
   'Settings (environment):',
-  "  PLAYER_SERVICES_SUPABASE_URL         the store's address (https://<ref>.supabase.co)",
-  '  SUPABASE_ACCESS_TOKEN                personal access token of the account that owns the store (setup, check)',
-  "  PLAYER_SERVICES_SUPABASE_SECRET_KEY  the store's secret key (delete-player)",
+  '  SUPABASE_URL               the Platform Services address, https://<ref>.supabase.co (setup, check, delete-player)',
+  '  SUPABASE_ACCESS_TOKEN      personal access token of the account that owns the project (setup, check)',
+  "  SUPABASE_SERVICE_ROLE_KEY  the project's service-role key (delete-player)",
 ].join('\n');
 
 /** The Supabase Management API, which runs SQL on a project for its owner. */
@@ -50,11 +63,40 @@ const MANAGEMENT_API_URL = 'https://api.supabase.com';
 /** The kit file the store does not get: it has no pass to refresh and no Edge Function to call. */
 const SKIPPED_KIT_FILE = '090_schedule.sql';
 
-/** The schemas the store's API must expose, as the kit's own setup sets them. */
+/** The schemas the project's API must expose. The same list as `api.schemas` in `supabase/config.jsonc`. */
 const EXPOSED_SCHEMAS = 'public,graphql_public,codewrx,codewrx_private';
 
 /** Reads the overlay version the store runs. */
 const VERSION_QUERY = 'select codewrx_private.platform_store_version() as version';
+
+/** Answers whether a project has an overlay at all; on one without it, `VERSION_QUERY` would fail. */
+const OVERLAY_INSTALLED_QUERY =
+  "select to_regprocedure('codewrx_private.platform_store_version()') is not null as installed";
+
+/** The first overlay version made for Platform Services. Older ones gave every player a Supabase Auth account. */
+const FIRST_SHARED_OVERLAY_VERSION = 3;
+
+/** What `setup` answers on a project with an older overlay (one-platform-database D6). */
+const OLD_STORE_MESSAGE =
+  'This project holds the old, separate player-services store. Use a new, empty project for Platform Services.';
+
+/**
+ * Counts what would mix players with accounts or open them to browsers: foreign keys from the two schemas to
+ * `auth.users`, and pairs of a browser role and a schema it may use. Both are 0 after `setup`.
+ */
+export const SEPARATION_QUERY = `select
+  (select count(*)::int
+     from pg_catalog.pg_constraint as link
+     join pg_catalog.pg_namespace as home on home.oid = link.connamespace
+    where link.contype = 'f' and link.confrelid = 'auth.users'::regclass
+      and home.nspname in ('codewrx', 'codewrx_private')) as account_links,
+  (select count(*)::int
+     from unnest(array['anon', 'authenticated']) as browser(role_name)
+    cross join unnest(array['codewrx', 'codewrx_private']) as home(schema_name)
+    where has_schema_privilege(browser.role_name, home.schema_name, 'usage')) as open_schemas`;
+
+/** What `check` prints when players are apart from accounts and closed to browsers. */
+const SEPARATION_OK = 'players are apart from accounts: ok';
 
 /**
  * Proves on the real store what the tests prove on PGlite (D13): a claim set for one transaction is what
@@ -68,6 +110,25 @@ begin
   end if;
 end
 $$;`;
+
+/** How many scores one simple board keeps. The same number as `MAXIMUM_SIMPLE_BOARD_ENTRIES`; a spec compares them. */
+export const MOST_BOARD_ENTRIES = 10;
+
+/**
+ * Counts the stored scores, and those `setup` would delete: below a board's top 10, only marked removed, of an old
+ * season, or on an archived board. It uses no overlay function, so it also answers on a store from before the limit.
+ */
+export const SCORES_OVER_LIMIT_QUERY = `select coalesce(sum(per_board.stored), 0)::int as stored,
+       coalesce(sum(per_board.stored - per_board.kept), 0)::int as over_limit
+  from (select count(*) as stored,
+               case when board.visibility = 'archived' then 0
+                    else least(count(*) filter (where entry.removed_at is null
+                                                  and entry.season = board.current_season), ${MOST_BOARD_ENTRIES})
+               end as kept
+          from codewrx_private.scores as entry
+          join codewrx_private.boards as board
+            on board.game_id = entry.game_id and board.board_id = entry.board_id
+         group by board.game_id, board.board_id) as per_board`;
 
 /** What `check` prints when the store can act as a player. */
 const ACT_AS_PLAYER_OK = 'acting as a player: ok';
@@ -104,18 +165,16 @@ function requireSetting(name) {
 }
 
 /**
- * The project ref a store address names.
- * @param {string} storeUrl - The address, `https://<ref>.supabase.co`.
+ * The project ref a Supabase address names.
+ * @param {string} projectUrl - The address, `https://<ref>.supabase.co`.
  * @returns {string} The ref.
  * @throws {OperatorError} When the address is not a Supabase project address.
  */
-export function projectRefOf(storeUrl) {
-  const match = SUPABASE_PROJECT_URL.exec(storeUrl);
+export function projectRefOf(projectUrl) {
+  const match = SUPABASE_PROJECT_URL.exec(projectUrl);
 
   if (!match) {
-    throw new OperatorError(
-      'PLAYER_SERVICES_SUPABASE_URL is not a Supabase project address (https://<ref>.supabase.co)',
-    );
+    throw new OperatorError('SUPABASE_URL is not a Supabase project address (https://<ref>.supabase.co)');
   }
 
   return match[1].toLowerCase();
@@ -136,8 +195,8 @@ export function listStoreSqlFiles() {
 }
 
 /**
- * Sends one request to the Management API for the store's project.
- * @param {string} projectRef - The store's project ref.
+ * Sends one request to the Management API for the Platform Services project.
+ * @param {string} projectRef - The project's ref.
  * @param {string} accessToken - The owner's personal access token.
  * @param {'POST' | 'PATCH'} method - The HTTP method.
  * @param {string} path - The path under the project, e.g. `/database/query`.
@@ -154,7 +213,7 @@ function sendToManagementApi(projectRef, accessToken, method, path, body) {
 
 /**
  * Reads the overlay version the store runs.
- * @param {string} projectRef - The store's project ref.
+ * @param {string} projectRef - The project's ref.
  * @param {string} accessToken - The owner's personal access token.
  * @returns {Promise<number>} The version.
  * @throws {OperatorError} When the store does not answer one (the overlay is not installed, or the token is refused).
@@ -179,8 +238,57 @@ async function readOverlayVersion(projectRef, accessToken) {
 }
 
 /**
+ * Stops on a project that holds the old, separate store. A project without an overlay goes on. It only reads.
+ * @param {string} projectRef - The project's ref.
+ * @param {string} accessToken - The owner's personal access token.
+ * @returns {Promise<void>} Resolves when `setup` may change the project.
+ * @throws {OperatorError} On overlay version 1 or 2, or when the project does not answer.
+ */
+async function refuseOldStore(projectRef, accessToken) {
+  const response = await sendToManagementApi(projectRef, accessToken, 'POST', '/database/query', {
+    query: OVERLAY_INSTALLED_QUERY,
+  });
+  const rows = response.ok ? await response.json().catch(() => null) : null;
+  const isInstalled = Array.isArray(rows) ? rows[0]?.installed : undefined;
+
+  if (typeof isInstalled !== 'boolean') {
+    throw new OperatorError(`The project did not answer (HTTP ${response.status}). Nothing was changed.`);
+  }
+
+  if (isInstalled && (await readOverlayVersion(projectRef, accessToken)) < FIRST_SHARED_OVERLAY_VERSION) {
+    throw new OperatorError(OLD_STORE_MESSAGE);
+  }
+}
+
+/**
+ * Proves that no player depends on an account and that no browser role reaches the store.
+ * @param {string} projectRef - The project's ref.
+ * @param {string} accessToken - The owner's personal access token.
+ * @returns {Promise<void>} Resolves when players are apart from accounts.
+ * @throws {OperatorError} When a link or a grant is left, or the project does not answer.
+ */
+async function provePlayersAreApart(projectRef, accessToken) {
+  const response = await sendToManagementApi(projectRef, accessToken, 'POST', '/database/query', {
+    query: SEPARATION_QUERY,
+  });
+  const rows = response.ok ? await response.json().catch(() => null) : null;
+  const counts = Array.isArray(rows) ? rows[0] : undefined;
+
+  if (typeof counts?.account_links !== 'number' || typeof counts?.open_schemas !== 'number') {
+    throw new OperatorError(`players are apart from accounts: no answer (HTTP ${response.status})`);
+  }
+
+  if (counts.account_links > 0 || counts.open_schemas > 0) {
+    throw new OperatorError(
+      `players are apart from accounts: NO. Links to accounts: ${counts.account_links}; ` +
+        `schemas open to browser roles: ${counts.open_schemas}. Run setup again.`,
+    );
+  }
+}
+
+/**
  * Runs the act-as-a-player statement on the store.
- * @param {string} projectRef - The store's project ref.
+ * @param {string} projectRef - The project's ref.
  * @param {string} accessToken - The owner's personal access token.
  * @returns {Promise<void>} Resolves when the store can act as a player.
  * @throws {OperatorError} With the database's own message when the statement fails, or the HTTP status when the
@@ -202,13 +310,38 @@ async function proveActingAsPlayer(projectRef, accessToken) {
 }
 
 /**
- * `setup`: installs the kit and the overlay on the store and exposes the kit's schemas.
- * @returns {Promise<void>}
- * @throws {OperatorError} At the first file or call the store refuses, naming it and the HTTP status.
+ * Counts the scores the store holds and those over the limit, which `setup` would delete.
+ * @param {string} projectRef - The project's ref.
+ * @param {string} accessToken - The owner's personal access token.
+ * @returns {Promise<{ stored: number, overLimit: number }>} The two counts.
+ * @throws {OperatorError} When the store does not answer them.
  */
-async function setUpStore() {
+async function countScoresOverLimit(projectRef, accessToken) {
+  const response = await sendToManagementApi(projectRef, accessToken, 'POST', '/database/query', {
+    query: SCORES_OVER_LIMIT_QUERY,
+  });
+  const rows = response.ok ? await response.json().catch(() => null) : null;
+  const counts = Array.isArray(rows) ? rows[0] : undefined;
+
+  if (typeof counts?.stored !== 'number' || typeof counts?.over_limit !== 'number') {
+    throw new OperatorError(`The store did not answer its score counts (HTTP ${response.status}).`);
+  }
+
+  return { stored: counts.stored, overLimit: counts.over_limit };
+}
+
+/**
+ * `setup`: installs the kit and the overlay on Platform Services and exposes the kit's schemas. The overlay also
+ * deletes the scores over the limit.
+ * @returns {Promise<void>}
+ * @throws {OperatorError} On a project with the old, separate store, before any change; otherwise at the first file or
+ *   call the project refuses, naming it and the HTTP status.
+ */
+export async function setUpStore() {
   const accessToken = requireSetting('SUPABASE_ACCESS_TOKEN');
-  const projectRef = projectRefOf(requireSetting('PLAYER_SERVICES_SUPABASE_URL'));
+  const projectRef = projectRefOf(requireSetting('SUPABASE_URL'));
+
+  await refuseOldStore(projectRef, accessToken);
 
   for (const file of listStoreSqlFiles()) {
     const response = await sendToManagementApi(projectRef, accessToken, 'POST', '/database/query', {
@@ -232,46 +365,55 @@ async function setUpStore() {
 
   const version = await readOverlayVersion(projectRef, accessToken);
 
-  console.log(`Player-services store ready (overlay version ${version})`);
+  console.log(`Player Services ready in Platform Services (overlay version ${version})`);
 }
 
 /**
- * `check`: prints the overlay version the store runs, then proves the store can act as a player.
+ * `check`: prints the overlay version the store runs, then proves that it can act as a player and that players are apart
+ * from accounts.
  * @returns {Promise<void>}
- * @throws {OperatorError} When a setting is missing, the store answers no version, or it cannot act as a player
- *   (the message is then the database's own).
+ * @throws {OperatorError} When a setting is missing, the store answers no version, it cannot act as a player (the
+ *   message is then the database's own), or a player still depends on an account or is open to a browser role.
  */
 export async function checkStore() {
   const accessToken = requireSetting('SUPABASE_ACCESS_TOKEN');
-  const projectRef = projectRefOf(requireSetting('PLAYER_SERVICES_SUPABASE_URL'));
+  const projectRef = projectRefOf(requireSetting('SUPABASE_URL'));
   const version = await readOverlayVersion(projectRef, accessToken);
 
-  console.log(`Player-services store overlay version ${version}`);
+  console.log(`Player Services overlay version ${version}`);
 
   await proveActingAsPlayer(projectRef, accessToken);
 
   console.log(ACT_AS_PLAYER_OK);
+
+  await provePlayersAreApart(projectRef, accessToken);
+
+  console.log(SEPARATION_OK);
+
+  const { stored, overLimit } = await countScoresOverLimit(projectRef, accessToken);
+
+  console.log(`Leaderboard scores stored: ${stored}; over the limit of ${MOST_BOARD_ENTRIES} a board: ${overLimit}`);
 }
 
 /**
- * `delete-player`: removes a player's agreements, sessions, sign-ins and scores, then their store account.
+ * `delete-player`: removes everything Player Services hold about a player, in one call.
  * @param {string | undefined} discordId - The player's Discord id, from the command line.
  * @returns {Promise<void>}
  * @throws {OperatorError} When the id is missing or malformed, a setting is missing, or the store refuses.
  */
-async function deletePlayer(discordId) {
+export async function deletePlayer(discordId) {
   if (!discordId || !DISCORD_ID.test(discordId)) {
     throw new OperatorError(`delete-player needs a Discord id (digits only).\n\n${USAGE}`);
   }
 
-  const storeUrl = requireSetting('PLAYER_SERVICES_SUPABASE_URL').replace(/\/+$/, '');
-  const secretKey = requireSetting('PLAYER_SERVICES_SUPABASE_SECRET_KEY');
-  const keyHeaders = { apikey: secretKey, authorization: `Bearer ${secretKey}` };
+  const projectUrl = requireSetting('SUPABASE_URL').replace(/\/+$/, '');
+  const serviceRoleKey = requireSetting('SUPABASE_SERVICE_ROLE_KEY');
 
-  const removal = await fetch(`${storeUrl}/rest/v1/rpc/platform_delete_player`, {
+  const removal = await fetch(`${projectUrl}/rest/v1/rpc/platform_delete_player`, {
     method: 'POST',
     headers: {
-      ...keyHeaders,
+      apikey: serviceRoleKey,
+      authorization: `Bearer ${serviceRoleKey}`,
       'content-type': 'application/json',
       'content-profile': 'codewrx_private',
       'accept-profile': 'codewrx_private',
@@ -283,27 +425,22 @@ async function deletePlayer(discordId) {
     throw new OperatorError(`Removing player ${discordId} failed (HTTP ${removal.status}). Nothing was removed.`);
   }
 
-  console.log(`Removed the agreements, sessions, sign-ins and scores of player ${discordId}.`);
+  const wasKnown = await removal.json().catch(() => null);
 
-  const accountId = await removal.json().catch(() => null);
+  console.log(
+    wasKnown === true
+      ? `Removed the profile, agreements, sessions, sign-ins and scores of player ${discordId}.`
+      : `Player Services did not know player ${discordId}. Nothing is left about them.`,
+  );
+}
 
-  if (typeof accountId !== 'string') {
-    console.log('The store holds no account for this player.');
-    return;
+/**
+ * `sql`: prints the files `setup` runs, in the order it runs them.
+ */
+function printStoreSql() {
+  for (const file of listStoreSqlFiles()) {
+    process.stdout.write(`-- ${file.name}\n${file.sql}\n`);
   }
-
-  const accountRemoval = await fetch(`${storeUrl}/auth/v1/admin/users/${encodeURIComponent(accountId)}`, {
-    method: 'DELETE',
-    headers: keyHeaders,
-  });
-
-  if (!accountRemoval.ok) {
-    throw new OperatorError(
-      `Removing store account ${accountId} failed (HTTP ${accountRemoval.status}). Run it again.`,
-    );
-  }
-
-  console.log(`Removed store account ${accountId}.`);
 }
 
 /**
@@ -325,6 +462,10 @@ async function main(commandLine) {
 
   if (command === 'delete-player') {
     return deletePlayer(argument);
+  }
+
+  if (command === 'sql') {
+    return printStoreSql();
   }
 
   throw new OperatorError(USAGE);

@@ -1,6 +1,6 @@
 /**
- * Dropping the browser's own copy of a deleted project (SPEC §4.12): its cached chats, its undo history and the
- * first request it was made with.
+ * Dropping the browser's own copy of a deleted project (SPEC §4.12): its cached chats, the older
+ * copies of its files and the first request it was made with. Its undo history goes with its folder.
  *
  * The persistence modules load only when a project is really deleted, so the project list does not pull them
  * into every page that shows it.
@@ -15,10 +15,10 @@ export async function forgetProjectInBrowser(projectId: string): Promise<void> {
   exitNewProjectMode(projectId);
 
   try {
-    const [{ deleteById, getAll, openDatabase }, { deleteLocalProject }, { filterOwnedRecords, localViewer }] =
+    const [{ deleteById, getAll, openDatabase }, { deleteBrowserCopies }, { filterOwnedRecords, localViewer }] =
       await Promise.all([
         import('~/lib/persistence/db'),
-        import('~/lib/persistence/local-snapshots'),
+        import('~/lib/persistence/browser-copies'),
         import('~/lib/persistence/local-owner'),
       ]);
     const db = await openDatabase();
@@ -32,7 +32,7 @@ export async function forgetProjectInBrowser(projectId: string): Promise<void> {
       const ownChats = chats.filter((chat) => chat.metadata?.projectId === projectId);
 
       await Promise.all(ownChats.map((chat) => deleteById(db, chat.id)));
-      await deleteLocalProject(db, projectId);
+      await deleteBrowserCopies(db, projectId);
     } finally {
       db.close();
     }

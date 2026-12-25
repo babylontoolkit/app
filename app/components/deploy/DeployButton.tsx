@@ -11,6 +11,7 @@ import { NetlifyDeploymentLink } from '~/components/chat/NetlifyDeploymentLink.c
 import { VercelDeploymentLink } from '~/components/chat/VercelDeploymentLink.client';
 import { useVercelDeploy } from '~/components/deploy/VercelDeploy.client';
 import { useNetlifyDeploy } from '~/components/deploy/NetlifyDeploy.client';
+import { GIT_SYNC_ENABLED } from '~/lib/git/git-sync';
 import { useGitHubDeploy } from '~/components/deploy/GitHubDeploy.client';
 import { useGitLabDeploy } from '~/components/deploy/GitLabDeploy.client';
 import { TOOLBAR_BUTTON } from '~/components/header/toolbar-button';
@@ -209,49 +210,54 @@ export const DeployButton = ({
                 {vercelConn.user && <VercelDeploymentLink />}
               </DropdownMenu.Item>
 
-              <DropdownMenu.Item
-                className={classNames(
-                  'cursor-pointer flex items-center w-full px-4 py-2 text-sm text-bolt-elements-textPrimary hover:bg-bolt-elements-item-backgroundActive gap-2 rounded-md group relative',
-                  {
-                    'opacity-60 cursor-not-allowed': isDeploying || !activePreview,
-                  },
-                )}
-                disabled={isDeploying || !activePreview}
-                onClick={handleGitHubDeployClick}
-              >
-                <img
-                  className="w-5 h-5"
-                  height="24"
-                  width="24"
-                  crossOrigin="anonymous"
-                  src="https://cdn.simpleicons.org/github"
-                  alt="github"
-                />
-                <span className="mx-auto">Deploy to GitHub</span>
-              </DropdownMenu.Item>
+              {/* These two push the project to a repository, so they are part of the same switch (SPEC §4.13). */}
+              {GIT_SYNC_ENABLED && (
+                <>
+                  <DropdownMenu.Item
+                    className={classNames(
+                      'cursor-pointer flex items-center w-full px-4 py-2 text-sm text-bolt-elements-textPrimary hover:bg-bolt-elements-item-backgroundActive gap-2 rounded-md group relative',
+                      {
+                        'opacity-60 cursor-not-allowed': isDeploying || !activePreview,
+                      },
+                    )}
+                    disabled={isDeploying || !activePreview}
+                    onClick={handleGitHubDeployClick}
+                  >
+                    <img
+                      className="w-5 h-5"
+                      height="24"
+                      width="24"
+                      crossOrigin="anonymous"
+                      src="https://cdn.simpleicons.org/github"
+                      alt="github"
+                    />
+                    <span className="mx-auto">Deploy to GitHub</span>
+                  </DropdownMenu.Item>
 
-              <DropdownMenu.Item
-                className={classNames(
-                  'cursor-pointer flex items-center w-full px-4 py-2 text-sm text-bolt-elements-textPrimary hover:bg-bolt-elements-item-backgroundActive gap-2 rounded-md group relative',
-                  {
-                    'opacity-60 cursor-not-allowed': isDeploying || !activePreview || !gitlabIsConnected,
-                  },
-                )}
-                disabled={isDeploying || !activePreview || !gitlabIsConnected}
-                onClick={handleGitLabDeployClick}
-              >
-                <img
-                  className="w-5 h-5"
-                  height="24"
-                  width="24"
-                  crossOrigin="anonymous"
-                  src="https://cdn.simpleicons.org/gitlab"
-                  alt="gitlab"
-                />
-                <span className="mx-auto">
-                  {!gitlabIsConnected ? 'No GitLab Account Connected' : 'Deploy to GitLab'}
-                </span>
-              </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    className={classNames(
+                      'cursor-pointer flex items-center w-full px-4 py-2 text-sm text-bolt-elements-textPrimary hover:bg-bolt-elements-item-backgroundActive gap-2 rounded-md group relative',
+                      {
+                        'opacity-60 cursor-not-allowed': isDeploying || !activePreview || !gitlabIsConnected,
+                      },
+                    )}
+                    disabled={isDeploying || !activePreview || !gitlabIsConnected}
+                    onClick={handleGitLabDeployClick}
+                  >
+                    <img
+                      className="w-5 h-5"
+                      height="24"
+                      width="24"
+                      crossOrigin="anonymous"
+                      src="https://cdn.simpleicons.org/gitlab"
+                      alt="gitlab"
+                    />
+                    <span className="mx-auto">
+                      {!gitlabIsConnected ? 'No GitLab Account Connected' : 'Deploy to GitLab'}
+                    </span>
+                  </DropdownMenu.Item>
+                </>
+              )}
 
               {/*
                * The inherited "Deploy to Cloudflare (Coming Soon)" row is HIDDEN (owner, 2026-07-22).

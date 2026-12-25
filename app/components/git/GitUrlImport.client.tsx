@@ -92,7 +92,7 @@ export function GitUrlImport() {
           heading="Import this repository"
           projectName={projectNameFromRepo(url)}
           repositoryUrl={url}
-          note="Its files become a new project of yours, linked to that repository. It is free."
+          note="Its files become a new project of yours, in its own folder on your computer. It is free."
           confirmLabel="Import it"
           onConfirm={() => setIsConfirmed(true)}
           cancel={{ href: '/', label: 'Cancel' }}

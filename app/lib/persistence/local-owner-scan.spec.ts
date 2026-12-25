@@ -95,6 +95,10 @@ const ALLOWED: Record<string, string> = {
     'Runs the adoption pass, whose entire job is to find unowned legacy records and attribute them ' +
     'to the account whose own project folder holds the chat. It reads nothing to the screen.',
 
+  'app/lib/persistence/browser-copies.ts':
+    'Removes the old file copies of a project whose folder is on this computer, whoever wrote them. It reads ' +
+    'only which project a chat belongs to: no conversation is shown, changed or deleted.',
+
   /*
    * Specs are in scope on purpose — `sandbox-seam.spec.ts` records a real regression that sat inside a
    * test file precisely because a `*.spec.ts` pattern was skipping it. Both entries below are the

@@ -108,8 +108,7 @@ export default function GitLabTab() {
           <h2 className="text-lg font-medium text-bolt-elements-textPrimary">GitLab Integration</h2>
         </div>
         <p className="text-sm text-bolt-elements-textSecondary">
-          Connect your GitLab account to enable advanced repository management features, statistics, and seamless
-          integration.
+          Connect your GitLab account to import your private repositories.
         </p>
         <GitLabConnection connectionTest={connectionTest} onTestConnection={handleTestConnection} />
       </div>
@@ -144,7 +143,7 @@ export default function GitLabTab() {
       </motion.div>
 
       <p className="text-sm text-bolt-elements-textSecondary dark:text-bolt-elements-textSecondary">
-        Manage your GitLab integration with advanced repository features and comprehensive statistics
+        Your connected GitLab account. It is used to import your repositories.
       </p>
 
       {/* Connection Test Results */}

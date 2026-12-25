@@ -197,7 +197,7 @@ vi.mock('./BaseChat', () => ({
 
 import { forgetPromptDraft } from '~/lib/chat/prompt-draft';
 import { bootProgress } from '~/lib/stores/boot-progress';
-import { CREATION_CHECKPOINT_LABEL } from '~/lib/persistence/local-snapshots';
+import { CREATION_CHECKPOINT_LABEL } from '~/lib/persistence/checkpoints';
 import { ChatImpl } from './Chat.client';
 
 /* ------------------------------------------------------------------------------- the fetch double */

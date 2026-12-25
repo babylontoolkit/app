@@ -1,5 +1,5 @@
 /**
- * Add files that arrive AFTER a checkpoint to this browser's undo history (SPEC §4.12, §4.16).
+ * Add files that arrive AFTER a checkpoint to the project's undo history (SPEC §4.12, §4.16).
  *
  * `checkpointProject` writes the undo point when a generation finishes — the right moment for code, and the
  * wrong one for everything that lands later: a render arrives about 25 seconds after its turn ended, and an
@@ -9,23 +9,22 @@
  *
  * The undo point gets a new `seq`, because `unsavedWork` is `localSeq > syncedSeq` (`mount-source.ts`) and
  * a late file really is not in the repository yet. The history stays short by rewriting the previous
- * top-up (`amendLocalSnapshot`).
+ * top-up (`amendCheckpoint`).
  *
  * Every write is the whole project, so a burst becomes one write, and `planTopUp` waits while a stream is
  * live: serializing in the middle of a generation is what froze the tab.
  */
 import { streamingState } from '~/lib/stores/streaming';
 import { isRestoreInFlight } from '~/lib/stores/restore-flag';
-import { workbenchStore } from '~/lib/stores/workbench';
-import { projectId as projectIdStore, db, unsavedWork } from '~/lib/persistence/useChatHistory';
+import { projectId as projectIdStore, unsavedWork } from '~/lib/persistence/useChatHistory';
 import {
-  amendLocalSnapshot,
-  createLocalSnapshot,
-  getCurrentLocalSnapshotId,
-  listLocalSnapshots,
-} from '~/lib/persistence/local-snapshots';
-import { runCheckpointSerialize } from '~/lib/persistence/checkpoint-run';
-import { planTopUp, type TopUpCurrentSnapshot } from '~/lib/persistence/top-up-plan';
+  amendCheckpoint,
+  createCheckpoint,
+  photographProject,
+  readCurrentCheckpoint,
+} from '~/lib/persistence/checkpoints';
+import { isProjectOnDisk } from '~/lib/local-project';
+import { planTopUp } from '~/lib/persistence/top-up-plan';
 import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('saved-copies-refresh');
@@ -45,54 +44,18 @@ const TOP_UP_LABEL = 'Unsaved changes';
 
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-/** What `planTopUp` needs to know about the checkpoint the project is pointing at — metadata only. */
-async function readCurrentSnapshotFacts(
-  database: IDBDatabase,
-  projectId: string,
-): Promise<TopUpCurrentSnapshot | undefined> {
-  /*
-   * Summaries, NOT `readCurrentLocalSnapshot`. That reads the whole `files` map — every byte of the
-   * project, base64 — to answer four questions about metadata. On a project with a few GLBs that is
-   * megabytes of structured-clone work, on a timer, for a decision that may well be "skip".
-   */
-  const [summaries, currentId] = await Promise.all([
-    listLocalSnapshots(database, projectId),
-    getCurrentLocalSnapshotId(database, projectId),
-  ]);
-
-  const current = summaries.find((s) => s.id === currentId);
-
-  if (!current) {
-    return undefined;
-  }
-
-  // Oldest-first (`listLocalSnapshots`' contract), so the newest is the last element.
-  const newest = summaries[summaries.length - 1];
-
-  return {
-    id: current.id,
-    seq: current.seq,
-    messageId: current.messageId,
-    kind: current.kind,
-    isNewest: current.id === newest?.id,
-    isCurrent: true,
-  };
-}
-
 /** Write the late files into the undo history. Best effort; never throws to the caller. */
 async function push(reason: string): Promise<void> {
   const pid = projectIdStore.get();
-  const database = db;
 
   /*
-   * The cheap gates first, so a turn we are going to skip or defer never pays for an IndexedDB read —
-   * let alone a project-sized strict serialize. `planTopUp` re-asserts all of them below; this is an
+   * The cheap gates first, so a turn we are going to skip or defer never reads the project. `planTopUp` re-asserts all of them below; this is an
    * ordering optimisation, not a second copy of the rules (the decision lives in one place, and the call
    * below is the authoritative one).
    */
   const preflight = planTopUp({
     hasProject: Boolean(pid),
-    hasDb: Boolean(database),
+    hasFolder: isProjectOnDisk(pid),
     streaming: streamingState.get(),
     restoreInFlight: isRestoreInFlight(),
   });
@@ -108,14 +71,14 @@ async function push(reason: string): Promise<void> {
   }
 
   try {
-    const current = await readCurrentSnapshotFacts(database!, pid!);
+    const current = await readCurrentCheckpoint(pid!);
 
     const plan = planTopUp({
       hasProject: true,
-      hasDb: true,
+      hasFolder: true,
       streaming: streamingState.get(),
       restoreInFlight: isRestoreInFlight(),
-      current,
+      current: current && { ...current, isCurrent: true },
     });
 
     if (plan.action === 'defer') {
@@ -142,9 +105,7 @@ async function push(reason: string): Promise<void> {
      * action queue to settle — and asking for one would make a media delivery wait on a runner that
      * finished minutes ago.
      */
-    const outcome = await runCheckpointSerialize({
-      serialize: () => workbenchStore.serializeFiles({ strict: true }),
-    });
+    const outcome = await photographProject(pid!);
 
     /*
      * 🔴 RE-CHECK AFTER THE SERIALIZE, because the serialize is the long part.
@@ -182,12 +143,12 @@ async function push(reason: string): Promise<void> {
      */
     const isAmended =
       plan.action === 'amend' &&
-      (await amendLocalSnapshot(database!, { snapshotId: plan.snapshotId, files: outcome.files }));
+      (await amendCheckpoint({ projectId: pid!, checkpointId: plan.checkpointId, photo: outcome.files }));
 
     if (!isAmended) {
-      await createLocalSnapshot(database!, {
+      await createCheckpoint({
         projectId: pid!,
-        files: outcome.files,
+        photo: outcome.files,
         messageId: plan.messageId,
         label: TOP_UP_LABEL,
         kind: 'top-up',

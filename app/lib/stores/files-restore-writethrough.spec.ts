@@ -680,7 +680,7 @@ describe('restoreFiles: inherited behaviours (pre-existing, not fixed in T9b)', 
  * `restoreFiles` used to record the whole incoming map regardless, which leaves a map key with no file
  * behind it. Nothing notices immediately — and then EVERY later `serializeFiles({ strict: true })`
  * reads that key off disk, gets ENOENT, and throws. Strict serialize is exactly what
- * `checkpointProject` runs, and it returns before `createLocalSnapshot`, so the project silently keeps no
+ * `checkpointProject` runs, and it returns before `createCheckpoint`, so the project silently keeps no
  * local checkpoint on every turn thereafter.
  * Because the phantom is re-recorded from the same incoming map on each mount, it never clears.
  *

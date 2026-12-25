@@ -126,7 +126,9 @@ export class FakeRepoStore {
   }
 
   putBlobBase64(base64: string): string {
-    const id = sha(`blob:${base64}`);
+    // Git's own blob name: a staged push compares the names it worked out with the ones the server lists.
+    const bytes = Buffer.from(base64, 'base64');
+    const id = createHash('sha1').update(`blob ${bytes.byteLength}\0`).update(bytes).digest('hex');
     this.blobs.set(id, base64);
 
     return id;
@@ -443,9 +445,21 @@ export function createFakeGitHub(
 
         return { data: { sha: store.putBlobBase64(base64) } };
       },
-      createTree: async (params: { tree: Array<{ path: string; sha: string }> }) => {
+      createTree: async (params: { tree: Array<{ path: string; sha?: string; content?: string }> }) => {
         record('POST', '/git/trees', params);
-        return { data: { sha: store.putTree(params.tree.map((t) => ({ path: t.path, sha: t.sha }))) } };
+
+        // Real GitHub writes inline `content` out as a blob, and refuses a tree that names a blob it does not have.
+        const entries = params.tree.map(({ path, sha: named, content }) => {
+          const blobSha = content ? store.putBlobUtf8(content) : named;
+
+          if (!blobSha || !store.blobs.has(blobSha)) {
+            throw new FakeHttpError(422, `tree.sha ${blobSha} is not a valid blob`, { headers: {} });
+          }
+
+          return { path, sha: blobSha };
+        });
+
+        return { data: { sha: store.putTree(entries) } };
       },
       createCommit: async (params: { message: string; tree: string; parents: string[] }) => {
         record('POST', '/git/commits', params);

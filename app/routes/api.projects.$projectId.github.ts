@@ -1,5 +1,7 @@
 /**
- * Git sync for one project (SPEC §4.5.4b, §4.13) — AVAILABLE TO ALL USERS, never gated.
+ * Git sync for one project (SPEC §4.5.4b, §4.13).
+ *
+ * 🔴 Only `clone`, the import, is on. The rest is switched off in `git/git-sync.ts`, here and in the app.
  *
  *   GET  /api/projects/:id/github?provider=&repository=&branch=&lastSyncedCommit=   → the repo's head
  *   POST /api/projects/:id/github  { op, link?, … }
@@ -7,6 +9,9 @@
  *     { op: 'clone',   repo, branch?, provider? }                  → import a repo's tree
  *     { op: 'link',    repo, branch, provider, head? }             → check an address and make it a link
  *     { op: 'push',    files, summary? }
+ *     { op: 'push-start',  projectName?, provider?, target?, newBranch? }  → where a push goes, and what is there
+ *     { op: 'push-files',  target, files: [{ path, content, encoding }] }  → store one large or a few small files
+ *     { op: 'push-commit', target, baseCommit, files: [{ path, sha }], summary? }  → commit what was stored
  *     { op: 'pull' }
  *     { op: 'resolve', choice, files? }
  *     { op: 'branches' | 'commits' | 'tree' | 'create-branch' | 'delete-branch' | 'switch-branch' | 'discard' }
@@ -19,6 +24,12 @@
  *
  * Two walls as always (verified user + owned project). No entitlement check anywhere — Pro adds only
  * BYOK + model choice (§4.6.1); a person's project is never held hostage to the platform (§4.13).
+ *
+ * ## 🔴 A project is not sent as one request (§4.13)
+ *
+ * `save` and `push` carry every file in one body, and a large game does not fit in one: a JavaScript string
+ * ends at about 512 MB. So the browser pushes in the three `push-*` steps (`git/staged-push.ts`), and uses
+ * the one-body ops only for a provider that has no steps (GitLab, `staged: false`).
  *
  * ## 🔴 This route is a RELAY, not a store (§4.5.4b)
  *
@@ -54,8 +65,10 @@ import { readQueryLink, readRequestLink } from '~/lib/.server/git/request-link';
 import { resolveProvider } from '~/lib/.server/git/resolve';
 import { configuredProviders } from '~/lib/.server/git/oauth';
 import { saveToNewRepo } from '~/lib/.server/git/save';
+import { commitPush, startPush, storePushedFiles } from '~/lib/.server/git/staged-push';
 import { cloneRepository, parseCloneTarget, readBranchTree } from '~/lib/.server/git/clone';
 import { decideBranchCreateBase, decideBranchDelete } from '~/lib/.server/git/branch-ops';
+import { GIT_SYNC_DISABLED_REASON, GIT_SYNC_ENABLED } from '~/lib/git/git-sync';
 import { branchDeleteAvailability } from '~/lib/persistence/branch-delete';
 import { validateBranchName } from '~/lib/.server/git/branch-name';
 import { isProjectClaimed } from '~/lib/.server/agent/inflight';
@@ -79,6 +92,9 @@ interface Body {
     | 'clone'
     | 'link'
     | 'push'
+    | 'push-start'
+    | 'push-files'
+    | 'push-commit'
     | 'pull'
     | 'resolve'
     | 'branches'
@@ -98,8 +114,17 @@ interface Body {
   /** `save` only: what to call the repository of a project that has none yet. Used once, never stored. */
   projectName?: unknown;
 
-  /** The project's files, from the browser. */
+  /** The project's files, from the browser. The `push-*` ops send a list instead (`git/staged-push.ts`). */
   files?: SerializedFileMap;
+
+  /** `push-*`: the repository and branch of this push, as `push-start` answered it. */
+  target?: unknown;
+
+  /** `push-commit`: the commit `push-start` found the branch on, or null for a branch with none. */
+  baseCommit?: unknown;
+
+  /** `push-start`: keep this version on a new branch instead of the project's own. */
+  newBranch?: unknown;
   summary?: string;
   choice?: string;
 
@@ -186,6 +211,7 @@ function providerErrorResponse(error: GitProviderError) {
       message: error.message,
       kind: error.kind,
       retryable: error.retryable,
+      retryAfterMs: error.retryAfterMs,
       reconnect: error.kind === 'auth',
     },
     { status },
@@ -227,6 +253,11 @@ export async function loader({ request, params, context }: LoaderFunctionArgs) {
   try {
     const user = await requireVerifiedUser(request, context);
     const project = await requireOwnedProject(user, params.projectId!, context);
+
+    if (!GIT_SYNC_ENABLED) {
+      return json({ linked: false });
+    }
+
     const sentLink = readQueryLink(request.url);
 
     if (!sentLink.ok) {
@@ -338,6 +369,11 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
       }
     }
 
+    // Everything below keeps a project in a repository. Only the import above is always allowed.
+    if (!GIT_SYNC_ENABLED) {
+      return refuseRequest(GIT_SYNC_DISABLED_REASON, 403);
+    }
+
     /*
      * Make an address the user chose, or a repository we just imported, this project's link. Nothing is
      * stored: the checked link goes back and the browser keeps it in the folder.
@@ -383,6 +419,11 @@ export async function action({ request, params, context }: ActionFunctionArgs) {
       }
 
       return await save({ userId: user.id, link, body, context });
+    }
+
+    // Handled here for the reason `save` is: a first save has no link yet.
+    if (body.op === 'push-start' || body.op === 'push-files' || body.op === 'push-commit') {
+      return await pushInSteps({ userId: user.id, link, body, context });
     }
 
     /*
@@ -827,6 +868,86 @@ async function save(input: { userId: string; link: LocalGitLink | undefined; bod
         branch: saved.branch,
         lastSyncedCommit: saved.commitSha,
       } satisfies LocalGitLink,
+    });
+  } catch (error) {
+    if (error instanceof GitProviderError) {
+      return providerErrorResponse(error);
+    }
+
+    throw error;
+  }
+}
+
+/** One step of a staged push. The link is answered only by the last one, once the commit is on the branch. */
+async function pushInSteps(input: { userId: string; link: LocalGitLink | undefined; body: Body; context: unknown }) {
+  const { userId, link, body, context } = input;
+  const sentTarget = readRequestLink(body.target);
+
+  if (!sentTarget.ok) {
+    return refuseRequest(sentTarget.message, 400);
+  }
+
+  const sentFiles: unknown = body.files;
+
+  try {
+    if (body.op === 'push-start') {
+      const provider = await resolveProvider(context, userId, link?.provider ?? parseProviderId(body.provider));
+      const start = await startPush({
+        provider,
+        link,
+        target: sentTarget.link,
+        projectName: typeof body.projectName === 'string' ? body.projectName.slice(0, MAX_PROJECT_NAME_LENGTH) : '',
+        isNewBranch: body.newBranch === true,
+      });
+
+      if (start.kind === 'diverged') {
+        return json({ ok: false, divergence: true, remoteHead: start.remoteHead }, { status: 409 });
+      }
+
+      if (start.kind === 'whole') {
+        return json({ ok: true, staged: false });
+      }
+
+      if (start.kind === 'created') {
+        return json({ ok: true, staged: true, created: true, target: start.target });
+      }
+
+      const { target, baseCommit, stored } = start;
+
+      return json({ ok: true, staged: true, target, baseCommit, stored });
+    }
+
+    const { link: target } = sentTarget;
+
+    if (!target) {
+      return refuseRequest('This push does not say which repository it is for.', 400);
+    }
+
+    const provider = await resolveProvider(context, userId, target.provider);
+
+    if (body.op === 'push-files') {
+      return json({ ok: true, ...(await storePushedFiles(provider, target, sentFiles)) });
+    }
+
+    const result = await commitPush({
+      provider,
+      target,
+      baseCommit: body.baseCommit,
+      files: sentFiles,
+      summary: body.summary,
+    });
+
+    if (result.kind === 'diverged') {
+      return json({ ok: false, divergence: true, remoteHead: result.remoteHead }, { status: 409 });
+    }
+
+    return json({
+      ok: true,
+      provider: target.provider,
+      repo: target.repository,
+      branch: target.branch,
+      commitSha: result.commitSha,
+      link: { ...target, lastSyncedCommit: result.commitSha } satisfies LocalGitLink,
     });
   } catch (error) {
     if (error instanceof GitProviderError) {
