@@ -622,7 +622,7 @@ export async function restoreGameOfProject(
 /**
  * Records the project's game-services gate as the App Builder read it from the settings file (game-services-gate
  * D4). Unlike `ensureGameOfProject` it never makes the game in the store: a project whose gate is off gets a
- * registry row only so the Game Backends list can leave it out.
+ * registry row only so the Game Services list can leave it out.
  *
  * @param project - The project, as the owner guard read it.
  * @param owner - The project's owner, signed in.

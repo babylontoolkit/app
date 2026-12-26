@@ -1,5 +1,5 @@
 /**
- * The developer's games for Settings → Game Backends: every project a Game Services panel can be opened for without
+ * The developer's games for Settings → Game Services: every project a Game Services panel can be opened for without
  * opening the project.
  *
  * Two sources are joined. The server knows the projects that already use a backend or CODEWRX sign-in; this

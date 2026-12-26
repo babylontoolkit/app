@@ -137,7 +137,7 @@ export function BackendPanelHost() {
   const gate = useStore(gameServicesGateStore);
   const openPanel = useStore(backendPanelStore);
 
-  // Settings → Game Backends shows its own panel, for any project.
+  // Settings → Game Services shows its own panel, for any project.
   const panel = openPanel?.place === 'settings' ? null : openPanel;
   const wasOpen = useRef(false);
 

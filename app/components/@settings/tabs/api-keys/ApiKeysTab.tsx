@@ -56,7 +56,7 @@ const MAXIMUM_KEY_NAME_LENGTH = 60;
 type ListState = { kind: 'loading' } | { kind: 'failed'; refusal: ApiKeyCallRefusal } | { kind: 'ready' };
 
 /**
- * Reads the account's plan state, as the Game Backends tab does; `null` until it is known or when it cannot be read
+ * Reads the account's plan state, as the Game Services tab does; `null` until it is known or when it cannot be read
  * (then the App Builder decides when a key is created).
  * @returns The plan summary, or `null`.
  */

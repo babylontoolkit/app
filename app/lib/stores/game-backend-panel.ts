@@ -5,7 +5,7 @@
  * each other through `openBackendPanel`, and a link into a project that is not open yet leaves its section in
  * `pendingBackendSectionStore` for `BackendPanelHost` to pick up once the project is open.
  *
- * Settings → Game Backends shows the same panel inside its own window for a project that is not open
+ * Settings → Game Services shows the same panel inside its own window for a project that is not open
  * (`openBackendPanelInSettings`); `BackendPanelHost` leaves that one alone.
  */
 import { atom } from 'nanostores';

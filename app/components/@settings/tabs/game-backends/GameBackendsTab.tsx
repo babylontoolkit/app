@@ -1,5 +1,5 @@
 /**
- * Settings → Game Backends (supabase-game-backend T6 step 8, D60; opened without the project since 2026-12-24).
+ * Settings → Game Services (supabase-game-backend T6 step 8, D60; opened without the project since 2026-12-24).
  *
  * The list of the developer's games, and each one's Game Services in this window. Opening one reads and writes only
  * the game's settings file in its folder: the project is not opened, so nothing is loaded, installed or started. The
