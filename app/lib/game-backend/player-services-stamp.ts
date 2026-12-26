@@ -13,7 +13,7 @@
  * boards without anyone opening the panel.
  *
  * Unless the file says `"enabled": true`, CODEWRX does nothing for the project: no key is asked for or stamped and no list is synced.
- * The server is told once per page load (`game-services {enabled:false}`), so Settings ▸ Game Services leaves the
+ * The server is told once per page load (`game-services {enabled:false}`), so Settings ▸ Backends leaves the
  * project out. Each settled change of the file re-reads the gate: turning it on asks for the key and syncs, with no
  * reload; turning it off tells the server again.
  */

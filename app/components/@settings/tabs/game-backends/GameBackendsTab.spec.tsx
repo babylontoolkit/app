@@ -1,5 +1,5 @@
 /**
- * Settings → Game Services opens a game's Game Services in the Settings window, without opening the project.
+ * Settings → Backends opens a game's Game Services in the Settings window, without opening the project.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -55,7 +55,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('Settings → Game Services', () => {
+describe('Settings → Backends', () => {
   it("opens a game's sections in place and goes back to the list", async () => {
     render(<GameBackendsTab />);
     fireEvent.click(await screen.findByRole('button', { name: /Kart/ }));

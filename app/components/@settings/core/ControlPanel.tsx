@@ -9,7 +9,7 @@ import { useConnectionStatus } from '~/lib/hooks/useConnectionStatus';
 import { tabConfigurationStore, resetTabConfiguration } from '~/lib/stores/settings';
 import { profileStore } from '~/lib/stores/profile';
 import type { TabType, Profile, UserTabConfig } from './types';
-import { TAB_LABELS, DEFAULT_TAB_CONFIG, TAB_DESCRIPTIONS } from './constants';
+import { TAB_LABELS, TAB_TITLES, DEFAULT_TAB_CONFIG, TAB_DESCRIPTIONS } from './constants';
 import { DialogTitle } from '~/components/ui/Dialog';
 import { AvatarDropdown } from './AvatarDropdown';
 import BackgroundRays from '~/components/ui/BackgroundRays';
@@ -85,11 +85,12 @@ export const ControlPanel = ({ open, onClose }: ControlPanelProps) => {
 
     /*
      * A configuration saved in this browser before a tab existed does not list it, so it would stay missing for
-     * good. A tab the user hid is listed, with `visible: false`, and stays hidden. New tabs go first: the sort
-     * below keeps that order on a tie, so they land where the defaults put them.
+     * good. A tab the user hid is listed, with `visible: false`, and stays hidden. The order is always the
+     * defaults' own: nobody can reorder the tabs, so a saved order is only an older default.
      */
     const savedTabIds = new Set(tabConfiguration.userTabs.map((tab) => tab?.id));
     const newTabs = [...baseTabConfig.values()].filter((tab) => !savedTabIds.has(tab.id));
+    const orderOf = (tab: UserTabConfig) => baseTabConfig.get(tab.id)?.order ?? tab.order;
 
     // Optimize user mode tab filtering
     return [...newTabs, ...tabConfiguration.userTabs]
@@ -118,7 +119,7 @@ export const ControlPanel = ({ open, onClose }: ControlPanelProps) => {
 
         return tab.visible && tab.window === 'user';
       })
-      .sort((a, b) => a.order - b.order);
+      .sort((a, b) => orderOf(a) - orderOf(b));
   }, [tabConfiguration, profile?.preferences?.notifications, baseTabConfig, byokUnlocked]);
 
   // Reset to default view when modal opens/closes
@@ -133,6 +134,8 @@ export const ControlPanel = ({ open, onClose }: ControlPanelProps) => {
       setActiveTab(null);
     }
   }, [open]);
+
+  const dialogTitle = activeTab ? (TAB_TITLES[activeTab] ?? TAB_LABELS[activeTab]) : 'Control Panel';
 
   // Handle closing
   const handleClose = () => {
@@ -297,7 +300,7 @@ export const ControlPanel = ({ open, onClose }: ControlPanelProps) => {
                       </button>
                     )}
                     <DialogTitle className="text-xl font-semibold text-gray-900 dark:text-white">
-                      {showTabManagement ? 'Tab Management' : activeTab ? TAB_LABELS[activeTab] : 'Control Panel'}
+                      {showTabManagement ? 'Tab Management' : dialogTitle}
                     </DialogTitle>
                   </div>
 

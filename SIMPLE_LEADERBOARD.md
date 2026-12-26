@@ -349,8 +349,8 @@ broken value counts as on.
 
 | `"enabled"` | What your game gets | What the App Builder does |
 |---|---|---|
-| `true` (default) | Players always sign in through CODEWRX. Up to 5 simple boards from `defaultLeaderboards` work with no setup. Custom leaderboards, cloud saves, the Xsolla shop and the other extended services work once you set up your own Supabase Game Backend and Xsolla account (see [§11](#11-when-you-need-a-game-backend-instead)). | Gives the game its key, makes your boards, opens the **Game Services** panel, and lists the project in **Settings ▸ Game Services**. |
-| `false` | Nothing from CODEWRX. `gameClient` is `null`, the *Sign in with Discord* button is hidden, and nothing is sent. You build your own services. | Nothing for this project: no key, no boards (on open, on save or before a publish). The ⋯ menu's **Game Services** row is greyed out with *Off in src/config/game-backend.json*, the panel doesn't open, and the project is left out of **Settings ▸ Game Services**. |
+| `true` (default) | Players always sign in through CODEWRX. Up to 5 simple boards from `defaultLeaderboards` work with no setup. Custom leaderboards, cloud saves, the Xsolla shop and the other extended services work once you set up your own Supabase Game Backend and Xsolla account (see [§11](#11-when-you-need-a-game-backend-instead)). | Gives the game its key, makes your boards, opens the **Game Services** panel, and lists the project in **Settings ▸ Backends**. |
+| `false` | Nothing from CODEWRX. `gameClient` is `null`, the *Sign in with Discord* button is hidden, and nothing is sent. You build your own services. | Nothing for this project: no key, no boards (on open, on save or before a publish). The ⋯ menu's **Game Services** row is greyed out with *Off in src/config/game-backend.json*, the panel doesn't open, and the project is left out of **Settings ▸ Backends**. |
 
 What to know:
 

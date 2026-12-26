@@ -6,7 +6,7 @@
  * change. The workbench under it is never unmounted, so the preview keeps running. It knows one project only —
  * there is no game picker — and every request it makes carries that project's id.
  *
- * `BackendPanelContent` is the panel without its window: Settings → Game Services shows it for a project that is not
+ * `BackendPanelContent` is the panel without its window: Settings → Backends shows it for a project that is not
  * open, which starts no workspace.
  */
 import { useStore } from '@nanostores/react';
