@@ -11,7 +11,8 @@ import { createScopedLogger } from '~/utils/logger';
 import { listLocalProjects, localProjectState, type LocalProjectState } from './index';
 import { ownerKeyFor } from './handles';
 import type { LocalProjectEntry } from './project-format';
-import { askOwnership, knownOwnership, type ProjectOwnership } from './project-ownership';
+import { knownOwnership, type ProjectOwnership } from './project-ownership';
+import { askOrRestoreOwnership } from './restore-project';
 import { readRememberedProjects, rememberProjects, type RememberedProject } from './remembered-projects';
 
 const logger = createScopedLogger('project-library');
@@ -79,13 +80,13 @@ export async function refreshProjectLibrary(options: { askAgain?: boolean } = {}
     return;
   }
 
-  const projectIds = entries.filter(isProjectEntry).map((entry) => entry.data.projectId);
+  const projects = entries.filter(isProjectEntry);
 
   publish({ status: 'ready', folderName: folder.folderName, items: toLibraryItems(entries) });
 
-  const unanswered = projectIds.filter((projectId) => options.askAgain || !knownOwnership(projectId));
+  const unanswered = projects.filter(({ data }) => options.askAgain || !knownOwnership(data.projectId));
 
-  await Promise.all(unanswered.map(askOwnership));
+  await Promise.all(unanswered.map(askOrRestoreOwnership));
 
   if (run !== latestRun) {
     return;

@@ -37,9 +37,10 @@ import { forgetProjectInBrowser } from './forget-project';
 import { readProjectData, updateProjectData, writeProjectData } from './project-data';
 import { unfinishedFilesOf, type LocalProjectData, type LocalProjectEntry } from './project-format';
 import { listProjectEntries } from './project-list';
-import { askOwnership, knownOwnership, rememberOwnership } from './project-ownership';
+import { knownOwnership, rememberOwnership } from './project-ownership';
 import { takeGameOffline } from './published-game';
 import { refreshProjectLibrary } from './project-library';
+import { askOrRestoreOwnership } from './restore-project';
 import type { LocalDirectoryHandle } from './types';
 import { queueProjectWrite } from './write-queue';
 
@@ -174,7 +175,7 @@ async function requireOwnProject(folderName: string): Promise<LocalProjectData> 
 
   const { projectId } = entry.data;
   const known = knownOwnership(projectId);
-  const ownership = known?.status === 'owned' ? known : await askOwnership(projectId);
+  const ownership = known?.status === 'owned' ? known : await askOrRestoreOwnership(entry);
 
   if (ownership.status === 'unknown') {
     throw new ActionRefusedError(
@@ -338,7 +339,7 @@ export function useThisProject(folderName: string): Promise<ActionResult<{ proje
     }
 
     if (entry.kind === 'project') {
-      const ownership = await askOwnership(entry.data.projectId);
+      const ownership = await askOrRestoreOwnership(entry);
 
       // Another tab was faster: the folder is this account's project already.
       if (ownership.status === 'owned') {

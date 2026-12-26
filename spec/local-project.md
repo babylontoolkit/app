@@ -125,6 +125,9 @@ Each folder is one of:
 
 - **A project of this account.** The server is asked once per project; until it answers, the project is shown and
   opening it waits for the answer.
+  On a local App Builder a project the server has no record of is registered again under its own id and game key
+  (`restore-project.ts`, `projects/restore.ts`), because its only user can only have lost it. With accounts it is a
+  folder to claim.
 - **A folder to claim** with *Use this project*: no marker but a `package.json`, a second folder with the same
   project id, or a project of another account. Claiming registers a new project, writes a new marker and facts, and
   keeps every file. It is free.

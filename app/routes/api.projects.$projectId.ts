@@ -10,6 +10,9 @@
  * `409 BRIDGE_REQUIRED` while the bridge cannot serve it — otherwise a ThreeJS create plus a relabel would
  * walk around the gate (bridge-consent-import-gate T3). An import row (`origin: 'import'`) sets the platform it
  * detected once its files land and is never checked.
+ *
+ * A PUT registers a project again whose record a local App Builder lost (`projects/restore.ts`). It is the one method
+ * that runs before the ownership check, because there is no record to check; with accounts it is always a 404.
  */
 import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from '@remix-run/cloudflare';
 import { requireUser } from '~/lib/.server/supabase/auth';
@@ -17,6 +20,7 @@ import { requireOwnedProject } from '~/lib/.server/projects/ownership';
 import { getProjectStore } from '~/lib/.server/projects/store';
 import { toWireProject } from '~/lib/.server/projects/wire';
 import { purgeProject } from '~/lib/.server/projects/purge';
+import { restoreLocalProject, type RestoreFacts } from '~/lib/.server/projects/restore';
 import type { CreationHandoff, Project } from '~/lib/.server/projects/types';
 import { mergeCreationPlan, parseCreationPlan } from '~/lib/agent/creation-plan';
 import { errorResponse } from '~/lib/.server/http';
@@ -105,6 +109,14 @@ export async function loader({ request, params, context }: LoaderFunctionArgs) {
 export async function action({ request, params, context }: ActionFunctionArgs) {
   try {
     const user = await requireUser(request, context);
+
+    if (request.method === 'PUT') {
+      const facts = ((await request.json().catch(() => null)) ?? {}) as RestoreFacts;
+      const restored = await restoreLocalProject(user, params.projectId!, facts, context);
+
+      return json({ project: toWireProject(restored) });
+    }
+
     const project = await requireOwnedProject(user, params.projectId!, context);
     const store = getProjectStore(context);
 

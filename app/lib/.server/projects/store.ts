@@ -184,6 +184,17 @@ export class FsProjectStore implements ProjectStore {
     return row;
   }
 
+  /**
+   * Writes a project whose file was lost back under the id it had (`restore.ts`, the only caller). Not on
+   * `ProjectStore`: the hosted database must never take an id from a browser.
+   */
+  async restore(project: Omit<Project, 'updatedAt'>): Promise<Project> {
+    const row = fromFile({ ...project, updatedAt: new Date().toISOString() });
+    await this._table.put(row);
+
+    return row;
+  }
+
   async get(id: string): Promise<Project | null> {
     const stored = await this._table.get(id);
 

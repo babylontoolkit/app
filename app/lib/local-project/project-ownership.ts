@@ -7,6 +7,9 @@
  *
  * 🔴 **"The server did not answer" is never "not yours".** Reading an outage as an ownership answer would
  * offer the user a copy of every one of their own projects.
+ *
+ * A LOCAL App Builder has one user, so there "never heard of it" can only be a record it lost. `restore-project.ts`
+ * registers such a project again; ask through it wherever the project's folder is at hand.
  */
 import { ApiError, getProject } from '~/lib/persistence/projects';
 import { localViewerStore } from '~/lib/persistence/local-owner';

@@ -120,6 +120,29 @@ export async function getProject(projectId: string): Promise<Project> {
   return project;
 }
 
+/** What a project's folder says about it, sent when a local App Builder lost the project's record. */
+export interface ProjectRestoreFacts {
+  templateId: string;
+  platform?: GamePlatformId;
+  createdAt: string;
+  supabaseRef: string | null;
+  playerServices: { gameKey: string; url: string } | null;
+  gameServicesEnabled: boolean;
+}
+
+/**
+ * Register a project again under the id its folder has. Only a local App Builder does it.
+ * @throws {ApiError} 404 when the server uses accounts or never made this id.
+ */
+export async function restoreProject(projectId: string, facts: ProjectRestoreFacts): Promise<Project> {
+  const { project } = await api<{ project: Project }>(`/api/projects/${projectId}`, {
+    method: 'PUT',
+    body: JSON.stringify(facts),
+  });
+
+  return project;
+}
+
 /** The longest name a project may have. */
 export const MAX_PROJECT_NAME_LENGTH = 120;
 

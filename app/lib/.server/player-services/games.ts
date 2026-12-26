@@ -577,6 +577,49 @@ export async function ensureGameOfProject(
 }
 
 /**
+ * Records a project's game again under the key it had, after this server lost its registry file: the players and
+ * boards in the store belong to the key, so a new one would leave them behind. The name, the return addresses and the
+ * first use were only in the lost file. The store's half is checked again by the next `ensureGameOfProject`.
+ *
+ * A project that has a game keeps it. A key another project holds is not given twice: this project then gets a new
+ * one the next time it is opened, like any copy.
+ *
+ * @param project - The restored project.
+ * @param owner - The project's owner.
+ * @param context - The Remix load context.
+ * @param known - The key and the gate, as the project's settings file holds them.
+ */
+export async function restoreGameOfProject(
+  project: Pick<Project, 'id' | 'userId' | 'gameBackendRef'>,
+  owner: Pick<AuthUser, 'displayName'>,
+  context: unknown,
+  known: { gameKey: string; gameServicesEnabled: boolean },
+): Promise<void> {
+  const registry = getPlayerServicesGameStore(context);
+
+  if (!GAME_KEY_PATTERN.test(known.gameKey)) {
+    return;
+  }
+
+  if ((await registry.getByProject(project.id)) || (await registry.getByKey(known.gameKey))) {
+    return;
+  }
+
+  await registry.create({
+    gameKey: known.gameKey,
+    projectId: project.id,
+    ownerId: project.userId,
+    title: '',
+    developerName: owner.displayName,
+    returnAddresses: [],
+    gameServicesEnabled: known.gameServicesEnabled,
+    backendRef: project.gameBackendRef ?? null,
+    storeReadyAt: null,
+    firstUsedAt: null,
+  });
+}
+
+/**
  * Records the project's game-services gate as the App Builder read it from the settings file (game-services-gate
  * D4). Unlike `ensureGameOfProject` it never makes the game in the store: a project whose gate is off gets a
  * registry row only so the Game Backends list can leave it out.
